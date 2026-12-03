@@ -1,0 +1,274 @@
+.dialog {
+	display: flex;
+	flex-direction: column;
+	width: min(1120px, 94vw);
+	height: min(86svh, 900px);
+	padding: 0;
+	overflow: hidden;
+}
+
+.header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 1rem;
+	padding: 0.7rem 0.9rem;
+	border-bottom: 1px solid var(--border);
+	background: var(--surface);
+	flex: none;
+}
+
+.title {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	min-width: 0;
+}
+
+.title strong {
+	display: block;
+	font-size: 0.88rem;
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-width: 56vw;
+}
+
+.title span {
+	display: block;
+	font-size: 0.68rem;
+	color: var(--muted);
+}
+
+.actions {
+	display: flex;
+	gap: 0.4rem;
+	flex: none;
+}
+
+.body {
+	flex: 1;
+	min-height: 0;
+	background: color-mix(in oklch, var(--background) 92%, black 8%);
+	display: flex;
+	overflow: auto;
+}
+
+.mediaWrap {
+	flex: 1;
+	display: grid;
+	place-items: center;
+	padding: 1rem;
+	min-height: 0;
+}
+
+.image {
+	max-width: 100%;
+	max-height: 100%;
+	object-fit: contain;
+	border-radius: 0.5rem;
+}
+
+.frame {
+	flex: 1;
+	width: 100%;
+	height: 100%;
+	border: 0;
+	background: #fff;
+}
+
+.video {
+	width: 100%;
+	height: 100%;
+	max-height: 100%;
+	background: #000;
+}
+
+.audioWrap {
+	margin: auto;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 1.25rem;
+	padding: 2rem;
+}
+
+.audio {
+	width: min(520px, 80vw);
+}
+
+.loading {
+	margin: auto;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 0.75rem;
+	color: var(--muted);
+	font-size: 0.85rem;
+	padding: 3rem 1.5rem;
+}
+
+.code {
+	margin: 0;
+	padding: 1.25rem 1.4rem;
+	width: 100%;
+	font-size: 0.8rem;
+	line-height: 1.7;
+	color: var(--foreground);
+	white-space: pre-wrap;
+	word-break: break-word;
+	background: var(--surface);
+	tab-size: 2;
+}
+
+.markdown {
+	width: min(820px, 100%);
+	margin: 0 auto;
+	padding: 2rem 2.2rem 4rem;
+	background: var(--surface);
+	min-height: 100%;
+	font-size: 0.94rem;
+	line-height: 1.85;
+}
+
+.markdown h1,
+.markdown h2,
+.markdown h3 {
+	line-height: 1.35;
+	margin: 1.6em 0 0.6em;
+}
+
+.markdown h1 {
+	font-size: 1.7rem;
+}
+
+.markdown h2 {
+	font-size: 1.35rem;
+	border-bottom: 1px solid var(--border);
+	padding-bottom: 0.3em;
+}
+
+.markdown a {
+	color: var(--accent);
+}
+
+.markdown code {
+	background: var(--surface-secondary);
+	padding: 0.12em 0.35em;
+	border-radius: 0.3em;
+	font-size: 0.88em;
+}
+
+.markdown pre {
+	background: var(--surface-secondary);
+	padding: 1rem;
+	border-radius: 0.6rem;
+	overflow-x: auto;
+}
+
+.markdown pre code {
+	background: transparent;
+	padding: 0;
+}
+
+.markdown blockquote {
+	margin: 1em 0;
+	padding-left: 1rem;
+	border-left: 3px solid var(--border);
+	color: var(--muted);
+}
+
+.markdown table {
+	border-collapse: collapse;
+	width: 100%;
+	margin: 1em 0;
+}
+
+.markdown th,
+.markdown td {
+	border: 1px solid var(--border);
+	padding: 0.45rem 0.65rem;
+	text-align: left;
+}
+
+.markdown img {
+	max-width: 100%;
+	border-radius: 0.5rem;
+}
+
+.sheetWrap {
+	width: 100%;
+	overflow: auto;
+	background: var(--surface);
+	padding: 1rem;
+}
+
+.sheet {
+	border-collapse: collapse;
+	font-size: 0.78rem;
+	min-width: 100%;
+	background: var(--surface);
+}
+
+.sheet td {
+	border: 1px solid var(--border);
+	padding: 0.4rem 0.6rem;
+	white-space: nowrap;
+	max-width: 280px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.sheet tr:first-child td {
+	background: var(--surface-secondary);
+	font-weight: 600;
+}
+
+.fallback {
+	margin: auto;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 1rem;
+	padding: 3rem 1.5rem;
+	text-align: center;
+}
+
+.fallbackIcon {
+	display: grid;
+	place-items: center;
+	width: 3.4rem;
+	height: 3.4rem;
+	border-radius: 999px;
+	background: color-mix(in oklch, var(--warning) 16%, transparent);
+	color: var(--warning);
+}
+
+.fallback strong {
+	display: block;
+	font-size: 0.95rem;
+}
+
+.fallback p {
+	margin: 0.3rem 0 0;
+	color: var(--muted);
+	font-size: 0.82rem;
+}
+
+@media (max-width: 720px) {
+	.dialog {
+		width: 100vw;
+		height: 100svh;
+		max-width: none;
+		border-radius: 0;
+	}
+
+	.title strong {
+		max-width: 46vw;
+	}
+
+	.markdown {
+		padding: 1.25rem 1rem 3rem;
+	}
+}

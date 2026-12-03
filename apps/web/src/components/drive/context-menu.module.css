@@ -1,0 +1,72 @@
+.menu {
+	position: fixed;
+	z-index: 90;
+	padding: 0.28rem;
+	border: 1px solid var(--border);
+	border-radius: calc(var(--radius) * 0.85);
+	background: var(--overlay);
+	box-shadow: var(--overlay-shadow);
+	animation: menuIn 120ms var(--ease-out-soft);
+}
+
+@keyframes menuIn {
+	from {
+		opacity: 0;
+		transform: translateY(-3px) scale(0.99);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+.item {
+	display: flex;
+	align-items: center;
+	gap: 0.55rem;
+	width: 100%;
+	padding: 0.45rem 0.55rem;
+	border: 0;
+	border-radius: 0.45rem;
+	background: transparent;
+	color: var(--foreground);
+	font-size: 0.8rem;
+	text-align: left;
+	cursor: pointer;
+}
+
+.item:hover,
+.item:focus-visible {
+	background: var(--default);
+	outline: none;
+}
+
+.item:disabled {
+	opacity: 0.42;
+	cursor: not-allowed;
+}
+
+.item svg {
+	color: var(--muted);
+	flex: none;
+}
+
+.danger {
+	color: var(--danger);
+}
+
+.danger svg {
+	color: var(--danger);
+}
+
+.danger:hover,
+.danger:focus-visible {
+	background: color-mix(in oklch, var(--danger) 12%, transparent);
+}
+
+.separator {
+	height: 1px;
+	margin: 0.25rem 0.3rem;
+	background: var(--separator);
+	border: 0;
+}

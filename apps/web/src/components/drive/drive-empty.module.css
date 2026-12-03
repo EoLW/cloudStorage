@@ -1,0 +1,37 @@
+.empty {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 0.6rem;
+	min-height: 320px;
+	padding: 2.5rem 1.5rem;
+	border: 1px dashed var(--border);
+	border-radius: calc(var(--radius) * 1.05);
+	background: color-mix(in oklch, var(--surface) 70%, transparent);
+	text-align: center;
+}
+
+.icon {
+	display: grid;
+	place-items: center;
+	width: 3.4rem;
+	height: 3.4rem;
+	border-radius: 1rem;
+	background: color-mix(in oklch, var(--accent) 9%, var(--surface));
+	color: color-mix(in oklch, var(--accent) 80%, var(--foreground));
+	margin-bottom: 0.2rem;
+}
+
+.empty strong {
+	font-size: 0.95rem;
+	font-weight: 600;
+}
+
+.empty p {
+	margin: 0;
+	max-width: 40ch;
+	color: var(--muted);
+	font-size: 0.82rem;
+	line-height: 1.7;
+}

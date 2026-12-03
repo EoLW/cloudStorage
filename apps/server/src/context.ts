@@ -1,21 +1,115 @@
-import type { Context as ApiContext } from "@cloudstorage/api/context";
+import type { Context as ApiContext, ApiUser } from "@cloudstorage/api/context";
+import { eq, user } from "@cloudstorage/db";
 import type { Context as HonoContext } from "hono";
 
-import { db } from "./services";
-import { auth } from "./services";
+import type { Services } from "./services";
 
 export type CreateContextOptions = {
-  context: HonoContext;
+	deps: Services;
+	context: HonoContext;
+	cookies: string[];
 };
 
-export async function createContext({ context }: CreateContextOptions): Promise<ApiContext> {
-  const session = await auth.api.getSession({
-    headers: context.req.raw.headers,
-  });
-  return {
-    db,
-    session,
-  };
+function clientIp(c: HonoContext): string {
+	const forwarded = c.req.header("x-forwarded-for");
+	if (forwarded) return forwarded.split(",")[0]?.trim() || "127.0.0.1";
+	return c.req.header("x-real-ip") ?? "127.0.0.1";
 }
 
-export type Context = Awaited<ReturnType<typeof createContext>>;
+export async function loadApiUser(
+	deps: Services,
+	userId: string,
+): Promise<ApiUser | null> {
+	const rows = await deps.db
+		.select()
+		.from(user)
+		.where(eq(user.id, userId))
+		.limit(1);
+	const row = rows[0];
+	if (!row) return null;
+	return {
+		id: row.id,
+		name: row.name,
+		email: row.email,
+		emailVerified: Boolean(row.emailVerified),
+		username: row.username,
+		displayUsername: row.displayUsername,
+		role: row.role === "founder" ? "founder" : "admin",
+		mustChangePassword: Boolean(row.mustChangePassword),
+		disabled: Boolean(row.disabled),
+		createdAt: row.createdAt.toISOString(),
+		updatedAt: row.updatedAt.toISOString(),
+	};
+}
+
+export async function createContext({
+	deps,
+	context,
+	cookies,
+}: CreateContextOptions): Promise<ApiContext> {
+	const session = await deps.auth.api
+		.getSession({ headers: context.req.raw.headers })
+		.catch(() => null);
+	const sessionUser = session?.user;
+	const apiUser = sessionUser ? await loadApiUser(deps, sessionUser.id) : null;
+
+	return {
+		db: deps.db,
+		auth: deps.auth,
+		session: (apiUser ? (session as never) : null) ?? null,
+		user: apiUser,
+		requestHeaders: context.req.raw.headers,
+		setCookie: (cookie: string) => {
+			cookies.push(cookie);
+		},
+		ip: clientIp(context),
+		requestId: context.req.header("x-request-id") ?? crypto.randomUUID(),
+		env: {
+			APP_URL: deps.env.APP_URL,
+			BETTER_AUTH_SECRET: deps.env.BETTER_AUTH_SECRET,
+			STORAGE_ENCRYPTION_KEY: deps.env.STORAGE_ENCRYPTION_KEY,
+			NODE_ENV: deps.env.NODE_ENV,
+		},
+		storage: deps.storage,
+		queue: deps.queue,
+		mailer: deps.mailer,
+		redis: deps.redis,
+		now: () => new Date(),
+	};
+}
+
+export type Context = ApiContext;
+
+export function createUserContext(input: {
+	deps: Services;
+	user: ApiUser;
+	headers: Headers;
+	ip?: string;
+	requestId?: string;
+}): ApiContext {
+	const { deps, user } = input;
+	return {
+		db: deps.db,
+		auth: deps.auth,
+		session: {
+			user: { id: user.id, email: user.email, name: user.name },
+			session: { id: `dav_${user.id}`, userId: user.id },
+		} as never,
+		user,
+		requestHeaders: input.headers,
+		setCookie: () => undefined,
+		ip: input.ip ?? "127.0.0.1",
+		requestId: input.requestId ?? crypto.randomUUID(),
+		env: {
+			APP_URL: deps.env.APP_URL,
+			BETTER_AUTH_SECRET: deps.env.BETTER_AUTH_SECRET,
+			STORAGE_ENCRYPTION_KEY: deps.env.STORAGE_ENCRYPTION_KEY,
+			NODE_ENV: deps.env.NODE_ENV,
+		},
+		storage: deps.storage,
+		queue: deps.queue,
+		mailer: deps.mailer,
+		redis: deps.redis,
+		now: () => new Date(),
+	};
+}

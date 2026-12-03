@@ -6,7 +6,11 @@ node_modules
 # Build outputs
 dist
 build
+.next
 *.tsbuildinfo
+
+# Local file space
+storage/
 
 # Generated files
 apps/web/src/routeTree.gen.ts
@@ -50,6 +54,10 @@ lerna-debug.log*
 # Testing
 coverage
 .nyc_output
+test-results/
+playwright-report/
+blob-report/
+.playwright/
 
 # Misc
 *.tgz

@@ -1,0 +1,319 @@
+.page {
+	min-height: 100svh;
+	display: flex;
+	flex-direction: column;
+	background:
+		radial-gradient(
+			90% 50% at 50% 0%,
+			color-mix(in oklch, var(--accent) 6%, transparent),
+			transparent 70%
+		),
+		var(--background);
+}
+
+.topbar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 1rem;
+	padding: 0.75rem clamp(1rem, 4vw, 2.5rem);
+	border-bottom: 1px solid var(--border);
+	background: color-mix(in oklch, var(--background) 92%, transparent);
+}
+
+.brand {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.5rem;
+	font-size: 0.82rem;
+	font-weight: 560;
+	color: var(--foreground);
+}
+
+.brandMark {
+	display: grid;
+	place-items: center;
+	width: 1.85rem;
+	height: 1.85rem;
+	border-radius: 0.55rem;
+	background: linear-gradient(
+		145deg,
+		color-mix(in oklch, var(--accent) 92%, white),
+		var(--accent)
+	);
+	color: var(--accent-foreground);
+}
+
+.badges {
+	display: flex;
+	gap: 0.35rem;
+	flex-wrap: wrap;
+}
+
+.main {
+	flex: 1;
+	width: min(1080px, 100%);
+	margin: 0 auto;
+	padding: clamp(1.25rem, 4vw, 2.5rem) clamp(0.9rem, 3vw, 1.5rem) 3rem;
+	display: flex;
+	flex-direction: column;
+	gap: 0.85rem;
+}
+
+.titleRow {
+	display: flex;
+	align-items: flex-end;
+	justify-content: space-between;
+	gap: 1rem;
+}
+
+.titleRow h1 {
+	margin: 0;
+	font-size: clamp(1.3rem, 2.5vw, 1.7rem);
+	font-weight: 640;
+	letter-spacing: -0.025em;
+	word-break: break-word;
+}
+
+.titleRow p {
+	margin: 0.25rem 0 0;
+	color: var(--muted);
+	font-size: 0.76rem;
+}
+
+.fileCard {
+	display: flex;
+	align-items: center;
+	gap: 0.9rem;
+	flex-wrap: wrap;
+	padding: 1rem;
+	border: 1px solid var(--border);
+	border-radius: calc(var(--radius) * 1.05);
+	background: var(--surface);
+	box-shadow: var(--surface-shadow);
+}
+
+.fileInfo {
+	flex: 1;
+	min-width: 200px;
+}
+
+.fileInfo strong {
+	display: block;
+	font-size: 0.95rem;
+	font-weight: 580;
+	word-break: break-all;
+}
+
+.fileInfo span {
+	display: block;
+	margin-top: 0.2rem;
+	color: var(--muted);
+	font-size: 0.74rem;
+}
+
+.fileActions {
+	display: flex;
+	gap: 0.45rem;
+}
+
+.breadcrumb {
+	font-size: 0.78rem;
+}
+
+.tableWrap {
+	border: 1px solid var(--border);
+	border-radius: calc(var(--radius) * 1.05);
+	background: var(--surface);
+	overflow: hidden;
+}
+
+.table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 0.82rem;
+}
+
+.table thead th {
+	text-align: left;
+	padding: 0.55rem 0.8rem;
+	background: var(--surface-secondary);
+	border-bottom: 1px solid var(--border);
+	font-size: 0.68rem;
+	font-weight: 600;
+	color: var(--muted);
+	white-space: nowrap;
+}
+
+.table tbody td {
+	padding: 0.55rem 0.8rem;
+	border-bottom: 1px solid
+		color-mix(in oklch, var(--separator) 75%, transparent);
+	vertical-align: middle;
+}
+
+.table tbody tr:last-child td {
+	border-bottom: 0;
+}
+
+.table tbody tr:hover {
+	background: color-mix(in oklch, var(--default) 38%, transparent);
+}
+
+.nameButton {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	border: 0;
+	background: transparent;
+	color: var(--foreground);
+	padding: 0;
+	cursor: pointer;
+	text-align: left;
+	min-width: 0;
+}
+
+.nameButton span {
+	font-weight: 500;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-width: min(52vw, 520px);
+}
+
+.numeric {
+	width: 6rem;
+	text-align: right;
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.muted {
+	color: var(--muted);
+	font-size: 0.72rem;
+	white-space: nowrap;
+}
+
+.actions {
+	width: 5rem;
+	text-align: right;
+}
+
+.loadingList {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+}
+
+.emptyState {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 0.5rem;
+	padding: 3rem 1rem;
+	border: 1px dashed var(--border);
+	border-radius: calc(var(--radius) * 1.05);
+	color: var(--muted);
+	background: color-mix(in oklch, var(--surface) 70%, transparent);
+}
+
+.emptyState strong {
+	color: var(--foreground);
+	font-size: 0.88rem;
+}
+
+.footer {
+	display: flex;
+	justify-content: space-between;
+	gap: 1rem;
+	padding: 1rem clamp(1rem, 4vw, 2.5rem);
+	border-top: 1px solid var(--border);
+	color: var(--muted);
+	font-size: 0.7rem;
+}
+
+.center {
+	min-height: 100svh;
+	display: grid;
+	place-items: center;
+	padding: 1.5rem;
+	background: var(--background);
+	gap: 0.75rem;
+	color: var(--muted);
+	font-size: 0.85rem;
+}
+
+.stateCard {
+	width: min(420px, 100%);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 0.6rem;
+	padding: 2rem 1.6rem;
+	border: 1px solid var(--border);
+	border-radius: calc(var(--radius) * 1.2);
+	background: var(--surface);
+	box-shadow: var(--surface-shadow);
+	text-align: center;
+}
+
+.stateCard h1 {
+	margin: 0;
+	font-size: 1.25rem;
+	font-weight: 620;
+	color: var(--foreground);
+}
+
+.stateCard p {
+	margin: 0;
+	color: var(--muted);
+	font-size: 0.82rem;
+	line-height: 1.7;
+}
+
+.stateCard small {
+	color: var(--muted);
+	font-size: 0.7rem;
+}
+
+.passwordRow {
+	display: flex;
+	gap: 0.4rem;
+	width: 100%;
+	margin-top: 0.4rem;
+}
+
+.passwordRow input {
+	flex: 1;
+	min-width: 0;
+	height: 2.35rem;
+	padding: 0 0.7rem;
+	border: 1px solid var(--border);
+	border-radius: 0.6rem;
+	background: var(--field-background);
+	color: var(--foreground);
+	font-size: 0.85rem;
+}
+
+.error {
+	color: var(--danger);
+	font-size: 0.75rem;
+}
+
+@media (max-width: 640px) {
+	.titleRow {
+		flex-direction: column;
+		align-items: flex-start;
+	}
+
+	.table thead th:nth-child(3),
+	.table tbody td:nth-child(3) {
+		display: none;
+	}
+
+	.footer {
+		flex-direction: column;
+		gap: 0.3rem;
+	}
+}

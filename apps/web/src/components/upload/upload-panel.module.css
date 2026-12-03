@@ -1,0 +1,164 @@
+.panel {
+	position: fixed;
+	right: 1.25rem;
+	bottom: 1.25rem;
+	z-index: 40;
+	width: min(410px, calc(100vw - 2rem));
+	border: 1px solid var(--border);
+	border-radius: calc(var(--radius) * 1.1);
+	background: var(--overlay);
+	box-shadow: var(--overlay-shadow);
+	overflow: hidden;
+	display: flex;
+	flex-direction: column;
+	max-height: min(70svh, 620px);
+}
+
+.panelCollapsed {
+	max-height: none;
+}
+
+.header {
+	padding: 0.85rem 0.95rem 0.65rem;
+	border-bottom: 1px solid var(--separator);
+	background: color-mix(in oklch, var(--surface) 70%, var(--overlay));
+}
+
+.headerTop {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+}
+
+.headerIcon {
+	display: grid;
+	place-items: center;
+	width: 2rem;
+	height: 2rem;
+	border-radius: 0.6rem;
+	background: color-mix(in oklch, var(--accent) 13%, transparent);
+	color: var(--accent);
+	flex: none;
+}
+
+.headerInfo {
+	flex: 1;
+	min-width: 0;
+}
+
+.headerInfo strong {
+	display: block;
+	font-size: 0.85rem;
+	font-weight: 620;
+}
+
+.headerInfo span {
+	display: block;
+	margin-top: 0.1rem;
+	color: var(--muted);
+	font-size: 0.7rem;
+	font-variant-numeric: tabular-nums;
+}
+
+.headerActions {
+	display: flex;
+	align-items: center;
+	gap: 0.1rem;
+}
+
+.overallProgress {
+	margin-top: 0.65rem;
+}
+
+.list {
+	list-style: none;
+	margin: 0;
+	padding: 0.35rem 0;
+	overflow-y: auto;
+}
+
+.item {
+	display: flex;
+	align-items: flex-start;
+	gap: 0.6rem;
+	padding: 0.6rem 0.95rem;
+}
+
+.item + .item {
+	border-top: 1px solid color-mix(in oklch, var(--separator) 80%, transparent);
+}
+
+.itemBody {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 0.28rem;
+}
+
+.itemTop {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 0.5rem;
+}
+
+.itemName {
+	font-size: 0.8rem;
+	font-weight: 560;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.itemStatus {
+	font-size: 0.66rem;
+	color: var(--muted);
+	white-space: nowrap;
+}
+
+.itemPath {
+	font-size: 0.66rem;
+	color: var(--muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.itemProgress {
+	margin-top: 0.1rem;
+}
+
+.itemMeta {
+	display: flex;
+	justify-content: space-between;
+	gap: 0.5rem;
+	font-size: 0.66rem;
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.itemError {
+	color: var(--danger);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-width: 55%;
+}
+
+.rowActions {
+	display: flex;
+	align-items: center;
+	gap: 0;
+	margin-top: 0.15rem;
+}
+
+@media (max-width: 640px) {
+	.panel {
+		left: 0.6rem;
+		right: 0.6rem;
+		bottom: 0.6rem;
+		width: auto;
+		max-height: 62svh;
+	}
+}

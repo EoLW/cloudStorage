@@ -1,0 +1,272 @@
+"use client";
+
+import {
+	Alert,
+	Button,
+	Label,
+	ListBox,
+	Modal,
+	Select,
+	Spinner,
+} from "@heroui/react";
+import { FilePlus2, FolderPlus, UploadCloud } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+
+import { errorMessage } from "@/lib/api";
+import {
+	collectDroppedItems,
+	type DirectorySelection,
+	pickDirectoryWithHandles,
+	pickFilesWithHandles,
+	selectionFromFileList,
+	supportsDirectoryPicker,
+	supportsFileSystemAccess,
+} from "@/lib/fs-access";
+import styles from "./upload-dialog.module.css";
+import { useUploads } from "./upload-provider";
+
+const CONFLICT_OPTIONS = [
+	{ id: "keepBoth", label: "保留两者（自动追加后缀）" },
+	{ id: "overwrite", label: "覆盖同名文件（旧文件进入回收站）" },
+	{ id: "skip", label: "跳过同名文件" },
+] as const;
+
+export function UploadDialog() {
+	const {
+		dialogOpen,
+		closeDialog,
+		enqueueSelection,
+		enqueuing,
+		conflict,
+		setConflict,
+		dialogTarget,
+	} = useUploads();
+	const [dragging, setDragging] = useState(false);
+	const fileInputRef = useRef<HTMLInputElement>(null);
+	const folderInputRef = useRef<HTMLInputElement>(null);
+
+	useEffect(() => {
+		const input = folderInputRef.current;
+		if (input) {
+			input.setAttribute("webkitdirectory", "");
+			input.setAttribute("directory", "");
+		}
+	}, []);
+
+	function submitSelection(selection: DirectorySelection) {
+		if (selection.files.length === 0 && selection.folders.length === 0) {
+			toast.info("没有检测到可上传的文件");
+			return;
+		}
+		closeDialog();
+		void enqueueSelection(selection);
+	}
+
+	async function handlePickFiles() {
+		try {
+			const picked = await pickFilesWithHandles();
+			if (picked === null) {
+				fileInputRef.current?.click();
+				return;
+			}
+			if (picked.length === 0) {
+				return;
+			}
+			submitSelection({
+				files: picked.map(({ file, handle }) => ({
+					file,
+					path: file.name,
+					handle,
+				})),
+				folders: [],
+			});
+		} catch (error) {
+			if ((error as DOMException)?.name === "AbortError") {
+				return;
+			}
+			toast.error(errorMessage(error));
+		}
+	}
+
+	async function handlePickFolder() {
+		try {
+			if (!supportsDirectoryPicker()) {
+				folderInputRef.current?.click();
+				return;
+			}
+			const selection = await pickDirectoryWithHandles();
+			if (selection) {
+				submitSelection(selection);
+			}
+		} catch (error) {
+			if ((error as DOMException)?.name === "AbortError") {
+				return;
+			}
+			toast.error(errorMessage(error));
+		}
+	}
+
+	async function handleDrop(event: React.DragEvent<HTMLDivElement>) {
+		event.preventDefault();
+		setDragging(false);
+		const transfer = event.dataTransfer;
+		if (!transfer) {
+			return;
+		}
+		try {
+			const selection = await collectDroppedItems(transfer.items);
+			if (selection.files.length === 0) {
+				submitSelection(selectionFromFileList(transfer.files));
+			} else {
+				submitSelection(selection);
+			}
+		} catch (error) {
+			toast.error(errorMessage(error));
+		}
+	}
+
+	return (
+		<Modal.Backdrop
+			isOpen={dialogOpen}
+			onOpenChange={(open) => {
+				if (!open) {
+					closeDialog();
+				}
+			}}
+		>
+			<Modal.Container>
+				<Modal.Dialog className="sm:max-w-[560px]">
+					<Modal.CloseTrigger />
+					<Modal.Header>
+						<Modal.Heading>上传到「{dialogTarget.name}」</Modal.Heading>
+						<p className="text-muted text-sm">
+							选择本地文件或文件夹，也可以直接拖入下方区域。文件夹层级与空目录会保留。
+						</p>
+					</Modal.Header>
+					<Modal.Body className="flex flex-col gap-4">
+						<section
+							aria-label="上传拖放区域"
+							className={`${styles.dropzone} ${dragging ? styles.dropzoneActive : ""}`}
+							onDragEnter={(event) => {
+								event.preventDefault();
+								setDragging(true);
+							}}
+							onDragLeave={(event) => {
+								event.preventDefault();
+								setDragging(false);
+							}}
+							onDragOver={(event) => event.preventDefault()}
+							onDrop={handleDrop}
+						>
+							<span className={styles.dropIcon}>
+								<UploadCloud className="size-6" strokeWidth={1.7} />
+							</span>
+							<div className={styles.dropCopy}>
+								<strong>拖拽文件或文件夹到这里</strong>
+								<span>支持多文件、整个文件夹和空目录</span>
+							</div>
+							<div className={styles.dropActions}>
+								<Button
+									onPress={() => void handlePickFiles()}
+									size="sm"
+									variant="secondary"
+								>
+									<FilePlus2 className="size-4" />
+									选择文件
+								</Button>
+								<Button
+									onPress={() => void handlePickFolder()}
+									size="sm"
+									variant="tertiary"
+								>
+									<FolderPlus className="size-4" />
+									选择文件夹
+								</Button>
+							</div>
+						</section>
+
+						<Select
+							className="w-full"
+							selectedKey={conflict}
+							onSelectionChange={(key) => {
+								if (key) {
+									setConflict(key as typeof conflict);
+								}
+							}}
+						>
+							<Label>遇到同名文件</Label>
+							<Select.Trigger>
+								<Select.Value />
+								<Select.Indicator />
+							</Select.Trigger>
+							<Select.Popover>
+								<ListBox>
+									{CONFLICT_OPTIONS.map((option) => (
+										<ListBox.Item
+											id={option.id}
+											key={option.id}
+											textValue={option.label}
+										>
+											{option.label}
+											<ListBox.ItemIndicator />
+										</ListBox.Item>
+									))}
+								</ListBox>
+							</Select.Popover>
+						</Select>
+
+						{!supportsFileSystemAccess() ? (
+							<Alert status="warning">
+								<Alert.Indicator />
+								<Alert.Content>
+									<Alert.Title>刷新后需要重新选择文件</Alert.Title>
+									<Alert.Description>
+										当前浏览器不支持持久文件句柄。上传中断或刷新后，请重新选择原文件，从已确认的断点继续。
+									</Alert.Description>
+								</Alert.Content>
+							</Alert>
+						) : null}
+
+						{enqueuing ? (
+							<div className="text-muted flex items-center gap-2 text-sm">
+								<Spinner size="sm" />
+								正在创建上传任务…
+							</div>
+						) : null}
+
+						<input
+							hidden
+							multiple
+							onChange={(event) => {
+								if (event.target.files) {
+									submitSelection(selectionFromFileList(event.target.files));
+									event.target.value = "";
+								}
+							}}
+							ref={fileInputRef}
+							type="file"
+						/>
+						<input
+							hidden
+							multiple
+							onChange={(event) => {
+								if (event.target.files) {
+									submitSelection(selectionFromFileList(event.target.files));
+									event.target.value = "";
+								}
+							}}
+							ref={folderInputRef}
+							type="file"
+						/>
+					</Modal.Body>
+					<Modal.Footer>
+						<Button slot="close" variant="secondary">
+							取消
+						</Button>
+					</Modal.Footer>
+				</Modal.Dialog>
+			</Modal.Container>
+		</Modal.Backdrop>
+	);
+}

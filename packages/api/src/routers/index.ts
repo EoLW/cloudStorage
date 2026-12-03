@@ -1,17 +1,41 @@
-import type { RouterClient } from "@orpc/server";
+import { publicProcedure } from "../index";
+import { adminRouter } from "./admin";
+import { archivesRouter } from "./archives";
+import { auditRouter } from "./audit";
+import { authRouter } from "./auth";
+import { filesRouter } from "./files";
+import { favoritesRouter, recentRouter, searchRouter } from "./search";
+import { settingsRouter } from "./settings";
+import { publicSharesRouter, sharesRouter } from "./shares";
+import { storageRouter } from "./storage";
+import { trashRouter } from "./trash";
+import { uploadsRouter } from "./uploads";
+import { webdavRouter } from "./webdav";
 
-import { protectedProcedure, publicProcedure } from "../index";
+export const healthRouter = {
+	healthCheck: publicProcedure.handler(() => "OK" as const),
+};
 
 export const appRouter = {
-  healthCheck: publicProcedure.handler(() => {
-    return "OK";
-  }),
-  privateData: protectedProcedure.handler(({ context }) => {
-    return {
-      message: "This is private",
-      user: context.session?.user,
-    };
-  }),
+	auth: authRouter,
+	admin: adminRouter,
+	files: filesRouter,
+	trash: trashRouter,
+	search: searchRouter,
+	recent: recentRouter,
+	favorites: favoritesRouter,
+	uploads: uploadsRouter,
+	shares: sharesRouter,
+	publicShares: publicSharesRouter,
+	storage: storageRouter,
+	settings: settingsRouter,
+	webdav: webdavRouter,
+	audit: auditRouter,
+	archives: archivesRouter,
+	health: healthRouter,
+	healthCheck: healthRouter.healthCheck,
 };
+
 export type AppRouter = typeof appRouter;
-export type AppRouterClient = RouterClient<typeof appRouter>;
+
+export { toFileNode } from "../lib/serialize";

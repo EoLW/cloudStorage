@@ -1,0 +1,54 @@
+.wrap {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 1.15rem;
+	height: 1.15rem;
+	flex: none;
+}
+
+.input {
+	position: absolute;
+	inset: -0.2rem;
+	width: calc(100% + 0.4rem);
+	height: calc(100% + 0.4rem);
+	margin: 0;
+	cursor: pointer;
+	opacity: 0;
+}
+
+.input:disabled {
+	cursor: not-allowed;
+}
+
+.box {
+	display: grid;
+	place-items: center;
+	width: 1.05rem;
+	height: 1.05rem;
+	border: 1.5px solid color-mix(in oklch, var(--foreground) 28%, transparent);
+	border-radius: 0.3rem;
+	background: var(--surface);
+	color: white;
+	transition:
+		background 120ms ease,
+		border-color 120ms ease;
+	pointer-events: none;
+}
+
+.boxActive {
+	border-color: var(--accent);
+	background: var(--accent);
+}
+
+.input:focus-visible + .box {
+	outline: 2px solid color-mix(in oklch, var(--accent) 55%, transparent);
+	outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.box {
+		transition: none;
+	}
+}
