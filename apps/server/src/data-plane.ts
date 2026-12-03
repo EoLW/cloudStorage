@@ -446,7 +446,9 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 		const thumbnailPath = `${auth.context.storage.rootDir}/.thumbnails/${nodeId}.webp`;
 		try {
 			const info = await stat(thumbnailPath);
-			if (!info.isFile()) return json(c, 404, "NOT_FOUND", "缩略图不存在");
+			if (!info.isFile() || info.size === 0) {
+				return json(c, 404, "NOT_FOUND", "缩略图不存在");
+			}
 			return streamResponse(createReadStream(thumbnailPath), 200, {
 				"Content-Type": "image/webp",
 				"Content-Length": String(info.size),

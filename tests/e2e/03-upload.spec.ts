@@ -98,7 +98,27 @@ test.describe
 					image.evaluate((node: HTMLImageElement) => node.naturalWidth),
 				)
 				.toBeGreaterThan(0);
+			const imageSrc = await image.getAttribute("src");
 			await page.keyboard.press("Escape");
+
+			// 缩略图后台生成后可正常返回非空 WebP
+			const nodeId = imageSrc?.match(/\/data\/nodes\/([^/]+)\/content/)?.[1];
+			expect(nodeId).toBeTruthy();
+			let thumbnailSize = 0;
+			for (let attempt = 0; attempt < 15; attempt += 1) {
+				const response = await page.request.get(
+					`http://localhost:3000/data/nodes/${nodeId}/thumbnail`,
+				);
+				if (response.ok()) {
+					thumbnailSize = (await response.body()).byteLength;
+					if (thumbnailSize > 0) {
+						expect(response.headers()["content-type"]).toContain("image/webp");
+						break;
+					}
+				}
+				await page.waitForTimeout(1000);
+			}
+			expect(thumbnailSize).toBeGreaterThan(0);
 
 			await fileList.getByText("upload-note.txt", { exact: true }).dblclick();
 			await expect(page.getByText("上传文本内容：私人云盘 E2E")).toBeVisible({

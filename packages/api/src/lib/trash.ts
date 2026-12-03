@@ -1,3 +1,6 @@
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+
 import {
 	adminFavorites,
 	adminRecentItems,
@@ -56,6 +59,11 @@ export async function purgeNodes(
 	}
 
 	await revokeSharesForNodes(context.db, nodeIds);
+	for (const nodeId of nodeIds) {
+		await rm(join(context.storage.rootDir, ".thumbnails", `${nodeId}.webp`), {
+			force: true,
+		}).catch(() => undefined);
+	}
 	await context.db
 		.delete(objectPlacements)
 		.where(inArray(objectPlacements.nodeId, nodeIds));

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
@@ -685,14 +685,22 @@ async function runThumbnail(deps: Services, nodeId: string): Promise<void> {
 	const object = await adapter.getObject(placement.placement.objectKey);
 	const thumbDir = join(context.storage.rootDir, ".thumbnails");
 	await mkdir(thumbDir, { recursive: true });
-	await pipeline(
-		object.stream,
-		sharp()
-			.rotate()
-			.resize({ width: 320, height: 320, fit: "inside" })
-			.webp({ quality: 78 }),
-		createWriteStream(join(thumbDir, `${nodeId}.webp`)),
-	);
+	const target = join(thumbDir, `${nodeId}.webp`);
+	const temporary = `${target}.tmp-${crypto.randomUUID()}`;
+	try {
+		await pipeline(
+			object.stream,
+			sharp()
+				.rotate()
+				.resize({ width: 320, height: 320, fit: "inside" })
+				.webp({ quality: 78 }),
+			createWriteStream(temporary),
+		);
+		await rename(temporary, target);
+	} catch (error) {
+		await rm(temporary, { force: true }).catch(() => undefined);
+		throw error;
+	}
 }
 
 async function runTrashCleanup(deps: Services): Promise<void> {
