@@ -1,0 +1,25 @@
+{
+  "name": "@cloudstorage/api",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "check-types": "tsc -b"
+  },
+  "dependencies": {
+    "@cloudstorage/auth": "workspace:*",
+    "@cloudstorage/db": "workspace:*",
+    "@orpc/client": "catalog:",
+    "@orpc/openapi": "catalog:",
+    "@orpc/server": "catalog:",
+    "@orpc/zod": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudstorage/config": "workspace:*",
+    "typescript": "catalog:"
+  }
+}

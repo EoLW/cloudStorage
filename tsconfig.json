@@ -1,0 +1,3 @@
+{
+  "extends": "@cloudstorage/config/tsconfig.base.json"
+}
