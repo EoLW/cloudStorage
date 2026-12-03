@@ -45,7 +45,11 @@ import { useUploads } from "@/components/upload/upload-provider";
 import { api, dataUrl, errorMessage } from "@/lib/api";
 import type { FileNode } from "@/lib/api-types";
 import { isPreviewable } from "@/lib/file-kinds";
-import { collectDroppedItems, selectionFromFileList } from "@/lib/fs-access";
+import {
+	collectDroppedItems,
+	containsDirectoryItems,
+	selectionFromFileList,
+} from "@/lib/fs-access";
 import { href } from "@/lib/href";
 
 import { ArchiveTasks } from "./archive-tasks";
@@ -534,10 +538,14 @@ export function FileBrowser({
 			return;
 		}
 		const transfer = event.dataTransfer;
+		// DataTransfer 在事件结束前才有效，先同步判断是否包含目录。
+		const droppedFolder = containsDirectoryItems(transfer.items);
 		try {
 			const selection = await collectDroppedItems(transfer.items);
 			if (selection.files.length > 0) {
 				void enqueueSelection(selection, { parentId: targetId });
+			} else if (droppedFolder) {
+				toast.info("当前环境无法读取文件夹内容，请改用「上传」中的选择文件夹");
 			} else if (transfer.files.length > 0) {
 				void enqueueSelection(selectionFromFileList(transfer.files), {
 					parentId: targetId,

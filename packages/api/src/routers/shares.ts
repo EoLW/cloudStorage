@@ -259,6 +259,32 @@ export const sharesRouter = {
 			return { ok: true as const };
 		}),
 
+	purge: protectedProcedure
+		.input(z.object({ id: z.string().min(1) }))
+		.handler(async ({ input, context }) => {
+			const rows = await context.db
+				.select()
+				.from(shareLinks)
+				.where(eq(shareLinks.id, input.id))
+				.limit(1);
+			const share = rows[0];
+			if (!share) throw notFound("分享不存在");
+			// 撤销是软删除，记录保留用于统计与追溯；只有已撤销的记录允许清理。
+			if (!share.revokedAt) throw badRequest("请先撤销分享，再删除记录");
+			await context.db.delete(shareLinks).where(eq(shareLinks.id, share.id));
+			await writeAudit(context, {
+				action: "share.purge",
+				resourceType: "share",
+				resourceId: share.id,
+				metadata: {
+					nodeId: share.nodeId,
+					accessCount: share.accessCount,
+					downloadCount: share.downloadCount,
+				},
+			});
+			return { ok: true as const };
+		}),
+
 	rotateToken: protectedProcedure
 		.input(z.object({ id: z.string().min(1) }))
 		.handler(async ({ input, context }) => {

@@ -16,7 +16,9 @@ import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
 	collectDroppedItems,
+	containsDirectoryItems,
 	type DirectorySelection,
+	isFileSystemAccessBlocked,
 	pickDirectoryWithHandles,
 	pickFilesWithHandles,
 	selectionFromFileList,
@@ -47,12 +49,15 @@ export function UploadDialog() {
 	const folderInputRef = useRef<HTMLInputElement>(null);
 
 	useEffect(() => {
+		if (!dialogOpen) {
+			return;
+		}
 		const input = folderInputRef.current;
 		if (input) {
 			input.setAttribute("webkitdirectory", "");
 			input.setAttribute("directory", "");
 		}
-	}, []);
+	}, [dialogOpen]);
 
 	function submitSelection(selection: DirectorySelection) {
 		if (selection.files.length === 0 && selection.folders.length === 0) {
@@ -63,10 +68,18 @@ export function UploadDialog() {
 		void enqueueSelection(selection);
 	}
 
+	function warnHandleFallback() {
+		if (!isFileSystemAccessBlocked()) {
+			return;
+		}
+		toast.info("当前环境无法读取持久文件句柄，已切换为普通文件选择");
+	}
+
 	async function handlePickFiles() {
 		try {
 			const picked = await pickFilesWithHandles();
 			if (picked === null) {
+				warnHandleFallback();
 				fileInputRef.current?.click();
 				return;
 			}
@@ -96,9 +109,12 @@ export function UploadDialog() {
 				return;
 			}
 			const selection = await pickDirectoryWithHandles();
-			if (selection) {
-				submitSelection(selection);
+			if (selection === null) {
+				warnHandleFallback();
+				folderInputRef.current?.click();
+				return;
 			}
+			submitSelection(selection);
 		} catch (error) {
 			if ((error as DOMException)?.name === "AbortError") {
 				return;
@@ -114,9 +130,15 @@ export function UploadDialog() {
 		if (!transfer) {
 			return;
 		}
+		// DataTransfer 在事件结束前才有效，先同步判断是否包含目录。
+		const droppedFolder = containsDirectoryItems(transfer.items);
 		try {
 			const selection = await collectDroppedItems(transfer.items);
 			if (selection.files.length === 0) {
+				if (droppedFolder) {
+					toast.info("当前环境无法读取文件夹内容，请改用「选择文件夹」");
+					return;
+				}
 				submitSelection(selectionFromFileList(transfer.files));
 			} else {
 				submitSelection(selection);
@@ -140,9 +162,6 @@ export function UploadDialog() {
 					<Modal.CloseTrigger />
 					<Modal.Header>
 						<Modal.Heading>上传到「{dialogTarget.name}」</Modal.Heading>
-						<p className="text-muted text-sm">
-							选择本地文件或文件夹，也可以直接拖入下方区域。文件夹层级与空目录会保留。
-						</p>
 					</Modal.Header>
 					<Modal.Body className="flex flex-col gap-4">
 						<section
@@ -163,8 +182,8 @@ export function UploadDialog() {
 								<UploadCloud className="size-6" strokeWidth={1.7} />
 							</span>
 							<div className={styles.dropCopy}>
-								<strong>拖拽文件或文件夹到这里</strong>
-								<span>支持多文件、整个文件夹和空目录</span>
+								<strong>拖拽或选择文件、文件夹</strong>
+								<span>支持多选，保留文件夹层级与空目录</span>
 							</div>
 							<div className={styles.dropActions}>
 								<Button

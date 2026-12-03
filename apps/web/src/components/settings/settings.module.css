@@ -170,6 +170,40 @@
 	word-break: break-all;
 }
 
+.endpoints {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	align-items: center;
+	gap: 0.5rem 0.7rem;
+	margin-top: 0.35rem;
+}
+
+.endpointLabel {
+	font-size: 0.72rem;
+	color: var(--muted);
+	white-space: nowrap;
+}
+
+.code {
+	margin: 0;
+	padding: 0.65rem 0.75rem;
+	border-radius: 0.6rem;
+	border: 1px solid var(--border);
+	background: var(--surface-secondary);
+	font-family: var(--font-mono);
+	font-size: 0.72rem;
+	line-height: 1.7;
+	white-space: pre-wrap;
+	word-break: break-all;
+}
+
+.alertActions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	margin-top: 0.25rem;
+}
+
 @media (max-width: 720px) {
 	.grid {
 		grid-template-columns: 1fr;

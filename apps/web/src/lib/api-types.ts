@@ -430,6 +430,7 @@ export type ApiClient = {
 			displayName?: string | null;
 		}): Promise<{ share: ShareInfo }>;
 		revoke(input: { id: string }): Promise<{ ok: true }>;
+		purge(input: { id: string }): Promise<{ ok: true }>;
 		rotateToken(input: { id: string }): Promise<{
 			share: ShareInfo;
 			token: string;

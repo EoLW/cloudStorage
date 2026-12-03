@@ -24,20 +24,57 @@ type FilePickerWindow = Window & {
 	}) => Promise<FsDirectoryHandle>;
 };
 
-export function supportsFileSystemAccess() {
-	if (typeof window === "undefined") {
+/**
+ * Electron 外壳（Cursor、VS Code 等内置浏览器）把 File System Access 权限交给主进程的
+ * setPermissionRequestHandler 代理；未授予时选择器仍返回句柄，但 getFile() 会抛
+ * NotAllowedError。这里按「不支持句柄」处理，让调用方回退到 <input type="file">。
+ */
+function isElectronShell() {
+	return (
+		typeof navigator !== "undefined" && /\bElectron\//.test(navigator.userAgent)
+	);
+}
+
+let handlesBlocked = false;
+
+function blockHandles() {
+	handlesBlocked = true;
+}
+
+export function isFileSystemAccessBlocked() {
+	return handlesBlocked;
+}
+
+function pickerAvailable() {
+	if (typeof window === "undefined" || handlesBlocked || isElectronShell()) {
 		return false;
 	}
-	const picker = window as FilePickerWindow;
-	return typeof picker.showOpenFilePicker === "function";
+	return true;
+}
+
+export function supportsFileSystemAccess() {
+	if (!pickerAvailable()) {
+		return false;
+	}
+	return typeof (window as FilePickerWindow).showOpenFilePicker === "function";
 }
 
 export function supportsDirectoryPicker() {
-	if (typeof window === "undefined") {
+	if (!pickerAvailable()) {
 		return false;
 	}
-	const picker = window as FilePickerWindow;
-	return typeof picker.showDirectoryPicker === "function";
+	return typeof (window as FilePickerWindow).showDirectoryPicker === "function";
+}
+
+async function readHandleFile(handle: FsFileHandle): Promise<File | null> {
+	try {
+		return await handle.getFile();
+	} catch (error) {
+		if ((error as DOMException)?.name === "NotAllowedError") {
+			blockHandles();
+		}
+		return null;
+	}
 }
 
 export async function ensureReadPermission(
@@ -66,13 +103,21 @@ export async function pickFilesWithHandles(): Promise<
 	{ file: File; handle: FsFileHandle }[] | null
 > {
 	const picker = window as FilePickerWindow;
-	if (typeof picker.showOpenFilePicker !== "function") {
+	if (!supportsFileSystemAccess() || !picker.showOpenFilePicker) {
 		return null;
 	}
 	const handles = await picker.showOpenFilePicker({ multiple: true });
 	const results: { file: File; handle: FsFileHandle }[] = [];
 	for (const handle of handles) {
-		const file = await handle.getFile();
+		if (!(await ensureReadPermission(handle))) {
+			blockHandles();
+			return null;
+		}
+		const file = await readHandleFile(handle);
+		if (!file) {
+			// 任一文件读不到就整体回退，避免只上传用户选中内容的一部分。
+			return null;
+		}
 		results.push({ file, handle });
 	}
 	return results;
@@ -85,11 +130,16 @@ export type DirectorySelection = {
 
 export async function pickDirectoryWithHandles(): Promise<DirectorySelection | null> {
 	const picker = window as FilePickerWindow;
-	if (typeof picker.showDirectoryPicker !== "function") {
+	if (!supportsDirectoryPicker() || !picker.showDirectoryPicker) {
 		return null;
 	}
 	const root = await picker.showDirectoryPicker({ mode: "read" });
-	return collectDirectory(root, "");
+	const selection = await collectDirectory(root, "");
+	if (handlesBlocked) {
+		// 目录句柄读不到内容时让调用方回退到 <input webkitdirectory>。
+		return null;
+	}
+	return selection;
 }
 
 export async function collectDirectory(
@@ -110,8 +160,10 @@ export async function collectDirectory(
 		const entryPath = `${prefix}${entry.name}`;
 		if (entry.kind === "file") {
 			const handle = entry as FsFileHandle;
-			const file = await handle.getFile();
-			files.push({ file, path: entryPath, handle });
+			const file = await readHandleFile(handle);
+			if (file) {
+				files.push({ file, path: entryPath, handle });
+			}
 		} else {
 			const nested = await collectDirectory(
 				entry as FsDirectoryHandle,
@@ -124,17 +176,36 @@ export async function collectDirectory(
 	return { files, folders };
 }
 
+function isDirectoryItem(item: DataTransferItem) {
+	return (
+		(
+			item as DataTransferItem & {
+				webkitGetAsEntry?: () => { isDirectory: boolean } | null;
+			}
+		).webkitGetAsEntry?.()?.isDirectory === true
+	);
+}
+
+export function containsDirectoryItems(items: DataTransferItemList) {
+	return Array.from(items).some(
+		(item) => item.kind === "file" && isDirectoryItem(item),
+	);
+}
+
 export async function collectDroppedItems(
 	items: DataTransferItemList,
 ): Promise<DirectorySelection> {
 	const files: DirectorySelection["files"] = [];
 	const folders: string[] = [];
+	const useHandles = supportsFileSystemAccess();
 
 	const walkHandle = async (handle: FileSystemHandle, path: string) => {
 		if (handle.kind === "file") {
 			const fileHandle = handle as FsFileHandle;
-			const file = await fileHandle.getFile();
-			files.push({ file, path, handle: fileHandle });
+			const file = await readHandleFile(fileHandle);
+			if (file) {
+				files.push({ file, path, handle: fileHandle });
+			}
 			return;
 		}
 		const directory = handle as FsDirectoryHandle;
@@ -162,16 +233,24 @@ export async function collectDroppedItems(
 		if (item.kind !== "file") {
 			continue;
 		}
-		const factory = getHandle(item);
+		const factory = useHandles ? getHandle(item) : undefined;
 		if (factory) {
-			const handle = await factory.call(item);
-			if (handle) {
-				await walkHandle(
-					handle,
-					handle.kind === "directory" ? handle.name : "",
-				);
-				continue;
+			try {
+				const handle = await factory.call(item);
+				if (handle) {
+					await walkHandle(
+						handle,
+						handle.kind === "directory" ? handle.name : "",
+					);
+					continue;
+				}
+			} catch {
+				// 句柄被拒绝时退回普通文件读取。
 			}
+		}
+		if (isDirectoryItem(item)) {
+			// 没有可读句柄就无法递归目录，跳过以免生成 0 字节文件。
+			continue;
 		}
 		const file = item.getAsFile();
 		if (file) {

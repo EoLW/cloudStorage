@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
+import { AuthNotice } from "@/components/auth/auth-notice";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { PasswordField } from "@/components/auth/password-field";
 import { useSession } from "@/components/session-provider";
@@ -56,25 +57,30 @@ export function ChangePasswordForm() {
 	}
 
 	return (
-		<AuthShell
-			title={mustChangePassword ? "请先修改初始密码" : "修改密码"}
-			description={
-				mustChangePassword
-					? "初始密码仅用于首次登录。修改成功后才能进入管理中心。"
-					: "修改成功后，其他设备上的会话将被撤销。"
-			}
-			footer={
-				<button
-					className="text-accent inline-flex w-fit items-center gap-1.5 font-medium hover:underline"
-					onClick={() => void logout()}
-					type="button"
-				>
-					<LogOut className="size-3.5" />
-					退出登录
-				</button>
-			}
-		>
-			<form className="flex flex-col gap-4" onSubmit={handleSubmit}>
+		<>
+			<AuthNotice
+				message={error}
+				onDismiss={() => setError(null)}
+				title="无法修改密码"
+			/>
+			<AuthShell
+				description={
+					mustChangePassword
+						? "初始密码仅用于首次登录。修改成功后才能进入管理中心。"
+						: "修改成功后，其他设备上的会话将被撤销。"
+				}
+				footer={
+					<button
+						className="text-accent inline-flex w-fit items-center gap-1.5 font-medium hover:underline"
+						onClick={() => void logout()}
+						type="button"
+					>
+						<LogOut className="size-3.5" />
+						退出登录
+					</button>
+				}
+				title={mustChangePassword ? "请先修改初始密码" : "修改密码"}
+			>
 				{mustChangePassword ? (
 					<Alert status="warning">
 						<Alert.Indicator />
@@ -87,43 +93,35 @@ export function ChangePasswordForm() {
 					</Alert>
 				) : null}
 
-				{error ? (
-					<Alert status="danger">
-						<Alert.Indicator />
-						<Alert.Content>
-							<Alert.Title>无法修改密码</Alert.Title>
-							<Alert.Description>{error}</Alert.Description>
-						</Alert.Content>
-					</Alert>
-				) : null}
+				<form className="flex flex-col gap-4" onSubmit={handleSubmit}>
+					<PasswordField
+						autoComplete="current-password"
+						label="当前密码"
+						name="currentPassword"
+						onChange={setCurrentPassword}
+						placeholder="输入当前密码"
+						value={currentPassword}
+					/>
+					<PasswordField
+						label="新密码"
+						name="newPassword"
+						onChange={setNewPassword}
+						value={newPassword}
+					/>
+					<PasswordField
+						label="确认新密码"
+						name="confirmPassword"
+						onChange={setConfirmPassword}
+						placeholder="再次输入新密码"
+						value={confirmPassword}
+					/>
 
-				<PasswordField
-					autoComplete="current-password"
-					label="当前密码"
-					name="currentPassword"
-					onChange={setCurrentPassword}
-					placeholder="输入当前密码"
-					value={currentPassword}
-				/>
-				<PasswordField
-					label="新密码"
-					name="newPassword"
-					onChange={setNewPassword}
-					value={newPassword}
-				/>
-				<PasswordField
-					label="确认新密码"
-					name="confirmPassword"
-					onChange={setConfirmPassword}
-					placeholder="再次输入新密码"
-					value={confirmPassword}
-				/>
-
-				<Button fullWidth isPending={submitting} type="submit">
-					{submitting ? null : <KeyRound className="size-4" />}
-					{submitting ? "正在保存…" : "保存新密码"}
-				</Button>
-			</form>
-		</AuthShell>
+					<Button fullWidth isPending={submitting} type="submit">
+						{submitting ? null : <KeyRound className="size-4" />}
+						{submitting ? "正在保存…" : "保存新密码"}
+					</Button>
+				</form>
+			</AuthShell>
+		</>
 	);
 }

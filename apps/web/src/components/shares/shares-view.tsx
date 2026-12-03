@@ -15,8 +15,17 @@ import {
 	Tooltip,
 } from "@heroui/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Link2, Pencil, ShieldCheck, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import {
+	Copy,
+	Eraser,
+	FileText,
+	Folder,
+	Link2,
+	Pencil,
+	ShieldCheck,
+	Trash2,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { PasswordField } from "@/components/auth/password-field";
@@ -221,6 +230,8 @@ export function SharesView() {
 	const queryClient = useQueryClient();
 	const [editing, setEditing] = useState<ShareInfo | null>(null);
 	const [revokeShare, setRevokeShare] = useState<ShareInfo | null>(null);
+	const [purgeShare, setPurgeShare] = useState<ShareInfo | null>(null);
+	const [showRevoked, setShowRevoked] = useState(false);
 
 	const sharesQuery = useQuery({
 		queryKey: ["shares"],
@@ -228,8 +239,21 @@ export function SharesView() {
 	});
 
 	const items = sharesQuery.data?.items ?? [];
+	const revokedCount = useMemo(
+		() => items.filter((share) => share.revokedAt).length,
+		[items],
+	);
+	const visibleItems = useMemo(
+		() => (showRevoked ? items : items.filter((share) => !share.revokedAt)),
+		[items, showRevoked],
+	);
 
 	async function copyLink(share: ShareInfo) {
+		// 已撤销的链接必然失效，不提供复制，也不触发重新生成。
+		if (share.revokedAt) {
+			toast.info("分享已撤销，链接无法使用。如需继续共享请重新创建。");
+			return;
+		}
 		const existing = share.url?.startsWith("http")
 			? share.url
 			: share.token
@@ -272,13 +296,29 @@ export function SharesView() {
 					<h1>分享管理</h1>
 					<p>查看访问与下载统计，调整有效期、重置密码或撤销链接。</p>
 				</div>
-				<Button
-					onPress={() => void sharesQuery.refetch()}
-					size="sm"
-					variant="secondary"
-				>
-					刷新
-				</Button>
+				<div className={styles.headerActions}>
+					{revokedCount > 0 ? (
+						<Checkbox
+							isSelected={showRevoked}
+							onChange={setShowRevoked}
+							className={styles.revokedToggle}
+						>
+							<Checkbox.Content>
+								<Checkbox.Control>
+									<Checkbox.Indicator />
+								</Checkbox.Control>
+								显示已撤销（{revokedCount}）
+							</Checkbox.Content>
+						</Checkbox>
+					) : null}
+					<Button
+						onPress={() => void sharesQuery.refetch()}
+						size="sm"
+						variant="secondary"
+					>
+						刷新
+					</Button>
+				</div>
 			</header>
 
 			{sharesQuery.isError ? (
@@ -297,11 +337,15 @@ export function SharesView() {
 					<Skeleton className="h-12 rounded-lg" />
 					<Skeleton className="h-12 rounded-lg" />
 				</div>
-			) : items.length === 0 ? (
+			) : visibleItems.length === 0 ? (
 				<DriveEmpty
-					description="在文件操作菜单中选择“分享”即可创建只读链接。"
+					description={
+						items.length > 0
+							? "当前只有已撤销的记录。勾选「显示已撤销」可以查看或清理。"
+							: "在文件操作菜单中选择“分享”即可创建只读链接。"
+					}
 					icon={<Link2 className="size-7" strokeWidth={1.6} />}
-					title="还没有分享链接"
+					title={items.length > 0 ? "没有有效的分享链接" : "还没有分享链接"}
 				/>
 			) : (
 				<div className={styles.tableWrap}>
@@ -319,20 +363,34 @@ export function SharesView() {
 							</tr>
 						</thead>
 						<tbody>
-							{items.map((share) => {
+							{visibleItems.map((share) => {
 								const status = statusOf(share);
 								return (
 									<tr key={share.id}>
 										<td>
 											<div className={styles.object}>
-												<span
-													className={styles.objectName}
-													title={share.displayName || share.nodeName}
-												>
-													{share.displayName || share.nodeName}
-												</span>
+												<div className={styles.objectTitle}>
+													{share.nodeType === "folder" ? (
+														<Folder
+															aria-label="文件夹"
+															className="text-muted size-3.5 shrink-0"
+															role="img"
+														/>
+													) : (
+														<FileText
+															aria-label="文件"
+															className="text-muted size-3.5 shrink-0"
+															role="img"
+														/>
+													)}
+													<span
+														className={styles.objectName}
+														title={share.displayName || share.nodeName}
+													>
+														{share.displayName || share.nodeName}
+													</span>
+												</div>
 												<span className={styles.objectMeta}>
-													{share.nodeType === "folder" ? "文件夹" : "文件"} ·
 													创建于 {formatDateTime(share.createdAt)}
 												</span>
 											</div>
@@ -368,6 +426,7 @@ export function SharesView() {
 													<Button
 														isIconOnly
 														aria-label="复制链接"
+														isDisabled={Boolean(share.revokedAt)}
 														onPress={() => void copyLink(share)}
 														size="sm"
 														variant="ghost"
@@ -375,38 +434,57 @@ export function SharesView() {
 														<Copy className="size-4" />
 													</Button>
 												</Tooltip.Trigger>
-												<Tooltip.Content>复制链接</Tooltip.Content>
+												<Tooltip.Content>
+													{share.revokedAt ? "分享已撤销" : "复制链接"}
+												</Tooltip.Content>
 											</Tooltip>
-											<Tooltip>
-												<Tooltip.Trigger>
-													<Button
-														isIconOnly
-														aria-label="修改分享设置"
-														isDisabled={Boolean(share.revokedAt)}
-														onPress={() => setEditing(share)}
-														size="sm"
-														variant="ghost"
-													>
-														<Pencil className="size-4" />
-													</Button>
-												</Tooltip.Trigger>
-												<Tooltip.Content>修改有效期或密码</Tooltip.Content>
-											</Tooltip>
-											<Tooltip>
-												<Tooltip.Trigger>
-													<Button
-														isIconOnly
-														aria-label="撤销分享"
-														isDisabled={Boolean(share.revokedAt)}
-														onPress={() => setRevokeShare(share)}
-														size="sm"
-														variant="ghost"
-													>
-														<Trash2 className="text-danger size-4" />
-													</Button>
-												</Tooltip.Trigger>
-												<Tooltip.Content>撤销分享</Tooltip.Content>
-											</Tooltip>
+											{share.revokedAt ? (
+												<Tooltip>
+													<Tooltip.Trigger>
+														<Button
+															isIconOnly
+															aria-label="删除记录"
+															onPress={() => setPurgeShare(share)}
+															size="sm"
+															variant="ghost"
+														>
+															<Eraser className="text-danger size-4" />
+														</Button>
+													</Tooltip.Trigger>
+													<Tooltip.Content>删除记录</Tooltip.Content>
+												</Tooltip>
+											) : (
+												<>
+													<Tooltip>
+														<Tooltip.Trigger>
+															<Button
+																isIconOnly
+																aria-label="修改分享设置"
+																onPress={() => setEditing(share)}
+																size="sm"
+																variant="ghost"
+															>
+																<Pencil className="size-4" />
+															</Button>
+														</Tooltip.Trigger>
+														<Tooltip.Content>修改有效期或密码</Tooltip.Content>
+													</Tooltip>
+													<Tooltip>
+														<Tooltip.Trigger>
+															<Button
+																isIconOnly
+																aria-label="撤销分享"
+																onPress={() => setRevokeShare(share)}
+																size="sm"
+																variant="ghost"
+															>
+																<Trash2 className="text-danger size-4" />
+															</Button>
+														</Tooltip.Trigger>
+														<Tooltip.Content>撤销分享</Tooltip.Content>
+													</Tooltip>
+												</>
+											)}
 										</td>
 									</tr>
 								);
@@ -434,7 +512,7 @@ export function SharesView() {
 						return;
 					}
 					await api.shares.revoke({ id: revokeShare.id });
-					toast.success("分享已撤销");
+					toast.success("分享已撤销，可在「显示已撤销」中查看或删除记录");
 					setRevokeShare(null);
 					await queryClient.invalidateQueries({ queryKey: ["shares"] });
 				}}
@@ -446,6 +524,32 @@ export function SharesView() {
 				open={Boolean(revokeShare)}
 				title="撤销分享链接"
 				confirmLabel="撤销"
+			/>
+
+			<ConfirmDialog
+				danger
+				description="删除后这条记录将从列表中移除，访问与下载统计一并清除。此操作不可恢复。"
+				onConfirm={async () => {
+					if (!purgeShare) {
+						return;
+					}
+					try {
+						await api.shares.purge({ id: purgeShare.id });
+						toast.success("记录已删除");
+						setPurgeShare(null);
+						await queryClient.invalidateQueries({ queryKey: ["shares"] });
+					} catch (error) {
+						toast.error(errorMessage(error));
+					}
+				}}
+				onOpenChange={(open) => {
+					if (!open) {
+						setPurgeShare(null);
+					}
+				}}
+				open={Boolean(purgeShare)}
+				title="删除分享记录"
+				confirmLabel="删除"
 			/>
 		</section>
 	);

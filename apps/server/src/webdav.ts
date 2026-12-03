@@ -52,9 +52,12 @@ function rfc1123(date: Date): string {
 	return date.toUTCString();
 }
 
-function hrefFor(segments: string[]): string {
-	if (!segments.length) return "/webdav/";
-	return `/webdav/${segments.map((segment) => encodeURIComponent(segment)).join("/")}`;
+function hrefFor(segments: string[], isCollection = false): string {
+	const base = segments.length
+		? `/webdav/${segments.map((segment) => encodeURIComponent(segment)).join("/")}`
+		: "/webdav/";
+	// RFC 4918 要求集合的 href 以斜杠结尾，Windows 重定向器据此判断能否展开子项。
+	return isCollection && !base.endsWith("/") ? `${base}/` : base;
 }
 
 function parseSegments(pathname: string): string[] {
@@ -90,7 +93,12 @@ async function authenticate(
 	}
 	const separator = decoded.indexOf(":");
 	if (separator < 0) return { error: unauthorized() };
-	const username = decoded.slice(0, separator);
+	// Windows 重定向器有时会把服务器名当域前缀拼进用户名（如 localhost\dav_xxx）。
+	const rawUsername = decoded.slice(0, separator);
+	const username = rawUsername.includes("\\")
+		? rawUsername.slice(rawUsername.lastIndexOf("\\") + 1)
+		: rawUsername;
+	if (!username) return { error: unauthorized() };
 	const password = decoded.slice(separator + 1);
 	const rows = await deps.db
 		.select()
@@ -210,7 +218,7 @@ function propfindResponse(
 			const modified = node ? rfc1123(node.updatedAt) : rfc1123(new Date());
 			return [
 				"<D:response>",
-				`<D:href>${escapeXml(hrefFor(hrefSegments))}</D:href>`,
+				`<D:href>${escapeXml(hrefFor(hrefSegments, isFolder))}</D:href>`,
 				"<D:propstat><D:prop>",
 				`<D:displayname>${escapeXml(displayName)}</D:displayname>`,
 				`<D:resourcetype>${isFolder ? "<D:collection/>" : ""}</D:resourcetype>`,
@@ -377,7 +385,15 @@ export function registerWebdav(app: Hono, deps: Services): void {
 
 		if (method === "GET" || method === "HEAD") {
 			const { node } = await resolvePath(context, segments);
-			if (!node) return c.text("资源不存在", 404);
+			if (!node) {
+				if (!segments.length) {
+					return c.text(
+						"这是 WebDAV 挂载地址。浏览器无法浏览 WebDAV 目录，请使用 Finder、资源管理器或第三方客户端连接。",
+						405,
+					);
+				}
+				return c.text("资源不存在", 404);
+			}
 			if (node.type === "folder") return c.text("不能直接读取文件夹", 405);
 			try {
 				const response = await streamNodeContent(

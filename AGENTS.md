@@ -42,6 +42,7 @@
 - 修改数据库表时，在 `packages/db/src/schema` 编辑 Drizzle schema，运行 `bun run db:generate` 审核迁移，再用 `bun run db:migrate` 应用。`db:push` 只用于本地直接同步。
 - 修改 Better Auth 选项或插件后运行 `bun run auth:generate`，审核 `packages/db/src/schema/auth.ts` 的生成结果并执行数据库迁移；该文件由生成器管理。
 - 编辑 Web 代码前，先阅读 `apps/web/AGENTS.md` 和其中要求的当前版本 Next.js 文档。该文件包含 `next dev` 自动维护的区块。
+- 界面样式与文案密度遵循 `docs/ui-style-guide.md`：样式按令牌 → Tailwind 类 → 组件 CSS Module → `packages/ui` 包装的顺序落位；能用布局表达的说明不要写成辅助文字。
 
 ## 完成标准
 
