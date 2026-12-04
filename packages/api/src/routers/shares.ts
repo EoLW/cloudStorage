@@ -4,34 +4,17 @@ import {
 	passwordFingerprint,
 	randomToken,
 	sha256Hex,
-	verifyPasswordHash,
 } from "@cloudstorage/storage";
 import { z } from "zod";
 
 import type { Context } from "../context";
 import { protectedProcedure, publicProcedure } from "../index";
 import { newId, writeAudit } from "../lib/audit";
-import {
-	badRequest,
-	forbidden,
-	notFound,
-	tooManyRequests,
-} from "../lib/errors";
-import { getActiveNode, getChildren, getNodeById } from "../lib/nodes";
-import {
-	checkSharePasswordRateLimit,
-	recordSharePasswordFailure,
-} from "../lib/rate-limit";
-import { toFileNode, toShareInfo } from "../lib/serialize";
-import {
-	buildShareCookie,
-	isShareExpired,
-	isValidShareCookie,
-	readCookie,
-	resolveShareExpiry,
-	type ShareExpiryInput,
-	shareCookieName,
-} from "../lib/shares";
+import { badRequest, notFound } from "../lib/errors";
+import { getActiveNode, getNodeById } from "../lib/nodes";
+import { toShareInfo } from "../lib/serialize";
+import { resolveShareExpiry, type ShareExpiryInput } from "../lib/shares";
+import { createShareAccess } from "../share-access";
 
 const expiresInSchema = z.union([
 	z.enum(["30m", "today", "7d", "30d", "forever"]),
@@ -40,73 +23,14 @@ const expiresInSchema = z.union([
 
 const passwordSchema = z.string().min(8, "分享密码至少需要 8 个字符").max(256);
 
-export type ShareWithNode = {
-	share: typeof shareLinks.$inferSelect;
-	node: typeof driveNodes.$inferSelect;
-};
-
-export async function resolveShareByToken(
-	context: Context,
-	token: string,
-): Promise<ShareWithNode> {
-	const tokenHash = sha256Hex(token);
-	const rows = await context.db
-		.select()
-		.from(shareLinks)
-		.where(eq(shareLinks.tokenHash, tokenHash))
-		.limit(1);
-	const share = rows[0];
-	if (!share || share.revokedAt) throw notFound("分享链接不存在或已失效");
-	const node = await getNodeById(context.db, share.nodeId);
-	if (!node || node.deletedAt) throw notFound("分享内容不存在");
-	return { share, node };
-}
-
-export function shareUnlocked(
-	context: Context,
-	share: typeof shareLinks.$inferSelect,
-): boolean {
-	if (!share.passwordHash) return true;
-	const cookieValue = readCookie(
-		context.requestHeaders.get("cookie"),
-		shareCookieName(share.id),
-	);
-	return isValidShareCookie({
-		shareId: share.id,
-		cookieValue,
+function shareAccessFor(context: Context) {
+	return createShareAccess({
+		db: context.db,
+		redis: context.redis,
 		secret: context.env.BETTER_AUTH_SECRET,
-		fingerprint: passwordFingerprint(share.passwordHash),
+		secureCookie: context.env.NODE_ENV === "production",
+		now: context.now,
 	});
-}
-
-export async function assertShareUnlocked(
-	context: Context,
-	share: typeof shareLinks.$inferSelect,
-): Promise<void> {
-	if (isShareExpired(share.expiresAt)) throw notFound("分享链接已过期");
-	if (!shareUnlocked(context, share)) throw forbidden("需要输入分享密码");
-}
-
-export async function assertNodeInShare(
-	context: Context,
-	share: typeof shareLinks.$inferSelect,
-	nodeId: string,
-): Promise<typeof driveNodes.$inferSelect> {
-	if (share.nodeId === nodeId) {
-		const root = await getNodeById(context.db, nodeId);
-		if (!root || root.deletedAt) throw notFound("分享内容不存在");
-		return root;
-	}
-	let cursor: string | null = nodeId;
-	let guard = 0;
-	while (cursor && guard < 500) {
-		const node = await getNodeById(context.db, cursor);
-		if (!node || node.deletedAt) throw notFound("分享内容不存在");
-		if (node.parentId === share.nodeId) return node;
-		cursor = node.parentId;
-		guard += 1;
-	}
-	throw notFound("分享内容不存在");
 }
 
 export function shareUrl(context: Pick<Context, "env">, token: string): string {
@@ -325,20 +249,22 @@ export const publicSharesRouter = {
 	info: publicProcedure
 		.input(z.object({ token: z.string().min(10) }))
 		.handler(async ({ input, context }) => {
-			const { share, node } = await resolveShareByToken(context, input.token);
+			const info = await shareAccessFor(context).inspectShare({
+				token: input.token,
+				cookieHeader: context.requestHeaders.get("cookie"),
+			});
 			return {
-				nodeId: node.id,
-				nodeType:
-					node.type === "folder" ? ("folder" as const) : ("file" as const),
-				displayName: share.displayName ?? node.name,
-				size: Number(node.size ?? 0),
-				mimeType: node.mimeType,
-				extension: node.extension,
-				updatedAt: new Date(node.updatedAt).toISOString(),
-				requiresPassword: Boolean(share.passwordHash),
-				unlocked: shareUnlocked(context, share),
-				expiresAt: share.expiresAt ? share.expiresAt.toISOString() : null,
-				expired: isShareExpired(share.expiresAt),
+				nodeId: info.nodeId,
+				nodeType: info.nodeType,
+				displayName: info.displayName,
+				size: info.size,
+				mimeType: info.mimeType,
+				extension: info.extension,
+				updatedAt: info.updatedAt,
+				requiresPassword: info.requiresPassword,
+				unlocked: info.unlocked,
+				expiresAt: info.expiresAt,
+				expired: info.expired,
 			};
 		}),
 
@@ -350,33 +276,13 @@ export const publicSharesRouter = {
 			}),
 		)
 		.handler(async ({ input, context }) => {
-			const { share } = await resolveShareByToken(context, input.token);
-			if (isShareExpired(share.expiresAt)) throw notFound("分享链接已过期");
-			if (!share.passwordHash) return { ok: true as const };
-
-			const limit = await checkSharePasswordRateLimit(
-				context.redis,
-				share.id,
-				context.ip,
-			);
-			if (limit.locked) throw tooManyRequests("密码尝试过于频繁，请稍后再试");
-
-			const valid = await verifyPasswordHash(
-				input.password,
-				share.passwordHash,
-			);
-			if (!valid) {
-				await recordSharePasswordFailure(context.redis, share.id, context.ip);
-				throw forbidden("分享密码不正确");
-			}
-			if (!shareUnlocked(context, share)) {
-				const cookie = buildShareCookie({
-					shareId: share.id,
-					secret: context.env.BETTER_AUTH_SECRET,
-					fingerprint: passwordFingerprint(share.passwordHash),
-					secure: context.env.NODE_ENV === "production",
-				});
-				context.setCookie(`${cookie.name}=${cookie.value}`);
+			const result = await shareAccessFor(context).unlockShare({
+				token: input.token,
+				password: input.password,
+				ip: context.ip,
+			});
+			if (result.setCookie) {
+				context.setCookie(result.setCookie);
 			}
 			return { ok: true as const };
 		}),
@@ -389,46 +295,22 @@ export const publicSharesRouter = {
 			}),
 		)
 		.handler(async ({ input, context }) => {
-			const { share, node } = await resolveShareByToken(context, input.token);
-			if (isShareExpired(share.expiresAt)) throw notFound("分享链接已过期");
-			await assertShareUnlocked(context, share);
-			if (node.type !== "folder") {
-				return {
-					items: [toFileNode(node, { isFavorite: false })],
-					breadcrumb: [{ id: node.id, name: node.name }],
-					root: toFileNode(node, { isFavorite: false }),
-				};
-			}
-			const parentId = input.parentId ?? node.id;
-			const parent = await assertNodeInShare(context, share, parentId);
-			if (parent.type !== "folder") throw badRequest("目标不是文件夹");
-			const children = await getChildren(context.db, parent.id);
-			const breadcrumb = [];
-			let cursor: string | null = parent.id;
-			let guard = 0;
-			while (cursor && guard < 200) {
-				const current = await getNodeById(context.db, cursor);
-				if (!current) break;
-				breadcrumb.push({ id: current.id, name: current.name });
-				if (current.id === node.id) break;
-				cursor = current.parentId;
-				guard += 1;
-			}
-			breadcrumb.reverse();
-			return {
-				items: children.map((row) => toFileNode(row, { isFavorite: false })),
-				breadcrumb,
-				root: toFileNode(node, { isFavorite: false }),
-			};
+			return shareAccessFor(context).listSharedFolder({
+				token: input.token,
+				cookieHeader: context.requestHeaders.get("cookie"),
+				parentId: input.parentId,
+			});
 		}),
 
 	downloadUrl: publicProcedure
 		.input(z.object({ token: z.string().min(10), nodeId: z.string().min(1) }))
 		.handler(async ({ input, context }) => {
-			const { share } = await resolveShareByToken(context, input.token);
-			if (isShareExpired(share.expiresAt)) throw notFound("分享链接已过期");
-			await assertShareUnlocked(context, share);
-			const node = await assertNodeInShare(context, share, input.nodeId);
+			const { node } = await shareAccessFor(context).authorizeNodeAccess({
+				token: input.token,
+				cookieHeader: context.requestHeaders.get("cookie"),
+				nodeId: input.nodeId,
+				kind: "none",
+			});
 			const url =
 				node.type === "folder"
 					? `/data/shares/${encodeURIComponent(input.token)}/zip?nodeId=${encodeURIComponent(node.id)}`

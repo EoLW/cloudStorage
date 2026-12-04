@@ -22,7 +22,7 @@ test.beforeAll(() => {
 
 async function openUploadDialog(page: Parameters<typeof ensureLoggedIn>[0]) {
 	await page.getByLabel("上传文件或文件夹").click();
-	await expect(page.getByText("拖拽文件或文件夹到这里")).toBeVisible();
+	await expect(page.getByText("拖拽或选择文件、文件夹")).toBeVisible();
 }
 
 async function pickFiles(

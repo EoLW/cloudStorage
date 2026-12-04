@@ -70,7 +70,8 @@ function InviteDialog({
 			});
 			onCreated({
 				link: result.link,
-				temporaryPassword: result.temporaryPassword,
+				temporaryPassword:
+					"temporaryPassword" in result ? result.temporaryPassword : undefined,
 			});
 			onOpenChange(false);
 		} catch (inviteError) {

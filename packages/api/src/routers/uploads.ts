@@ -484,7 +484,7 @@ export const uploadsRouter = {
 			const rows = await context.db
 				.update(uploadTasks)
 				.set({
-					leaseId: randomToken(16),
+					leaseId: input.leaseId ?? randomToken(16),
 					leaseExpiresAt: new Date(now.getTime() + LEASE_MS),
 					status: "uploading",
 					updatedAt: now,

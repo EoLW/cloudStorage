@@ -1,12 +1,9 @@
 import { client as orpcClient } from "@/utils/orpc";
 
-import type { ApiClient } from "./api-types";
-
 /**
- * 契约客户端。后端 procedure 尚在并行实现时，`AppRouterClient` 可能缺少部分成员；
- * 这里以共享契约 `ApiClient` 作为唯一调用面，后端落地后结构保持一致。
+ * 端到端类型安全的 oRPC 客户端，直接复用 `@cloudstorage/api` 的 `AppRouter` 契约推导。
  */
-export const api = orpcClient as unknown as ApiClient;
+export const api = orpcClient;
 
 export const serverBaseUrl = (
 	process.env.NEXT_PUBLIC_SERVER_URL ?? "http://localhost:3000"

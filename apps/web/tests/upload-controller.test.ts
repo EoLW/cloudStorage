@@ -1,0 +1,747 @@
+import { describe, expect, it, vi } from "vitest";
+
+import type { UploadTask } from "../src/lib/api-types";
+import type { FsFileHandle } from "../src/lib/fs-access";
+import {
+	type UploadApiPort,
+	UploadController,
+	type UploadControllerEvent,
+	type UploadHandleStore,
+	type UploadLeaseStore,
+} from "../src/lib/upload-controller";
+
+function createTask(overrides: Partial<UploadTask> = {}): UploadTask {
+	return {
+		id: "task-1",
+		name: "demo.bin",
+		relativePath: "demo.bin",
+		size: 10,
+		uploadedBytes: 0,
+		status: "queued",
+		error: null,
+		mimeType: "application/octet-stream",
+		mode: "local",
+		chunkSize: 4,
+		connectionId: "conn-1",
+		connectionType: "local",
+		parentId: null,
+		createdAt: "2026-01-01T00:00:00.000Z",
+		updatedAt: "2026-01-01T00:00:00.000Z",
+		...overrides,
+	};
+}
+
+function createTestFile(content: string, name = "demo.bin"): File {
+	return new File([content], name, { type: "application/octet-stream" });
+}
+
+function createMockHandle(file: File): FsFileHandle {
+	return {
+		kind: "file",
+		name: file.name,
+		getFile: vi.fn(async () => file),
+		isSameEntry: vi.fn(async () => false),
+		createWritable: vi.fn(),
+		queryPermission: vi.fn(async () => "granted" as PermissionState),
+		requestPermission: vi.fn(async () => "granted" as PermissionState),
+	} as unknown as FsFileHandle;
+}
+
+function createMemoryHandleStore(
+	initial: Record<string, FsFileHandle> = {},
+	permissionResult = true,
+): UploadHandleStore & { map: Map<string, FsFileHandle> } {
+	const map = new Map<string, FsFileHandle>(Object.entries(initial));
+	return {
+		map,
+		save: vi.fn(async (taskId, handle) => {
+			map.set(taskId, handle);
+		}),
+		load: vi.fn(async (taskId) => map.get(taskId) ?? null),
+		remove: vi.fn(async (taskId) => {
+			map.delete(taskId);
+		}),
+		ensureReadPermission: vi.fn(async () => permissionResult),
+	};
+}
+
+function createMemoryLeaseStore(): UploadLeaseStore & {
+	map: Map<string, string>;
+} {
+	const map = new Map<string, string>();
+	return {
+		map,
+		get: vi.fn((taskId) => map.get(taskId) ?? null),
+		set: vi.fn((taskId, leaseId) => {
+			if (leaseId) {
+				map.set(taskId, leaseId);
+			} else {
+				map.delete(taskId);
+			}
+		}),
+	};
+}
+
+function createMockApi(overrides?: {
+	uploads?: Partial<UploadApiPort["uploads"]>;
+	files?: Partial<UploadApiPort["files"]>;
+	settings?: Partial<UploadApiPort["settings"]>;
+}): UploadApiPort {
+	let seq = 0;
+	return {
+		uploads: {
+			list: vi.fn(async () => ({ items: [] })),
+			create: vi.fn(async (input) => {
+				seq += 1;
+				return {
+					skipped: false,
+					task: createTask({
+						id: `task-${seq}`,
+						name: input.name,
+						relativePath: input.relativePath ?? input.name,
+						size: input.size,
+						parentId: input.parentId,
+					}),
+				};
+			}),
+			lease: vi.fn(async (input) => {
+				if (input.action === "acquire") {
+					return {
+						held: true,
+						leaseId: `lease-${input.id}`,
+						uploadedBytes: 0,
+					};
+				}
+				return { held: true, leaseId: input.leaseId ?? `lease-${input.id}` };
+			}),
+			pause: vi.fn(async () => ({ ok: true })),
+			resume: vi.fn(async () => ({ ok: true })),
+			cancel: vi.fn(async () => ({ ok: true })),
+			complete: vi.fn(async (input) => ({
+				node: { name: `completed-${input.id}` },
+			})),
+			presign: vi.fn(
+				async (input: { id: string; partNumbers: number[] }) => ({
+					parts: input.partNumbers.map((partNumber: number) => ({
+						partNumber,
+						url: `https://s3.example.test/${input.id}/part-${partNumber}`,
+					})),
+				}),
+			),
+			completeCloud: vi.fn(async (input) => ({
+				node: { name: `cloud-${input.id}` },
+			})),
+			...overrides?.uploads,
+		},
+		files: {
+			createFolder: vi.fn(async (input) => ({
+				node: { id: `folder-${input.name}` },
+			})),
+			list: vi.fn(async () => ({ items: [] })),
+			...overrides?.files,
+		},
+		settings: {
+			get: vi.fn(async () => ({ quota: { maxConcurrentUploads: 2 } })),
+			...overrides?.settings,
+		},
+	};
+}
+
+async function waitFor(
+	predicate: () => boolean,
+	timeoutMs = 2_000,
+): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (!predicate()) {
+		if (Date.now() > deadline) {
+			throw new Error("waitFor 超时");
+		}
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+}
+
+describe("UploadController", () => {
+	it("完成本地分片上传完整链路：进度更新、分片重试、触发完成事件并释放租约", async () => {
+		const file = createTestFile("0123456789", "local.bin");
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "local-1",
+						name: "local.bin",
+						size: file.size,
+						chunkSize: 4,
+						mode: "local",
+					}),
+				})),
+				complete: vi.fn(async () => ({ node: { name: "local.bin" } })),
+			},
+		});
+
+		const progressHistory: number[] = [];
+		const events: UploadControllerEvent[] = [];
+		const chunkOffsets: number[] = [];
+		let failSecondChunkOnce = true;
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = new URL(String(input));
+			const offset = Number(url.searchParams.get("offset"));
+			chunkOffsets.push(offset);
+			if (offset === 4 && failSecondChunkOnce) {
+				failSecondChunkOnce = false;
+				return new Response("temporary error", { status: 502 });
+			}
+			const body = init?.body as Blob;
+			const nextOffset = offset + body.size;
+			return new Response(
+				JSON.stringify({
+					uploadedBytes: nextOffset,
+					completed: nextOffset >= file.size,
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		}) as unknown as typeof globalThis.fetch;
+
+		const handleStore = createMemoryHandleStore();
+		const leaseStore = createMemoryLeaseStore();
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			handleStore,
+			leaseStore,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			retryDelayBaseMs: 0,
+			onEvent: (event) => events.push(event),
+		});
+
+		controller.subscribe(() => {
+			const item = controller.getSnapshot().items[0];
+			if (item) {
+				progressHistory.push(item.uploadedBytes);
+			}
+		});
+
+		await controller.enqueueSelection(
+			{ files: [{ file, path: "local.bin" }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await waitFor(
+			() => controller.getSnapshot().items[0]?.status === "completed",
+		);
+
+		const snapshot = controller.getSnapshot();
+		expect(snapshot.items[0]).toMatchObject({
+			id: "local-1",
+			status: "completed",
+			uploadedBytes: 10,
+			speed: 0,
+			error: null,
+		});
+		expect(snapshot.overall.completed).toBe(1);
+		expect(snapshot.overall.progress).toBe(100);
+		// 分片 0、4（失败一次后重试）、8
+		expect(chunkOffsets).toEqual([0, 4, 4, 8]);
+		expect(progressHistory).toContain(4);
+		expect(progressHistory).toContain(8);
+		expect(progressHistory).toContain(10);
+		expect(api.uploads.complete).toHaveBeenCalledWith({ id: "local-1" });
+		expect(api.uploads.lease).toHaveBeenCalledWith(
+			expect.objectContaining({ id: "local-1", action: "acquire" }),
+		);
+		expect(api.uploads.lease).toHaveBeenCalledWith(
+			expect.objectContaining({
+				id: "local-1",
+				action: "release",
+				leaseId: "lease-local-1",
+			}),
+		);
+		expect(events).toContainEqual({ type: "enqueued", count: 1 });
+		expect(events).toContainEqual({
+			type: "completed",
+			taskId: "local-1",
+			name: "local.bin",
+		});
+		expect(handleStore.remove).toHaveBeenCalledWith("local-1");
+		expect(leaseStore.get("local-1")).toBeNull();
+		controller.dispose();
+	});
+
+	it("完成云端预签名分片直传链路且多实例之间完全隔离（无模块级全局状态）", async () => {
+		const fileA = createTestFile("ABCDEFGH", "cloud-a.bin");
+		const fileB = createTestFile("12345678", "cloud-b.bin");
+
+		const createCloudController = (
+			etagPrefix: string,
+			file: File,
+			events: UploadControllerEvent[],
+		) => {
+			const completeCloud = vi.fn(async () => ({
+				node: { name: file.name },
+			}));
+			const api = createMockApi({
+				uploads: {
+					create: vi.fn(async () => ({
+						skipped: false,
+						task: createTask({
+							// 故意使用相同的 taskId，验证两个控制器实例的 cloudParts 不会串扰
+							id: "shared-cloud-id",
+							name: file.name,
+							size: file.size,
+							chunkSize: 4,
+							mode: "cloud",
+						}),
+					})),
+					completeCloud,
+				},
+			});
+			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+				const partMatch = String(input).match(/part-(\d+)$/);
+				const partNo = partMatch?.[1] ?? "1";
+				return new Response(null, {
+					status: 200,
+					headers: { ETag: `"${etagPrefix}-etag-${partNo}"` },
+				});
+			}) as unknown as typeof globalThis.fetch;
+
+			const controller = new UploadController({
+				api,
+				fetch: fetchMock,
+				serverBaseUrl: "http://localhost:3000",
+				pumpDelayMs: 0,
+				onEvent: (event) => events.push(event),
+			});
+			return { controller, api, completeCloud, fetchMock };
+		};
+
+		const eventsA: UploadControllerEvent[] = [];
+		const eventsB: UploadControllerEvent[] = [];
+		const a = createCloudController("A", fileA, eventsA);
+		const b = createCloudController("B", fileB, eventsB);
+
+		await Promise.all([
+			a.controller.enqueueSelection(
+				{ files: [{ file: fileA, path: fileA.name }], folders: [] },
+				{ parentId: null, conflict: "keepBoth" },
+			),
+			b.controller.enqueueSelection(
+				{ files: [{ file: fileB, path: fileB.name }], folders: [] },
+				{ parentId: null, conflict: "keepBoth" },
+			),
+		]);
+
+		await waitFor(
+			() =>
+				a.controller.getSnapshot().items[0]?.status === "completed" &&
+				b.controller.getSnapshot().items[0]?.status === "completed",
+		);
+
+		expect(a.completeCloud).toHaveBeenCalledWith({
+			id: "shared-cloud-id",
+			parts: [
+				{ partNumber: 1, etag: "A-etag-1" },
+				{ partNumber: 2, etag: "A-etag-2" },
+			],
+		});
+		expect(b.completeCloud).toHaveBeenCalledWith({
+			id: "shared-cloud-id",
+			parts: [
+				{ partNumber: 1, etag: "B-etag-1" },
+				{ partNumber: 2, etag: "B-etag-2" },
+			],
+		});
+		expect(eventsA).toContainEqual({
+			type: "completed",
+			taskId: "shared-cloud-id",
+			name: "cloud-a.bin",
+		});
+		expect(eventsB).toContainEqual({
+			type: "completed",
+			taskId: "shared-cloud-id",
+			name: "cloud-b.bin",
+		});
+
+		a.controller.dispose();
+		b.controller.dispose();
+	});
+
+	it("支持暂停 / 继续 / 取消状态迁移并正确清理资源", async () => {
+		const file = createTestFile("0123456789AB", "pausable.bin");
+		let uploadedOnServer = 0;
+		let pauseFirstChunk = true;
+		let resolveChunkGate: () => void = () => {};
+		let chunkStarted!: () => void;
+		const chunkStartedPromise = new Promise<void>((resolve) => {
+			chunkStarted = resolve;
+		});
+
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "pause-1",
+						name: "pausable.bin",
+						size: file.size,
+						chunkSize: 4,
+					}),
+				})),
+				lease: vi.fn(async (input) => {
+					if (input.action === "acquire") {
+						return {
+							held: true,
+							leaseId: "lease-pause",
+							uploadedBytes: uploadedOnServer,
+						};
+					}
+					return { held: true, leaseId: input.leaseId };
+				}),
+			},
+		});
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = new URL(String(input));
+			const offset = Number(url.searchParams.get("offset"));
+			const body = init?.body as Blob;
+
+			if (offset === 4 && pauseFirstChunk) {
+				pauseFirstChunk = false;
+				chunkStarted();
+				await new Promise<void>((resolve, reject) => {
+					resolveChunkGate = resolve;
+					init?.signal?.addEventListener("abort", () => {
+						reject(new DOMException("aborted", "AbortError"));
+					});
+				});
+			}
+
+			uploadedOnServer = offset + body.size;
+			return new Response(
+				JSON.stringify({
+					uploadedBytes: uploadedOnServer,
+					completed: uploadedOnServer >= file.size,
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		}) as unknown as typeof globalThis.fetch;
+
+		const handleStore = createMemoryHandleStore();
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			handleStore,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			retryDelayBaseMs: 0,
+		});
+
+		await controller.enqueueSelection(
+			{ files: [{ file, path: "pausable.bin" }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await chunkStartedPromise;
+		await controller.pause("pause-1");
+
+		expect(controller.getSnapshot().items[0]?.status).toBe("paused");
+		expect(api.uploads.pause).toHaveBeenCalledWith({ id: "pause-1" });
+
+		// 继续上传直到完成
+		await controller.resume("pause-1");
+		await waitFor(
+			() => controller.getSnapshot().items[0]?.status === "completed",
+		);
+		expect(api.uploads.resume).toHaveBeenCalledWith({ id: "pause-1" });
+		expect(controller.getSnapshot().items[0]?.uploadedBytes).toBe(file.size);
+
+		// 测试取消：新建第二个任务并立即取消
+		const file2 = createTestFile("XXXXYYYY", "cancel-me.bin");
+		(api.uploads.create as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+			skipped: false,
+			task: createTask({
+				id: "cancel-1",
+				name: "cancel-me.bin",
+				size: file2.size,
+				chunkSize: 4,
+			}),
+		});
+		const cancelEvents: UploadControllerEvent[] = [];
+		const controller2 = new UploadController({
+			api,
+			fetch: vi.fn(
+				async (_input, init) =>
+					new Promise<Response>((_resolve, reject) => {
+						init?.signal?.addEventListener("abort", () => {
+							reject(new DOMException("aborted", "AbortError"));
+						});
+					}),
+			) as unknown as typeof globalThis.fetch,
+			handleStore,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			onEvent: (event) => cancelEvents.push(event),
+		});
+
+		await controller2.enqueueSelection(
+			{ files: [{ file: file2, path: "cancel-me.bin" }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+		await waitFor(
+			() => controller2.getSnapshot().items[0]?.status === "uploading",
+		);
+		await controller2.cancel("cancel-1");
+
+		expect(controller2.getSnapshot().items).toHaveLength(0);
+		expect(api.uploads.cancel).toHaveBeenCalledWith({ id: "cancel-1" });
+		expect(handleStore.remove).toHaveBeenCalledWith("cancel-1");
+		expect(cancelEvents).toContainEqual({
+			type: "cancelled",
+			taskId: "cancel-1",
+		});
+
+		resolveChunkGate();
+		controller.dispose();
+		controller2.dispose();
+	});
+
+	it("跨标签页租约：获取失败进入 waiting；心跳续期并支持 releaseBeacon 释放", async () => {
+		const file = createTestFile("12345678", "locked.bin");
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "locked-1",
+						name: "locked.bin",
+						size: file.size,
+						chunkSize: 4,
+					}),
+				})),
+				lease: vi.fn(async () => ({ held: false })),
+			},
+		});
+
+		const controllerWaiting = new UploadController({
+			api,
+			fetch: vi.fn() as unknown as typeof globalThis.fetch,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+		});
+
+		await controllerWaiting.enqueueSelection(
+			{ files: [{ file, path: "locked.bin" }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+		await waitFor(
+			() => controllerWaiting.getSnapshot().items[0]?.status === "waiting",
+		);
+		expect(controllerWaiting.getSnapshot().items[0]?.error).toBe(
+			"另一个标签页正在上传此文件",
+		);
+		controllerWaiting.dispose();
+
+		// 测试心跳续期与 releaseBeacon
+		let heartbeats = 0;
+		const heartbeatApi = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "hb-1",
+						name: "hb.bin",
+						size: file.size,
+						chunkSize: 4,
+					}),
+				})),
+				lease: vi.fn(async (input) => {
+					if (input.action === "acquire") {
+						return { held: true, leaseId: "lease-hb", uploadedBytes: 0 };
+					}
+					if (input.action === "heartbeat") {
+						heartbeats += 1;
+						return { held: true, leaseId: "lease-hb" };
+					}
+					return { held: false };
+				}),
+			},
+		});
+
+		const beaconCalls: { url: string; body: string }[] = [];
+		const fetchMock = vi.fn(
+			async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = String(input);
+				if (url.endsWith("/rpc/uploads/lease")) {
+					beaconCalls.push({ url, body: String(init?.body ?? "") });
+					return new Response(JSON.stringify({ ok: true }), { status: 200 });
+				}
+				return new Promise<Response>((_resolve, reject) => {
+					init?.signal?.addEventListener("abort", () => {
+						reject(new DOMException("aborted", "AbortError"));
+					});
+				});
+			},
+		) as unknown as typeof globalThis.fetch;
+
+		const controllerHb = new UploadController({
+			api: heartbeatApi,
+			fetch: fetchMock,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			heartbeatIntervalMs: 25,
+		});
+
+		await controllerHb.enqueueSelection(
+			{ files: [{ file, path: "hb.bin" }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await waitFor(() => heartbeats >= 2);
+		controllerHb.releaseBeacon();
+
+		expect(beaconCalls).toHaveLength(1);
+		expect(beaconCalls[0]?.url).toBe("http://localhost:3000/rpc/uploads/lease");
+		expect(JSON.parse(beaconCalls[0]!.body)).toEqual({
+			json: { id: "hb-1", action: "release", leaseId: "lease-hb" },
+		});
+		controllerHb.dispose();
+	});
+
+	it("跨刷新恢复：有可读句柄自动续传完成，无句柄进入 needs-file", async () => {
+		const resumableFile = createTestFile("hello", "with-handle.bin");
+		const handle = createMockHandle(resumableFile);
+		const handleStore = createMemoryHandleStore({
+			"restore-with-handle": handle,
+		});
+
+		const api = createMockApi({
+			uploads: {
+				list: vi.fn(async () => ({
+					items: [
+						createTask({
+							id: "restore-with-handle",
+							name: "with-handle.bin",
+							size: resumableFile.size,
+							chunkSize: 10,
+							status: "uploading",
+						}),
+						createTask({
+							id: "restore-no-handle",
+							name: "without-handle.bin",
+							size: 20,
+							chunkSize: 10,
+							status: "uploading",
+						}),
+					],
+				})),
+				complete: vi.fn(async () => ({ node: { name: "with-handle.bin" } })),
+			},
+		});
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = new URL(String(input));
+			const offset = Number(url.searchParams.get("offset"));
+			const body = init?.body as Blob;
+			return new Response(
+				JSON.stringify({
+					uploadedBytes: offset + body.size,
+					completed: true,
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		}) as unknown as typeof globalThis.fetch;
+
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			handleStore,
+			serverBaseUrl: "http://localhost:3000",
+			restorePumpDelayMs: 0,
+			pumpDelayMs: 0,
+		});
+
+		await controller.restore();
+
+		await waitFor(
+			() =>
+				controller
+					.getSnapshot()
+					.items.find((i) => i.id === "restore-with-handle")?.status ===
+				"completed",
+		);
+
+		const items = controller.getSnapshot().items;
+		expect(items.find((i) => i.id === "restore-with-handle")?.status).toBe(
+			"completed",
+		);
+		expect(items.find((i) => i.id === "restore-no-handle")?.status).toBe(
+			"needs-file",
+		);
+		controller.dispose();
+	});
+
+	it("并发上限控制：同时活跃任务不超过 maxConcurrentUploads，完成后自动补位", async () => {
+		const files = [
+			createTestFile("AAAA", "f1.bin"),
+			createTestFile("BBBB", "f2.bin"),
+			createTestFile("CCCC", "f3.bin"),
+			createTestFile("DDDD", "f4.bin"),
+		];
+
+		let inFlight = 0;
+		let peakInFlight = 0;
+		const resolvers: (() => void)[] = [];
+
+		const api = createMockApi();
+		const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+			inFlight += 1;
+			peakInFlight = Math.max(peakInFlight, inFlight);
+			const body = init?.body as Blob;
+			await new Promise<void>((resolve) => {
+				resolvers.push(resolve);
+			});
+			inFlight -= 1;
+			return new Response(
+				JSON.stringify({ uploadedBytes: body.size, completed: true }),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		}) as unknown as typeof globalThis.fetch;
+
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			serverBaseUrl: "http://localhost:3000",
+			maxConcurrentUploads: 2,
+			pumpDelayMs: 0,
+		});
+
+		await controller.enqueueSelection(
+			{
+				files: files.map((file) => ({ file, path: file.name })),
+				folders: [],
+			},
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await waitFor(() => resolvers.length === 2);
+		expect(inFlight).toBe(2);
+		expect(peakInFlight).toBe(2);
+
+		// 放行前 2 个，自动拉起后 2 个
+		resolvers.shift()?.();
+		resolvers.shift()?.();
+		await waitFor(() => resolvers.length === 2);
+		expect(peakInFlight).toBe(2);
+
+		resolvers.shift()?.();
+		resolvers.shift()?.();
+		await waitFor(() =>
+			controller.getSnapshot().items.every((item) => item.status === "completed"),
+		);
+
+		expect(peakInFlight).toBe(2);
+		expect(controller.getSnapshot().overall.completed).toBe(4);
+		controller.dispose();
+	});
+});

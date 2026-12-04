@@ -31,7 +31,7 @@ import { toast } from "sonner";
 import { PasswordField } from "@/components/auth/password-field";
 import { ConfirmDialog } from "@/components/drive/confirm-dialog";
 import { DriveEmpty } from "@/components/drive/drive-empty";
-import { api, errorMessage, sharePageUrl } from "@/lib/api";
+import { api, errorMessage } from "@/lib/api";
 import type { ShareExpiry, ShareInfo } from "@/lib/api-types";
 import { formatDateTime, formatRelativeTime } from "@/lib/format";
 import { recallShareLink, rememberShareLink } from "@/lib/share-link-store";
@@ -254,11 +254,7 @@ export function SharesView() {
 			toast.info("分享已撤销，链接无法使用。如需继续共享请重新创建。");
 			return;
 		}
-		const existing = share.url?.startsWith("http")
-			? share.url
-			: share.token
-				? sharePageUrl(share.token)
-				: recallShareLink(share.id);
+		const existing = recallShareLink(share.id);
 		if (existing) {
 			await writeClipboard(existing);
 			return;

@@ -39,7 +39,7 @@ export function ProfileView() {
 	useEffect(() => {
 		if (user) {
 			setName(user.name ?? "");
-			setUsername(user.username);
+			setUsername(user.username ?? "");
 			setEmail(user.email);
 		}
 	}, [user]);
@@ -53,7 +53,8 @@ export function ProfileView() {
 		setProfileError(null);
 		setProfileNotice(null);
 		const identityChanged =
-			username.trim() !== user?.username || email.trim() !== user?.email;
+			username.trim() !== (user?.username ?? "") ||
+			email.trim() !== user?.email;
 		if (identityChanged && !currentPassword) {
 			setProfileError("修改用户名或邮箱需要输入当前密码");
 			return;
@@ -63,7 +64,9 @@ export function ProfileView() {
 			const result = await api.auth.updateProfile({
 				name: name.trim() || undefined,
 				username:
-					username.trim() !== user?.username ? username.trim() : undefined,
+					username.trim() !== (user?.username ?? "")
+						? username.trim()
+						: undefined,
 				email: email.trim() !== user?.email ? email.trim() : undefined,
 				currentPassword: identityChanged ? currentPassword : undefined,
 			});
