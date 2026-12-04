@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { Readable, Transform } from "node:stream";
 import type { Context as ApiContext } from "@cloudstorage/api/context";
-import { newId, writeAudit } from "@cloudstorage/api/lib/audit";
+import { createFileSpace } from "@cloudstorage/api/file-space";
+import { writeAudit } from "@cloudstorage/api/lib/audit";
 import {
 	extensionOf,
 	guessMimeType,
@@ -9,34 +10,20 @@ import {
 	validateNodeName,
 } from "@cloudstorage/api/lib/names";
 import {
-	assertNotDescendant,
 	assertUploadAllowed,
-	collectSubtreeIds,
 	getChildren,
 	getDefaultConnection,
 } from "@cloudstorage/api/lib/nodes";
-import {
-	getConnection,
-	isWriteBlocked,
-	revokeSharesForNodes,
-} from "@cloudstorage/api/lib/objects";
-import { softDeleteNode } from "@cloudstorage/api/lib/uploads";
-import {
-	and,
-	driveNodes,
-	eq,
-	inArray,
-	objectPlacements,
-	webdavCredentials,
-} from "@cloudstorage/db";
+import { type DriveNodeRow, eq, webdavCredentials } from "@cloudstorage/db";
 import { generateObjectKey, verifyPasswordHash } from "@cloudstorage/storage";
+import { ORPCError } from "@orpc/server";
 import type { Hono, Context as HonoContext } from "hono";
 
 import { createUserContext, loadApiUser } from "./context";
 import { streamNodeContent } from "./data-plane";
 import type { Services } from "./services";
 
-type NodeRow = typeof driveNodes.$inferSelect;
+type NodeRow = DriveNodeRow;
 
 function escapeXml(value: string): string {
 	return value
@@ -76,6 +63,31 @@ function unauthorized(): Response {
 			"Content-Type": "text/plain; charset=utf-8",
 		},
 	});
+}
+
+function mapOrpcErrorToResponse(c: HonoContext, error: unknown): Response {
+	if (error instanceof ORPCError) {
+		switch (error.code) {
+			case "BAD_REQUEST":
+				return c.text(error.message, 400);
+			case "UNAUTHORIZED":
+				return unauthorized();
+			case "FORBIDDEN":
+				return c.text(error.message, 403);
+			case "NOT_FOUND":
+				return c.text(error.message, 404);
+			case "CONFLICT":
+				return c.text(error.message, 409);
+			case "TOO_MANY_REQUESTS":
+				return c.text(error.message, 429);
+			default:
+				return c.text(error.message || "服务器内部错误", 500);
+		}
+	}
+	return c.text(
+		error instanceof Error && error.message ? error.message : "服务器内部错误",
+		500,
+	);
 }
 
 async function authenticate(
@@ -243,89 +255,6 @@ async function lockResponse(
 	return `<?xml version="1.0" encoding="utf-8"?><D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>infinity</D:depth><D:timeout>Second-${timeoutSeconds}</D:timeout><D:locktoken><D:href>${escapeXml(token)}</D:href></D:locktoken><D:lockroot><D:href>${escapeXml(href)}</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>`;
 }
 
-async function copyNode(
-	context: ApiContext,
-	source: NodeRow,
-	targetParentId: string | null,
-	name: string,
-): Promise<string> {
-	const { normalized } = validateNodeName(name);
-	const nodeId = newId("node");
-	const now = new Date();
-	await context.db.insert(driveNodes).values({
-		id: nodeId,
-		parentId: targetParentId,
-		parentKey: targetParentId ?? "root",
-		name,
-		nameNormalized: normalized,
-		type: source.type,
-		size: Number(source.size),
-		mimeType: source.mimeType,
-		extension: source.extension,
-		checksum: source.checksum,
-		createdById: context.user?.id ?? null,
-		createdByName: context.user?.name ?? null,
-		updatedById: context.user?.id ?? null,
-		updatedByName: context.user?.name ?? null,
-		createdAt: now,
-		updatedAt: now,
-	});
-	if (source.type === "file") {
-		const placements = await context.db
-			.select()
-			.from(objectPlacements)
-			.where(
-				and(
-					eq(objectPlacements.nodeId, source.id),
-					eq(objectPlacements.status, "active"),
-				),
-			);
-		for (const placement of placements) {
-			const connection = await getConnection(
-				context.db,
-				placement.connectionId,
-			);
-			if (!connection) continue;
-			const adapter = context.storage.adapterFor(connection);
-			const objectKey = generateObjectKey(source.extension);
-			try {
-				await adapter.copyObject(placement.objectKey, objectKey);
-				await context.db.insert(objectPlacements).values({
-					id: newId("plc"),
-					nodeId,
-					connectionId: connection.id,
-					objectKey,
-					size: Number(placement.size),
-					checksum: placement.checksum,
-					status: "active",
-					createdAt: now,
-					updatedAt: now,
-				});
-			} catch {
-				// 单副本复制失败时保留逻辑节点。
-			}
-		}
-	} else {
-		const children = await getChildren(context.db, source.id);
-		const used = new Set<string>();
-		for (const child of children) {
-			let childName = child.name;
-			let index = 1;
-			while (used.has(normalizeNameKey(childName))) {
-				const dot = child.name.lastIndexOf(".");
-				childName =
-					dot > 0
-						? `${child.name.slice(0, dot)} (${index})${child.name.slice(dot)}`
-						: `${child.name} (${index})`;
-				index += 1;
-			}
-			used.add(normalizeNameKey(childName));
-			await copyNode(context, child, nodeId, childName);
-		}
-	}
-	return nodeId;
-}
-
 export function registerWebdav(app: Hono, deps: Services): void {
 	const handler = async (c: HonoContext) => {
 		const auth = await authenticate(deps, c);
@@ -490,8 +419,9 @@ export function registerWebdav(app: Hono, deps: Services): void {
 			return c.text("不支持的 WebDAV 方法", 405);
 		}
 
-		if (await isWriteBlocked(context.db)) {
-			return c.text("文件空间正在同步，暂时只读", 409);
+		const fileSpace = createFileSpace(context);
+		if (!(await fileSpace.isWritable())) {
+			return c.text("文件空间正在同步，暂时处于只读状态", 403);
 		}
 
 		if (!(await redisAvailable(context))) {
@@ -508,214 +438,194 @@ export function registerWebdav(app: Hono, deps: Services): void {
 		if (lock.locked) return c.text("资源已被锁定", 423);
 
 		if (method === "MKCOL") {
-			const { parent, name, existing } = await parentForSegments(
-				context,
-				segments,
-			);
-			if (!name) return c.text("缺少文件夹名称", 400);
-			if (existing) return c.text("资源已存在", 405);
-			if (segments.length > 1 && !parent) return c.text("父目录不存在", 409);
-			const { normalized } = validateNodeName(name);
-			const now = new Date();
-			const nodeId = newId("node");
-			await context.db.insert(driveNodes).values({
-				id: nodeId,
-				parentId: parent?.id ?? null,
-				parentKey: parent?.id ?? "root",
-				name,
-				nameNormalized: normalized,
-				type: "folder",
-				size: 0,
-				createdById: context.user?.id ?? null,
-				createdByName: context.user?.name ?? null,
-				updatedById: context.user?.id ?? null,
-				updatedByName: context.user?.name ?? null,
-				createdAt: now,
-				updatedAt: now,
-			});
-			await writeAudit(context, {
-				action: "webdav.write",
-				resourceType: "node",
-				resourceId: nodeId,
-				metadata: { method, path: hrefFor(segments), name },
-			});
-			return new Response(null, { status: 201 });
+			try {
+				const { parent, name, existing } = await parentForSegments(
+					context,
+					segments,
+				);
+				if (!name) return c.text("缺少文件夹名称", 400);
+				if (existing) return c.text("资源已存在", 405);
+				if (segments.length > 1 && !parent) return c.text("父目录不存在", 409);
+				const created = await fileSpace.createFolder({
+					parentId: parent?.id ?? null,
+					name,
+					actorId: context.user?.id ?? null,
+					actorName: context.user?.name ?? null,
+				});
+				await writeAudit(context, {
+					action: "webdav.write",
+					resourceType: "node",
+					resourceId: created.id,
+					metadata: { method, path: hrefFor(segments), name: created.name },
+				});
+				return new Response(null, { status: 201 });
+			} catch (error) {
+				return mapOrpcErrorToResponse(c, error);
+			}
 		}
 
 		if (method === "PUT") {
-			const { parent, name, existing } = await parentForSegments(
-				context,
-				segments,
-			);
-			if (!name) return c.text("缺少文件名", 400);
-			if (existing?.type === "folder") return c.text("目标是一个文件夹", 405);
-			if (segments.length > 1 && !parent) return c.text("父目录不存在", 409);
-			const ifMatch = c.req.header("if-match");
-			const ifNoneMatch = c.req.header("if-none-match");
-			if (ifNoneMatch === "*" && existing) return c.text("目标已存在", 412);
-			if (ifMatch) {
-				if (!existing) return c.text("目标不存在", 412);
-				const currentEtag = `"${existing.checksum ?? `${existing.id}-${existing.size}`}"`;
-				if (ifMatch !== "*" && ifMatch !== currentEtag) {
-					return c.text("版本已变化，请刷新后重试", 412);
-				}
-			}
-			const { normalized } = validateNodeName(name);
-			const contentLength = Number(c.req.header("content-length") ?? 0);
-			if (!c.req.raw.body) return c.text("缺少请求体", 400);
-			const connection = await getDefaultConnection(context.db);
-			if (!connection) return c.text("尚未配置默认存储连接", 500);
-			await assertUploadAllowed(context.db, {
-				connectionId: connection.id,
-				size: contentLength,
-			});
-			if (existing) await softDeleteNode(context, existing.id);
-			const adapter = context.storage.adapterFor(connection);
-			const objectKey = generateObjectKey(extensionOf(name));
-			const hash = createHash("sha256");
-			let written = 0;
-			const meter = new Transform({
-				transform(chunk: Buffer, _encoding, callback) {
-					written += chunk.length;
-					hash.update(chunk);
-					callback(null, chunk);
-				},
-			});
 			try {
-				await adapter.putObject(
-					objectKey,
-					Readable.fromWeb(c.req.raw.body as never).pipe(meter),
-					{
-						contentType: guessMimeType(name),
-						contentLength: contentLength > 0 ? contentLength : null,
-					},
+				const { parent, name, existing } = await parentForSegments(
+					context,
+					segments,
 				);
-			} catch (error) {
-				await adapter.deleteObject(objectKey).catch(() => undefined);
-				return c.text(`写入对象失败：${(error as Error).message}`, 500);
-			}
-			const finalSize = contentLength > 0 ? contentLength : written;
-			const checksum = hash.digest("hex");
-			const nodeId = newId("node");
-			const now = new Date();
-			try {
-				await context.db.transaction(async (tx) => {
-					await tx.insert(driveNodes).values({
-						id: nodeId,
-						parentId: parent?.id ?? null,
-						parentKey: parent?.id ?? "root",
-						name,
-						nameNormalized: normalized,
-						type: "file",
-						size: finalSize,
-						mimeType: guessMimeType(name),
-						extension: extensionOf(name),
-						checksum,
-						createdById: context.user?.id ?? null,
-						createdByName: context.user?.name ?? null,
-						updatedById: context.user?.id ?? null,
-						updatedByName: context.user?.name ?? null,
-						createdAt: now,
-						updatedAt: now,
-					});
-					await tx.insert(objectPlacements).values({
-						id: newId("plc"),
-						nodeId,
+				if (!name) return c.text("缺少文件名", 400);
+				if (existing?.type === "folder") return c.text("目标是一个文件夹", 405);
+				if (segments.length > 1 && !parent) return c.text("父目录不存在", 409);
+				const ifMatch = c.req.header("if-match");
+				const ifNoneMatch = c.req.header("if-none-match");
+				if (ifNoneMatch === "*" && existing) return c.text("目标已存在", 412);
+				if (ifMatch) {
+					if (!existing) return c.text("目标不存在", 412);
+					const currentEtag = `"${existing.checksum ?? `${existing.id}-${existing.size}`}"`;
+					if (ifMatch !== "*" && ifMatch !== currentEtag) {
+						return c.text("版本已变化，请刷新后重试", 412);
+					}
+				}
+				validateNodeName(name);
+				const contentLength = Number(c.req.header("content-length") ?? 0);
+				if (!c.req.raw.body) return c.text("缺少请求体", 400);
+				const connection = await getDefaultConnection(context.db);
+				if (!connection) return c.text("尚未配置默认存储连接", 500);
+				await assertUploadAllowed(context.db, {
+					connectionId: connection.id,
+					size: contentLength,
+				});
+				const adapter = context.storage.adapterFor(connection);
+				const objectKey = generateObjectKey(extensionOf(name));
+				const hash = createHash("sha256");
+				let written = 0;
+				const meter = new Transform({
+					transform(chunk: Buffer, _encoding, callback) {
+						written += chunk.length;
+						hash.update(chunk);
+						callback(null, chunk);
+					},
+				});
+				try {
+					await adapter.putObject(
+						objectKey,
+						Readable.fromWeb(c.req.raw.body as never).pipe(meter),
+						{
+							contentType: guessMimeType(name),
+							contentLength: contentLength > 0 ? contentLength : null,
+						},
+					);
+				} catch (error) {
+					await adapter.deleteObject(objectKey).catch(() => undefined);
+					return c.text(`写入对象失败：${(error as Error).message}`, 500);
+				}
+				const finalSize = contentLength > 0 ? contentLength : written;
+				const checksum = hash.digest("hex");
+				const committed = await fileSpace.commitFile({
+					parentId: parent?.id ?? null,
+					name,
+					mimeType: guessMimeType(name),
+					conflict: "overwrite",
+					source: {
+						kind: "object",
 						connectionId: connection.id,
 						objectKey,
 						size: finalSize,
 						checksum,
-						status: "active",
-						createdAt: now,
-						updatedAt: now,
-					});
+					},
+					actorId: context.user?.id ?? null,
+					actorName: context.user?.name ?? null,
 				});
+				if (committed.skipped) return c.text("文件保存失败", 500);
+				await writeAudit(context, {
+					action: "webdav.write",
+					resourceType: "node",
+					resourceId: committed.node.id,
+					metadata: { method, path: hrefFor(segments), size: finalSize },
+				});
+				return new Response(null, { status: existing ? 204 : 201 });
 			} catch (error) {
-				await adapter.deleteObject(objectKey).catch(() => undefined);
-				return c.text(`保存文件失败：${(error as Error).message}`, 500);
+				return mapOrpcErrorToResponse(c, error);
 			}
-			await writeAudit(context, {
-				action: "webdav.write",
-				resourceType: "node",
-				resourceId: nodeId,
-				metadata: { method, path: hrefFor(segments), size: finalSize },
-			});
-			return new Response(null, { status: existing ? 204 : 201 });
 		}
 
 		if (method === "DELETE") {
-			const { node } = await resolvePath(context, segments);
-			if (!node) return c.text("资源不存在", 404);
-			const subtree = await collectSubtreeIds(context.db, [node.id]);
-			const now = new Date();
-			await context.db
-				.update(driveNodes)
-				.set({ deletedAt: now, trashBatchId: newId("trash"), updatedAt: now })
-				.where(inArray(driveNodes.id, subtree));
-			await revokeSharesForNodes(context.db, subtree);
-			await writeAudit(context, {
-				action: "webdav.write",
-				resourceType: "node",
-				resourceId: node.id,
-				metadata: { method, path: hrefFor(segments), name: node.name },
-			});
-			return new Response(null, { status: 204 });
+			try {
+				const { node } = await resolvePath(context, segments);
+				if (!node) return c.text("资源不存在", 404);
+				await fileSpace.moveToTrash({
+					nodeIds: [node.id],
+					actorId: context.user?.id ?? null,
+					actorName: context.user?.name ?? null,
+				});
+				await writeAudit(context, {
+					action: "webdav.write",
+					resourceType: "node",
+					resourceId: node.id,
+					metadata: { method, path: hrefFor(segments), name: node.name },
+				});
+				return new Response(null, { status: 204 });
+			} catch (error) {
+				return mapOrpcErrorToResponse(c, error);
+			}
 		}
 
 		// COPY / MOVE
-		const destinationHeader = c.req.header("destination");
-		if (!destinationHeader) return c.text("缺少 Destination", 400);
-		let destinationSegments: string[];
 		try {
-			const url = new URL(destinationHeader, c.req.url);
-			if (!url.pathname.startsWith("/webdav"))
-				return c.text("Destination 不在 WebDAV 根下", 400);
-			destinationSegments = parseSegments(url.pathname);
-		} catch {
-			return c.text("Destination 不合法", 400);
-		}
-		if (!destinationSegments.length) return c.text("Destination 不合法", 400);
-		const { node: source } = await resolvePath(context, segments);
-		if (!source) return c.text("资源不存在", 404);
-		const destination = await parentForSegments(context, destinationSegments);
-		if (!destination.name) return c.text("Destination 不合法", 400);
-		if (destinationSegments.length > 1 && !destination.parent) {
-			return c.text("目标父目录不存在", 409);
-		}
-		if (method === "MOVE") {
-			await assertNotDescendant(
-				context.db,
-				source.id,
-				destination.parent?.id ?? null,
-			);
-		}
-		const overwrite = (c.req.header("overwrite") ?? "T").toUpperCase() !== "F";
-		if (destination.existing && !overwrite) return c.text("目标已存在", 412);
-		if (destination.existing)
-			await softDeleteNode(context, destination.existing.id);
-		const { normalized: destinationNormalized } = validateNodeName(
-			destination.name,
-		);
+			const destinationHeader = c.req.header("destination");
+			if (!destinationHeader) return c.text("缺少 Destination", 400);
+			let destinationSegments: string[];
+			try {
+				const url = new URL(destinationHeader, c.req.url);
+				if (!url.pathname.startsWith("/webdav"))
+					return c.text("Destination 不在 WebDAV 根下", 400);
+				destinationSegments = parseSegments(url.pathname);
+			} catch {
+				return c.text("Destination 不合法", 400);
+			}
+			if (!destinationSegments.length) return c.text("Destination 不合法", 400);
+			const { node: source } = await resolvePath(context, segments);
+			if (!source) return c.text("资源不存在", 404);
+			const destination = await parentForSegments(context, destinationSegments);
+			if (!destination.name) return c.text("Destination 不合法", 400);
+			if (destinationSegments.length > 1 && !destination.parent) {
+				return c.text("目标父目录不存在", 409);
+			}
+			const overwrite =
+				(c.req.header("overwrite") ?? "T").toUpperCase() !== "F";
+			if (destination.existing && !overwrite) return c.text("目标已存在", 412);
 
-		if (method === "MOVE") {
-			if (destination.parent?.id === source.id)
-				return c.text("不能移动到自身", 409);
-			await context.db
-				.update(driveNodes)
-				.set({
-					parentId: destination.parent?.id ?? null,
-					parentKey: destination.parent?.id ?? "root",
-					name: destination.name,
-					nameNormalized: destinationNormalized,
-					updatedById: context.user?.id ?? null,
-					updatedByName: context.user?.name ?? null,
-					updatedAt: new Date(),
-				})
-				.where(eq(driveNodes.id, source.id));
+			if (method === "MOVE") {
+				const moved = await fileSpace.move({
+					nodeIds: [source.id],
+					targetParentId: destination.parent?.id ?? null,
+					newName: destination.name,
+					overwrite,
+					actorId: context.user?.id ?? null,
+					actorName: context.user?.name ?? null,
+				});
+				await writeAudit(context, {
+					action: "webdav.write",
+					resourceType: "node",
+					resourceId: moved.moved[0]?.id ?? source.id,
+					metadata: {
+						method,
+						from: hrefFor(segments),
+						to: hrefFor(destinationSegments),
+					},
+				});
+				return new Response(null, { status: destination.existing ? 204 : 201 });
+			}
+
+			const copied = await fileSpace.copy({
+				nodeIds: [source.id],
+				targetParentId: destination.parent?.id ?? null,
+				newName: destination.name,
+				conflict: overwrite ? "overwrite" : "fail",
+				actorId: context.user?.id ?? null,
+				actorName: context.user?.name ?? null,
+			});
 			await writeAudit(context, {
 				action: "webdav.write",
 				resourceType: "node",
-				resourceId: source.id,
+				resourceId: copied.copied[0]?.id ?? source.id,
 				metadata: {
 					method,
 					from: hrefFor(segments),
@@ -723,25 +633,9 @@ export function registerWebdav(app: Hono, deps: Services): void {
 				},
 			});
 			return new Response(null, { status: destination.existing ? 204 : 201 });
+		} catch (error) {
+			return mapOrpcErrorToResponse(c, error);
 		}
-
-		const copiedId = await copyNode(
-			context,
-			source,
-			destination.parent?.id ?? null,
-			destination.name,
-		);
-		await writeAudit(context, {
-			action: "webdav.write",
-			resourceType: "node",
-			resourceId: copiedId,
-			metadata: {
-				method,
-				from: hrefFor(segments),
-				to: hrefFor(destinationSegments),
-			},
-		});
-		return new Response(null, { status: destination.existing ? 204 : 201 });
 	};
 
 	app.on(

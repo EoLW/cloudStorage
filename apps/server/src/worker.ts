@@ -8,12 +8,12 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 import type { Context as ApiContext } from "@cloudstorage/api/context";
+import { createFileSpace } from "@cloudstorage/api/file-space";
 import { newId } from "@cloudstorage/api/lib/audit";
 import {
 	appendUniqueSuffix,
 	extensionOf,
 	guessMimeType,
-	validateNodeName,
 } from "@cloudstorage/api/lib/names";
 import {
 	getChildren,
@@ -22,7 +22,6 @@ import {
 } from "@cloudstorage/api/lib/nodes";
 import { getConnection } from "@cloudstorage/api/lib/objects";
 import { getAuditRetentionDays } from "@cloudstorage/api/lib/settings";
-import { purgeNodes } from "@cloudstorage/api/lib/trash";
 import { removeTempUpload, sha256File } from "@cloudstorage/api/lib/uploads";
 import {
 	and,
@@ -71,40 +70,6 @@ function systemContext(deps: Services): ApiContext {
 	};
 }
 
-async function createFolderPath(
-	context: ApiContext,
-	rootId: string | null,
-	segments: string[],
-): Promise<string | null> {
-	let parentId = rootId;
-	for (const segment of segments) {
-		const { name, normalized } = validateNodeName(segment);
-		const children = await getChildren(context.db, parentId);
-		const existing = children.find(
-			(row) => row.nameNormalized === normalized && row.type === "folder",
-		);
-		if (existing) {
-			parentId = existing.id;
-			continue;
-		}
-		const id = newId("node");
-		const now = new Date();
-		await context.db.insert(driveNodes).values({
-			id,
-			parentId,
-			parentKey: parentId ?? "root",
-			name,
-			nameNormalized: normalized,
-			type: "folder",
-			size: 0,
-			createdAt: now,
-			updatedAt: now,
-		});
-		parentId = id;
-	}
-	return parentId;
-}
-
 async function collectFiles(
 	context: ApiContext,
 	nodeId: string,
@@ -145,58 +110,10 @@ async function placementFor(context: ApiContext, nodeId: string) {
 	return rows[0] ?? null;
 }
 
-async function insertFileNode(
-	context: ApiContext,
-	input: {
-		parentId: string | null;
-		name: string;
-		size: number;
-		checksum: string | null;
-		mimeType: string | null;
-		objectKey: string;
-		connectionId: string;
-		createdById?: string | null;
-		createdByName?: string | null;
-	},
-): Promise<string> {
-	const { name, normalized } = validateNodeName(input.name);
-	const nodeId = newId("node");
-	const now = new Date();
-	await context.db.transaction(async (tx) => {
-		await tx.insert(driveNodes).values({
-			id: nodeId,
-			parentId: input.parentId,
-			parentKey: input.parentId ?? "root",
-			name,
-			nameNormalized: normalized,
-			type: "file",
-			size: input.size,
-			mimeType: input.mimeType,
-			extension: extensionOf(name),
-			checksum: input.checksum,
-			createdById: input.createdById ?? null,
-			createdByName: input.createdByName ?? null,
-			updatedById: input.createdById ?? null,
-			updatedByName: input.createdByName ?? null,
-			createdAt: now,
-			updatedAt: now,
-		});
-		await tx.insert(objectPlacements).values({
-			id: newId("plc"),
-			nodeId,
-			connectionId: input.connectionId,
-			objectKey: input.objectKey,
-			size: input.size,
-			checksum: input.checksum,
-			status: "active",
-			createdAt: now,
-			updatedAt: now,
-		});
-	});
-	return nodeId;
-}
-
-async function runZipTask(deps: Services, taskId: string): Promise<void> {
+export async function runZipTask(
+	deps: Services,
+	taskId: string,
+): Promise<void> {
 	const context = systemContext(deps);
 	const rows = await context.db
 		.select()
@@ -259,12 +176,8 @@ async function runZipTask(deps: Services, taskId: string): Promise<void> {
 		const connection = await getDefaultConnection(context.db);
 		if (!connection) throw new Error("尚未配置默认存储连接");
 		const adapter = context.storage.adapterFor(connection);
+		const fileSpace = createFileSpace(context);
 		const parentId = task.parentId ?? null;
-		const siblings = await getChildren(context.db, parentId);
-		const name = appendUniqueSuffix(
-			task.name,
-			new Set(siblings.map((row) => row.nameNormalized)),
-		);
 		const objectKey = generateObjectKey("zip");
 		const size = await stat(zipPath).then((value) => value.size);
 		const checksum = await sha256File(zipPath);
@@ -272,16 +185,22 @@ async function runZipTask(deps: Services, taskId: string): Promise<void> {
 			contentType: "application/zip",
 			contentLength: size,
 		});
-		const nodeId = await insertFileNode(context, {
+		const committed = await fileSpace.commitFile({
 			parentId,
-			name,
-			size,
-			checksum,
+			name: task.name,
 			mimeType: "application/zip",
-			objectKey,
-			connectionId: connection.id,
-			createdById: task.userId,
+			conflict: "keepBoth",
+			source: {
+				kind: "object",
+				connectionId: connection.id,
+				objectKey,
+				size,
+				checksum,
+			},
+			actorId: task.userId,
 		});
+		if (committed.skipped) throw new Error("ZIP 文件保存被跳过");
+		const nodeId = committed.node.id;
 		await context.db
 			.update(archiveTasks)
 			.set({
@@ -317,7 +236,10 @@ const MAX_ENTRIES = 10_000;
 const MAX_TOTAL_BYTES = 50 * 1024 * 1024 * 1024;
 const MAX_RATIO = 100;
 
-async function runExtractTask(deps: Services, taskId: string): Promise<void> {
+export async function runExtractTask(
+	deps: Services,
+	taskId: string,
+): Promise<void> {
 	const context = systemContext(deps);
 	const rows = await context.db
 		.select()
@@ -338,16 +260,17 @@ async function runExtractTask(deps: Services, taskId: string): Promise<void> {
 		const connection = await getDefaultConnection(context.db);
 		if (!connection) throw new Error("尚未配置默认存储连接");
 		const targetAdapter = context.storage.adapterFor(connection);
+		const fileSpace = createFileSpace(context);
 		const siblings = await getChildren(context.db, task.parentId ?? null);
 		const rootName = appendUniqueSuffix(
 			task.name.replace(/\.zip$/i, ""),
 			new Set(siblings.map((row) => row.nameNormalized)),
 		);
-		const rootFolderId = await createFolderPath(
-			context,
-			task.parentId ?? null,
-			[rootName],
-		);
+		const { folderId: rootFolderId } = await fileSpace.ensureFolderPath({
+			parentId: task.parentId ?? null,
+			segments: [rootName],
+			actorId: task.userId,
+		});
 		if (!rootFolderId) throw new Error("无法创建解压目录");
 
 		let entries = 0;
@@ -379,7 +302,11 @@ async function runExtractTask(deps: Services, taskId: string): Promise<void> {
 			}
 			if (entry.type === "Directory") {
 				entry.autodrain();
-				await createFolderPath(context, rootFolderId, segments);
+				await fileSpace.ensureFolderPath({
+					parentId: rootFolderId,
+					segments,
+					actorId: task.userId,
+				});
 				continue;
 			}
 			const uncompressed = Number(entry.vars?.uncompressedSize ?? 0);
@@ -391,11 +318,11 @@ async function runExtractTask(deps: Services, taskId: string): Promise<void> {
 			}
 			const fileName = segments[segments.length - 1] ?? "";
 			const folderSegments = segments.slice(0, -1);
-			const parentId = await createFolderPath(
-				context,
-				rootFolderId,
-				folderSegments,
-			);
+			const { folderId: parentId } = await fileSpace.ensureFolderPath({
+				parentId: rootFolderId,
+				segments: folderSegments,
+				actorId: task.userId,
+			});
 			const objectKey = generateObjectKey(extensionOf(fileName));
 			const meter = createHash("sha256");
 			const transform = new Transform({
@@ -409,15 +336,19 @@ async function runExtractTask(deps: Services, taskId: string): Promise<void> {
 				contentType: guessMimeType(fileName),
 				contentLength: uncompressed > 0 ? uncompressed : null,
 			});
-			await insertFileNode(context, {
+			await fileSpace.commitFile({
 				parentId,
 				name: fileName,
-				size: uncompressed,
-				checksum: meter.digest("hex"),
 				mimeType: guessMimeType(fileName),
-				objectKey,
-				connectionId: connection.id,
-				createdById: task.userId,
+				conflict: "keepBoth",
+				source: {
+					kind: "object",
+					connectionId: connection.id,
+					objectKey,
+					size: uncompressed,
+					checksum: meter.digest("hex"),
+				},
+				actorId: task.userId,
 			});
 			const progress = Math.min(
 				95,
@@ -700,8 +631,13 @@ async function runThumbnail(deps: Services, nodeId: string): Promise<void> {
 	}
 }
 
-async function runTrashCleanup(deps: Services): Promise<void> {
+export async function runTrashCleanup(deps: Services): Promise<void> {
 	const context = systemContext(deps);
+	const fileSpace = createFileSpace(context);
+	if (!(await fileSpace.isWritable())) {
+		console.info("[worker] 文件空间正在同步，跳过本次回收站过期清理");
+		return;
+	}
 	const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 	const rows = await context.db
 		.select()
@@ -710,10 +646,9 @@ async function runTrashCleanup(deps: Services): Promise<void> {
 	if (!rows.length) return;
 	const ids = new Set(rows.map((row) => row.id));
 	const roots = rows.filter((row) => !row.parentId || !ids.has(row.parentId));
-	await purgeNodes(
-		context,
-		roots.map((row) => row.id),
-	);
+	await fileSpace.purge({
+		nodeIds: roots.map((row) => row.id),
+	});
 }
 
 async function runAuditCleanup(deps: Services): Promise<void> {
