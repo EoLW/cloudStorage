@@ -20,10 +20,7 @@ import {
 	getDefaultConnection,
 	getNodeById,
 } from "@cloudstorage/api/lib/nodes";
-import {
-	adapterForConnection,
-	getConnection,
-} from "@cloudstorage/api/lib/objects";
+import { getConnection } from "@cloudstorage/api/lib/objects";
 import { getAuditRetentionDays } from "@cloudstorage/api/lib/settings";
 import { purgeNodes } from "@cloudstorage/api/lib/trash";
 import { removeTempUpload, sha256File } from "@cloudstorage/api/lib/uploads";
@@ -238,7 +235,7 @@ async function runZipTask(deps: Services, taskId: string): Promise<void> {
 			}
 			const placement = await placementFor(context, entry.id);
 			if (!placement) continue;
-			const adapter = adapterForConnection(context, placement.connection);
+			const adapter = context.storage.adapterFor(placement.connection);
 			const object = await adapter.getObject(placement.placement.objectKey);
 			archive.append(object.stream, { name: entry.path });
 			index += 1;
@@ -261,7 +258,7 @@ async function runZipTask(deps: Services, taskId: string): Promise<void> {
 		});
 		const connection = await getDefaultConnection(context.db);
 		if (!connection) throw new Error("尚未配置默认存储连接");
-		const adapter = adapterForConnection(context, connection);
+		const adapter = context.storage.adapterFor(connection);
 		const parentId = task.parentId ?? null;
 		const siblings = await getChildren(context.db, parentId);
 		const name = appendUniqueSuffix(
@@ -336,11 +333,11 @@ async function runExtractTask(deps: Services, taskId: string): Promise<void> {
 	try {
 		const placement = await placementFor(context, task.sourceNodeId);
 		if (!placement) throw new Error("ZIP 文件内容不存在");
-		const adapter = adapterForConnection(context, placement.connection);
+		const adapter = context.storage.adapterFor(placement.connection);
 		const object = await adapter.getObject(placement.placement.objectKey);
 		const connection = await getDefaultConnection(context.db);
 		if (!connection) throw new Error("尚未配置默认存储连接");
-		const targetAdapter = adapterForConnection(context, connection);
+		const targetAdapter = context.storage.adapterFor(connection);
 		const siblings = await getChildren(context.db, task.parentId ?? null);
 		const rootName = appendUniqueSuffix(
 			task.name.replace(/\.zip$/i, ""),
@@ -489,8 +486,8 @@ async function runSyncTask(deps: Services, taskId: string): Promise<void> {
 			.where(eq(syncTasks.id, task.id));
 		return;
 	}
-	const sourceAdapter = adapterForConnection(context, source);
-	const targetAdapter = adapterForConnection(context, target);
+	const sourceAdapter = context.storage.adapterFor(source);
+	const targetAdapter = context.storage.adapterFor(target);
 	const items = await context.db
 		.select()
 		.from(syncItems)
@@ -681,7 +678,7 @@ async function runThumbnail(deps: Services, nodeId: string): Promise<void> {
 	if (!mime.startsWith("image/") || mime === "image/svg+xml") return;
 	const placement = await placementFor(context, nodeId);
 	if (!placement) return;
-	const adapter = adapterForConnection(context, placement.connection);
+	const adapter = context.storage.adapterFor(placement.connection);
 	const object = await adapter.getObject(placement.placement.objectKey);
 	const thumbDir = join(context.storage.rootDir, ".thumbnails");
 	await mkdir(thumbDir, { recursive: true });
@@ -743,7 +740,7 @@ async function runUploadCleanup(deps: Services): Promise<void> {
 		if (row.mode === "cloud" && row.storageUploadId) {
 			const connection = await getConnection(context.db, row.connectionId);
 			if (connection) {
-				const adapter = adapterForConnection(context, connection);
+				const adapter = context.storage.adapterFor(connection);
 				await adapter
 					.abortMultipart(row.objectKey ?? "", row.storageUploadId)
 					.catch(() => undefined);

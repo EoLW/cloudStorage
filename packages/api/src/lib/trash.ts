@@ -1,6 +1,3 @@
-import { rm } from "node:fs/promises";
-import { join } from "node:path";
-
 import {
 	adminFavorites,
 	adminRecentItems,
@@ -15,11 +12,7 @@ import {
 
 import type { Context } from "../context";
 import { collectSubtreeIds } from "./nodes";
-import {
-	adapterForConnection,
-	getConnection,
-	revokeSharesForNodes,
-} from "./objects";
+import { getConnection, revokeSharesForNodes } from "./objects";
 
 export async function purgeNodes(
 	context: Context,
@@ -51,7 +44,7 @@ export async function purgeNodes(
 				placement.connectionId,
 			);
 			if (!connection) continue;
-			const adapter = adapterForConnection(context, connection);
+			const adapter = context.storage.adapterFor(connection);
 			await adapter.deleteObject(placement.objectKey);
 		} catch (error) {
 			console.error("[trash] 删除物理对象失败", (error as Error).message);
@@ -60,9 +53,7 @@ export async function purgeNodes(
 
 	await revokeSharesForNodes(context.db, nodeIds);
 	for (const nodeId of nodeIds) {
-		await rm(join(context.storage.rootDir, ".thumbnails", `${nodeId}.webp`), {
-			force: true,
-		}).catch(() => undefined);
+		await context.storage.removeThumbnail(nodeId);
 	}
 	await context.db
 		.delete(objectPlacements)

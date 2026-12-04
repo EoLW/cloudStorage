@@ -1,9 +1,11 @@
-import { resolve } from "node:path";
+import { rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import type {
 	QueueJobName,
 	QueuePort,
 	RedisPort,
 	SmtpConfig,
+	StorageService,
 } from "@cloudstorage/api/context";
 import {
 	getSmtpSettings,
@@ -30,8 +32,46 @@ export function resolveStorageRoot(): string {
 	return resolve(import.meta.dirname, "../../../storage");
 }
 
-function storageEncryptionKey(): string {
-	return ENV.STORAGE_ENCRYPTION_KEY;
+export function createStorageService(
+	rootDir: string,
+	encryptionKey: string,
+): StorageService {
+	return {
+		rootDir,
+		adapterFor(connection): StorageAdapter {
+			if (connection.type === "local") {
+				return createStorageAdapter({ type: "local", basePath: "", rootDir });
+			}
+			let accessKeyId = "";
+			let secretAccessKey = "";
+			if (connection.credentialsEncrypted) {
+				try {
+					const parsed = JSON.parse(
+						decryptSecret(connection.credentialsEncrypted, encryptionKey),
+					) as { accessKeyId?: string; secretAccessKey?: string };
+					accessKeyId = parsed.accessKeyId ?? "";
+					secretAccessKey = parsed.secretAccessKey ?? "";
+				} catch {
+					throw new Error("无法解密存储凭据，请重新保存连接");
+				}
+			}
+			return createStorageAdapter({
+				type: connection.type as "s3" | "cos" | "oss",
+				basePath: connection.basePath,
+				bucket: connection.bucket,
+				region: connection.region,
+				endpoint: connection.endpoint,
+				accessKeyId,
+				secretAccessKey,
+				forcePathStyle: connection.forcePathStyle,
+			});
+		},
+		async removeThumbnail(nodeId: string): Promise<void> {
+			await rm(join(rootDir, ".thumbnails", `${nodeId}.webp`), {
+				force: true,
+			}).catch(() => undefined);
+		},
+	};
 }
 
 class RedisAdapter implements RedisPort {
@@ -240,18 +280,7 @@ export type Services = {
 	queue: QueuePort;
 	queueConnection: Redis;
 	mailer: SmtpMailer;
-	storage: {
-		rootDir: string;
-		adapterFor(connection: {
-			type: string;
-			basePath: string;
-			bucket: string | null;
-			region: string | null;
-			endpoint: string | null;
-			forcePathStyle: boolean;
-			credentialsEncrypted: string | null;
-		}): StorageAdapter;
-	};
+	storage: StorageService;
 	close(): Promise<void>;
 };
 
@@ -295,48 +324,7 @@ export function createServices(env: ServerEnv = ENV): Services {
 	const queue = new BullQueueAdapter(queueConnection);
 	const mailer = new SmtpMailer(db, env.STORAGE_ENCRYPTION_KEY);
 
-	const storage = {
-		rootDir,
-		adapterFor(connection: {
-			type: string;
-			basePath: string;
-			bucket: string | null;
-			region: string | null;
-			endpoint: string | null;
-			forcePathStyle: boolean;
-			credentialsEncrypted: string | null;
-		}): StorageAdapter {
-			if (connection.type === "local") {
-				return createStorageAdapter({ type: "local", basePath: "", rootDir });
-			}
-			let accessKeyId = "";
-			let secretAccessKey = "";
-			if (connection.credentialsEncrypted) {
-				try {
-					const parsed = JSON.parse(
-						decryptSecret(
-							connection.credentialsEncrypted,
-							storageEncryptionKey(),
-						),
-					) as { accessKeyId?: string; secretAccessKey?: string };
-					accessKeyId = parsed.accessKeyId ?? "";
-					secretAccessKey = parsed.secretAccessKey ?? "";
-				} catch {
-					throw new Error("无法解密存储凭据，请重新保存连接");
-				}
-			}
-			return createStorageAdapter({
-				type: connection.type as "s3" | "cos" | "oss",
-				basePath: connection.basePath,
-				bucket: connection.bucket,
-				region: connection.region,
-				endpoint: connection.endpoint,
-				accessKeyId,
-				secretAccessKey,
-				forcePathStyle: connection.forcePathStyle,
-			});
-		},
-	};
+	const storage = createStorageService(rootDir, env.STORAGE_ENCRYPTION_KEY);
 
 	return {
 		env,

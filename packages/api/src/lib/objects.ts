@@ -11,64 +11,18 @@ import {
 	storageConnections,
 	syncTasks,
 } from "@cloudstorage/db";
-import {
-	createStorageAdapter,
-	decryptSecret,
-	type StorageAdapter,
-	type StorageConnectionConfig,
-} from "@cloudstorage/storage";
+import type { StorageAdapter } from "@cloudstorage/storage";
 
 import type { Context } from "../context";
 import { forbidden, notFound } from "./errors";
 
 export type ConnectionWithCredentials = typeof storageConnections.$inferSelect;
 
-export function readConnectionCredentials(
-	connection: ConnectionWithCredentials,
-	encryptionKey: string,
-): { accessKeyId: string; secretAccessKey: string } | null {
-	if (!connection.credentialsEncrypted) return null;
-	try {
-		const parsed = JSON.parse(
-			decryptSecret(connection.credentialsEncrypted, encryptionKey),
-		) as { accessKeyId?: string; secretAccessKey?: string };
-		return {
-			accessKeyId: parsed.accessKeyId ?? "",
-			secretAccessKey: parsed.secretAccessKey ?? "",
-		};
-	} catch {
-		return null;
-	}
-}
-
-export function buildAdapterConfig(
-	connection: ConnectionWithCredentials,
-	context: Pick<Context, "storage" | "env">,
-): StorageConnectionConfig {
-	if (connection.type === "local") {
-		return { type: "local", basePath: "", rootDir: context.storage.rootDir };
-	}
-	const credentials = readConnectionCredentials(
-		connection,
-		context.env.STORAGE_ENCRYPTION_KEY,
-	);
-	return {
-		type: connection.type as "s3" | "cos" | "oss",
-		basePath: connection.basePath,
-		bucket: connection.bucket,
-		region: connection.region,
-		endpoint: connection.endpoint,
-		accessKeyId: credentials?.accessKeyId ?? "",
-		secretAccessKey: credentials?.secretAccessKey ?? "",
-		forcePathStyle: connection.forcePathStyle,
-	};
-}
-
 export function adapterForConnection(
-	context: Pick<Context, "storage" | "env">,
+	context: Pick<Context, "storage">,
 	connection: ConnectionWithCredentials,
 ): StorageAdapter {
-	return createStorageAdapter(buildAdapterConfig(connection, context));
+	return context.storage.adapterFor(connection);
 }
 
 export async function getConnection(db: Database, id: string) {

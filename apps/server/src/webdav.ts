@@ -16,7 +16,6 @@ import {
 	getDefaultConnection,
 } from "@cloudstorage/api/lib/nodes";
 import {
-	adapterForConnection,
 	getConnection,
 	isWriteBlocked,
 	revokeSharesForNodes,
@@ -287,7 +286,7 @@ async function copyNode(
 				placement.connectionId,
 			);
 			if (!connection) continue;
-			const adapter = adapterForConnection(context, connection);
+			const adapter = context.storage.adapterFor(connection);
 			const objectKey = generateObjectKey(source.extension);
 			try {
 				await adapter.copyObject(placement.objectKey, objectKey);
@@ -571,7 +570,7 @@ export function registerWebdav(app: Hono, deps: Services): void {
 				size: contentLength,
 			});
 			if (existing) await softDeleteNode(context, existing.id);
-			const adapter = adapterForConnection(context, connection);
+			const adapter = context.storage.adapterFor(connection);
 			const objectKey = generateObjectKey(extensionOf(name));
 			const hash = createHash("sha256");
 			let written = 0;

@@ -19,6 +19,7 @@ export type ApiUser = {
 export type StorageService = {
 	rootDir: string;
 	adapterFor(connection: StorageConnectionRow): StorageAdapter;
+	removeThumbnail(nodeId: string): Promise<void>;
 };
 
 export type QueueJobName =

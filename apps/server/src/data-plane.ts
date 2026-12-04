@@ -12,7 +12,6 @@ import {
 	getChildren,
 	getNodeById,
 } from "@cloudstorage/api/lib/nodes";
-import { adapterForConnection } from "@cloudstorage/api/lib/objects";
 import {
 	ensureUploadsDir,
 	fileSize,
@@ -168,7 +167,7 @@ async function streamNodeContent(
 	ifNoneMatch?: string,
 ): Promise<Response> {
 	const { node, placement, connection } = await filePlacement(context, nodeId);
-	const adapter = adapterForConnection(context, connection);
+	const adapter = context.storage.adapterFor(connection);
 	const adapterStat = await adapter.statObject(placement.objectKey);
 	const size = adapterStat?.size ?? Number(placement.size);
 	const mime =
@@ -253,7 +252,7 @@ async function buildZipStream(
 	for (const entry of entries) {
 		try {
 			const { placement, connection } = await filePlacement(context, entry.id);
-			const adapter = adapterForConnection(context, connection);
+			const adapter = context.storage.adapterFor(connection);
 			const object = await adapter.getObject(placement.objectKey);
 			archive.append(object.stream, { name: entry.path });
 		} catch {
