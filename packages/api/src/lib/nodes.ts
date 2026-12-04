@@ -67,24 +67,6 @@ export async function buildBreadcrumb(
 	return [{ id: null, name: options.rootLabel ?? "全部文件" }, ...crumbs];
 }
 
-export async function assertNotDescendant(
-	db: Database,
-	nodeId: string,
-	targetId: string | null,
-): Promise<void> {
-	if (!targetId) return;
-	let cursor: string | null = targetId;
-	let guard = 0;
-	while (cursor && guard < 500) {
-		if (cursor === nodeId) {
-			throw badRequest("不能把文件夹移动或复制到自身及其子目录中");
-		}
-		const node = await getNodeById(db, cursor);
-		cursor = node?.parentId ?? null;
-		guard += 1;
-	}
-}
-
 export async function collectSubtreeIds(
 	db: Database,
 	rootIds: string[],
@@ -124,23 +106,6 @@ export async function nodeRelativePath(
 		guard += 1;
 	}
 	return segments.reverse().join("/");
-}
-
-export async function siblingNames(
-	db: Database,
-	parentId: string | null,
-	excludeIds: string[] = [],
-): Promise<Set<string>> {
-	const rows = await getChildren(db, parentId);
-	return new Set(
-		rows
-			.filter((row) => !excludeIds.includes(row.id))
-			.map((row) => row.nameNormalized),
-	);
-}
-
-export async function listAllActiveNodes(db: Database) {
-	return db.select().from(driveNodes).where(isNull(driveNodes.deletedAt));
 }
 
 export async function getDefaultConnection(db: Database) {

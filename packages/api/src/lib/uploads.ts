@@ -3,12 +3,6 @@ import { createReadStream } from "node:fs";
 import { mkdir, rm, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import { driveNodes, inArray } from "@cloudstorage/db";
-
-import type { Context } from "../context";
-import { collectSubtreeIds, getChildren } from "./nodes";
-import { revokeSharesForNodes } from "./objects";
-
 export function uploadsDir(rootDir: string): string {
 	return resolve(rootDir, ".uploads");
 }
@@ -51,30 +45,4 @@ export async function sha256File(path: string): Promise<string> {
 		stream.on("error", reject);
 	});
 	return hash.digest("hex");
-}
-
-export async function softDeleteNode(
-	context: Context,
-	nodeId: string,
-): Promise<void> {
-	const subtree = await collectSubtreeIds(context.db, [nodeId]);
-	const now = new Date();
-	await context.db
-		.update(driveNodes)
-		.set({
-			deletedAt: now,
-			trashBatchId: `overwrite_${now.getTime()}`,
-			updatedAt: now,
-		})
-		.where(inArray(driveNodes.id, subtree));
-	await revokeSharesForNodes(context.db, subtree);
-}
-
-export async function findSiblingByName(
-	context: Context,
-	parentId: string | null,
-	normalized: string,
-) {
-	const siblings = await getChildren(context.db, parentId);
-	return siblings.find((row) => row.nameNormalized === normalized) ?? null;
 }
