@@ -12,36 +12,21 @@ import {
 	shareLinks,
 	storageConnections,
 } from "@cloudstorage/db";
-import { generateObjectKey, sha256Hex } from "@cloudstorage/storage";
 import { z } from "zod";
 import type { Context } from "../context";
+import { createFileSpace } from "../file-space";
 import { protectedProcedure } from "../index";
 import { newId, writeAudit } from "../lib/audit";
-import { badRequest, conflict, notFound } from "../lib/errors";
+import { notFound } from "../lib/errors";
+import { withSuffix } from "../lib/names";
 import {
-	appendUniqueSuffix,
-	extensionOf,
-	guessMimeType,
-	validateNodeName,
-	withSuffix,
-} from "../lib/names";
-import {
-	assertNotDescendant,
 	buildBreadcrumb,
-	collectSubtreeIds,
 	getActiveNode,
 	getChildren,
-	getDefaultConnection,
 	getFolder,
 	getNodeById,
 	sortNodes,
 } from "../lib/nodes";
-import {
-	adapterForConnection,
-	assertWritable,
-	getConnection,
-	revokeSharesForNodes,
-} from "../lib/objects";
 import { toFileNode } from "../lib/serialize";
 
 const parentIdSchema = z.string().min(1).nullable().optional();
@@ -127,162 +112,6 @@ async function toNodeList(
 				row.type === "file" ? (names.get(row.id) ?? null) : null,
 		}),
 	);
-}
-
-async function assertNoSibling(
-	context: Context,
-	parentId: string | null,
-	normalized: string,
-	excludeId?: string,
-) {
-	const siblings = await getChildren(context.db, parentId);
-	const clash = siblings.find(
-		(row) => row.id !== excludeId && row.nameNormalized === normalized,
-	);
-	if (clash) throw conflict("同一文件夹内已存在同名文件或文件夹");
-}
-
-async function createStoredNode(
-	context: Context,
-	input: {
-		parentId: string | null;
-		name: string;
-		normalized: string;
-		content: Buffer;
-		mimeType?: string | null;
-	},
-) {
-	await assertWritable(context);
-	await assertNoSibling(context, input.parentId, input.normalized);
-	if (input.parentId) await getFolder(context.db, input.parentId);
-	const connection = await getDefaultConnection(context.db);
-	if (!connection) throw notFound("尚未配置默认存储连接");
-	const adapter = adapterForConnection(context, connection);
-	const extension = extensionOf(input.name);
-	const objectKey = generateObjectKey(extension);
-	const checksum = sha256Hex(input.content);
-	await adapter.putObject(objectKey, input.content, {
-		contentType: input.mimeType ?? null,
-		contentLength: input.content.length,
-	});
-	const nodeId = newId("node");
-	const now = new Date();
-	try {
-		await context.db.transaction(async (tx) => {
-			await tx.insert(driveNodes).values({
-				id: nodeId,
-				parentId: input.parentId,
-				parentKey: input.parentId ?? "root",
-				name: input.name,
-				nameNormalized: input.normalized,
-				type: "file",
-				size: input.content.length,
-				mimeType: input.mimeType ?? guessMimeType(input.name),
-				extension,
-				checksum,
-				createdById: context.user?.id ?? null,
-				createdByName: context.user?.name ?? null,
-				updatedById: context.user?.id ?? null,
-				updatedByName: context.user?.name ?? null,
-				createdAt: now,
-				updatedAt: now,
-			});
-			await tx.insert(objectPlacements).values({
-				id: newId("plc"),
-				nodeId,
-				connectionId: connection.id,
-				objectKey,
-				size: input.content.length,
-				checksum,
-				status: "active",
-				createdAt: now,
-				updatedAt: now,
-			});
-		});
-	} catch (error) {
-		await adapter.deleteObject(objectKey).catch(() => undefined);
-		throw error;
-	}
-	const created = await getNodeById(context.db, nodeId);
-	if (!created) throw notFound("文件创建失败");
-	return created;
-}
-
-async function copyNodeRecursive(
-	context: Context,
-	sourceId: string,
-	targetParentId: string | null,
-	nameOverride: string | null,
-): Promise<string> {
-	const source = await getActiveNode(context.db, sourceId);
-	const displayName = nameOverride ?? source.name;
-	const normalized = validateNodeName(displayName).normalized;
-	const nodeId = newId("node");
-	const now = new Date();
-	await context.db.insert(driveNodes).values({
-		id: nodeId,
-		parentId: targetParentId,
-		parentKey: targetParentId ?? "root",
-		name: displayName,
-		nameNormalized: normalized,
-		type: source.type,
-		size: Number(source.size),
-		mimeType: source.mimeType,
-		extension: source.extension,
-		checksum: source.checksum,
-		createdById: context.user?.id ?? null,
-		createdByName: context.user?.name ?? null,
-		updatedById: context.user?.id ?? null,
-		updatedByName: context.user?.name ?? null,
-		createdAt: now,
-		updatedAt: now,
-	});
-
-	if (source.type === "file") {
-		const placements = await context.db
-			.select()
-			.from(objectPlacements)
-			.where(
-				and(
-					eq(objectPlacements.nodeId, sourceId),
-					eq(objectPlacements.status, "active"),
-				),
-			);
-		for (const placement of placements) {
-			const connection = await getConnection(
-				context.db,
-				placement.connectionId,
-			);
-			if (!connection) continue;
-			const adapter = adapterForConnection(context, connection);
-			const newKey = generateObjectKey(source.extension);
-			try {
-				await adapter.copyObject(placement.objectKey, newKey);
-				await context.db.insert(objectPlacements).values({
-					id: newId("plc"),
-					nodeId,
-					connectionId: placement.connectionId,
-					objectKey: newKey,
-					size: Number(placement.size),
-					checksum: placement.checksum,
-					status: "active",
-					createdAt: now,
-					updatedAt: now,
-				});
-			} catch {
-				// 单个物理副本复制失败不影响逻辑节点；后续可通过同步补全。
-			}
-		}
-	} else {
-		const children = await getChildren(context.db, sourceId);
-		const existing = new Set<string>();
-		for (const child of children) {
-			const childName = appendUniqueSuffix(child.name, existing);
-			existing.add(validateNodeName(childName).normalized);
-			await copyNodeRecursive(context, child.id, nodeId, childName);
-		}
-	}
-	return nodeId;
 }
 
 export const filesRouter = {
@@ -379,36 +208,19 @@ export const filesRouter = {
 			z.object({ parentId: parentIdSchema, name: z.string().min(1).max(255) }),
 		)
 		.handler(async ({ input, context }) => {
-			await assertWritable(context);
-			const { name, normalized } = validateNodeName(input.name);
-			const parentId = input.parentId ?? null;
-			if (parentId) await getFolder(context.db, parentId);
-			await assertNoSibling(context, parentId, normalized);
-			const now = new Date();
-			const id = newId("node");
-			await context.db.insert(driveNodes).values({
-				id,
-				parentId,
-				parentKey: parentId ?? "root",
-				name,
-				nameNormalized: normalized,
-				type: "folder",
-				size: 0,
-				createdById: context.user.id,
-				createdByName: context.user.name,
-				updatedById: context.user.id,
-				updatedByName: context.user.name,
-				createdAt: now,
-				updatedAt: now,
+			const fileSpace = createFileSpace(context);
+			const created = await fileSpace.createFolder({
+				parentId: input.parentId ?? null,
+				name: input.name,
+				actorId: context.user.id,
+				actorName: context.user.name,
 			});
 			await writeAudit(context, {
 				action: "file.create_folder",
 				resourceType: "node",
-				resourceId: id,
-				metadata: { name, parentId },
+				resourceId: created.id,
+				metadata: { name: created.name, parentId: created.parentId },
 			});
-			const created = await getNodeById(context.db, id);
-			if (!created) throw notFound("文件夹创建失败");
 			return { node: toFileNode(created) };
 		}),
 
@@ -421,14 +233,20 @@ export const filesRouter = {
 			}),
 		)
 		.handler(async ({ input, context }) => {
-			const { name, normalized } = validateNodeName(input.name);
-			const created = await createStoredNode(context, {
+			const fileSpace = createFileSpace(context);
+			const result = await fileSpace.commitFile({
 				parentId: input.parentId ?? null,
-				name,
-				normalized,
-				content: Buffer.from(input.content, "utf8"),
-				mimeType: guessMimeType(name),
+				name: input.name,
+				conflict: "fail",
+				source: {
+					kind: "bytes",
+					content: Buffer.from(input.content, "utf8"),
+				},
+				actorId: context.user.id,
+				actorName: context.user.name,
 			});
+			if (result.skipped) throw notFound("文件创建失败");
+			const created = result.node;
 			await writeAudit(context, {
 				action: "file.upload",
 				resourceType: "node",
@@ -447,29 +265,19 @@ export const filesRouter = {
 			z.object({ id: z.string().min(1), name: z.string().min(1).max(255) }),
 		)
 		.handler(async ({ input, context }) => {
-			await assertWritable(context);
-			const node = await getActiveNode(context.db, input.id);
-			const { name, normalized } = validateNodeName(input.name);
-			await assertNoSibling(context, node.parentId, normalized, node.id);
-			await context.db
-				.update(driveNodes)
-				.set({
-					name,
-					nameNormalized: normalized,
-					extension: extensionOf(name),
-					updatedById: context.user.id,
-					updatedByName: context.user.name,
-					updatedAt: new Date(),
-				})
-				.where(eq(driveNodes.id, node.id));
+			const fileSpace = createFileSpace(context);
+			const { node: updated, previousName } = await fileSpace.rename({
+				nodeId: input.id,
+				name: input.name,
+				actorId: context.user.id,
+				actorName: context.user.name,
+			});
 			await writeAudit(context, {
 				action: "file.rename",
 				resourceType: "node",
-				resourceId: node.id,
-				metadata: { from: node.name, to: name },
+				resourceId: updated.id,
+				metadata: { from: previousName, to: updated.name },
 			});
-			const updated = await getNodeById(context.db, node.id);
-			if (!updated) throw notFound("文件不存在");
 			const favorites = await favoriteIds(context, [updated.id]);
 			return {
 				node: toFileNode(updated, { isFavorite: favorites.has(updated.id) }),
@@ -484,38 +292,23 @@ export const filesRouter = {
 			}),
 		)
 		.handler(async ({ input, context }) => {
-			await assertWritable(context);
+			const fileSpace = createFileSpace(context);
 			const targetId = input.targetId ?? null;
-			if (targetId) await getFolder(context.db, targetId);
-			let moved = 0;
-			for (const id of input.ids) {
-				const node = await getActiveNode(context.db, id);
-				if (node.id === targetId) throw badRequest("不能把文件夹移动到自身");
-				await assertNotDescendant(context.db, id, targetId);
-				const siblings = await getChildren(context.db, targetId);
-				const clash = siblings.find(
-					(row) => row.nameNormalized === node.nameNormalized,
-				);
-				if (clash) throw conflict(`目标文件夹中已存在同名项目：${node.name}`);
-				await context.db
-					.update(driveNodes)
-					.set({
-						parentId: targetId,
-						parentKey: targetId ?? "root",
-						updatedById: context.user.id,
-						updatedByName: context.user.name,
-						updatedAt: new Date(),
-					})
-					.where(eq(driveNodes.id, id));
-				moved += 1;
+			const { moved } = await fileSpace.move({
+				nodeIds: input.ids,
+				targetParentId: targetId,
+				actorId: context.user.id,
+				actorName: context.user.name,
+			});
+			for (const node of moved) {
 				await writeAudit(context, {
 					action: "file.move",
 					resourceType: "node",
-					resourceId: id,
+					resourceId: node.id,
 					metadata: { name: node.name, targetId },
 				});
 			}
-			return { moved };
+			return { moved: moved.length };
 		}),
 
 	copy: protectedProcedure
@@ -526,62 +319,44 @@ export const filesRouter = {
 			}),
 		)
 		.handler(async ({ input, context }) => {
-			await assertWritable(context);
+			const fileSpace = createFileSpace(context);
 			const targetId = input.targetId ?? null;
-			if (targetId) await getFolder(context.db, targetId);
-			const existing = new Set(
-				(await getChildren(context.db, targetId)).map(
-					(row) => row.nameNormalized,
-				),
-			);
-			let copied = 0;
-			for (const id of input.ids) {
-				const node = await getActiveNode(context.db, id);
-				await assertNotDescendant(context.db, id, targetId);
-				const newName = appendUniqueSuffix(node.name, existing);
-				existing.add(validateNodeName(newName).normalized);
-				await copyNodeRecursive(context, id, targetId, newName);
-				copied += 1;
+			const { copied } = await fileSpace.copy({
+				nodeIds: input.ids,
+				targetParentId: targetId,
+				conflict: "suffix",
+				actorId: context.user.id,
+				actorName: context.user.name,
+			});
+			for (const node of copied) {
 				await writeAudit(context, {
 					action: "file.copy",
 					resourceType: "node",
-					resourceId: id,
+					resourceId: node.id,
 					metadata: { name: node.name, targetId },
 				});
 			}
-			return { copied };
+			return { copied: copied.length };
 		}),
 
 	delete: protectedProcedure
 		.input(z.object({ ids: z.array(z.string().min(1)).min(1) }))
 		.handler(async ({ input, context }) => {
-			await assertWritable(context);
-			const batchId = newId("trash");
-			const now = new Date();
-			let deleted = 0;
-			for (const id of input.ids) {
-				const node = await getNodeById(context.db, id);
-				if (!node || node.deletedAt) continue;
-				const subtree = await collectSubtreeIds(context.db, [id]);
-				await context.db
-					.update(driveNodes)
-					.set({
-						deletedAt: now,
-						trashBatchId: batchId,
-						originalParentId: node.parentId,
-						updatedAt: now,
-					})
-					.where(inArray(driveNodes.id, subtree));
-				await revokeSharesForNodes(context.db, subtree);
-				deleted += 1;
+			const fileSpace = createFileSpace(context);
+			const { trashed } = await fileSpace.moveToTrash({
+				nodeIds: input.ids,
+				actorId: context.user.id,
+				actorName: context.user.name,
+			});
+			for (const item of trashed) {
 				await writeAudit(context, {
 					action: "file.delete",
 					resourceType: "node",
-					resourceId: id,
-					metadata: { name: node.name, subtreeSize: subtree.length },
+					resourceId: item.node.id,
+					metadata: { name: item.node.name, subtreeSize: item.subtreeSize },
 				});
 			}
-			return { deleted };
+			return { deleted: trashed.length };
 		}),
 
 	downloadUrl: protectedProcedure

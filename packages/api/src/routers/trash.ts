@@ -1,23 +1,14 @@
-import { and, driveNodes, eq, inArray, isNotNull } from "@cloudstorage/db";
+import { and, driveNodes, isNotNull } from "@cloudstorage/db";
 import { z } from "zod";
 
+import type { Context } from "../context";
+import { createFileSpace } from "../file-space";
 import { protectedProcedure } from "../index";
 import { writeAudit } from "../lib/audit";
-import { appendUniqueSuffix, validateNodeName } from "../lib/names";
-import {
-	collectSubtreeIds,
-	getChildren,
-	getFolder,
-	getNodeById,
-	nodeRelativePath,
-} from "../lib/nodes";
-import { assertWritable } from "../lib/objects";
+import { getNodeById, nodeRelativePath } from "../lib/nodes";
 import { toTrashNode } from "../lib/serialize";
-import { purgeNodes } from "../lib/trash";
 
-async function listDeletedNodes(context: {
-	db: Parameters<typeof purgeNodes>[0]["db"];
-}) {
+async function listDeletedNodes(context: Pick<Context, "db">) {
 	return context.db
 		.select()
 		.from(driveNodes)
@@ -77,108 +68,63 @@ export const trashRouter = {
 			}),
 		)
 		.handler(async ({ input, context }) => {
-			await assertWritable(context);
-			const restored: string[] = [];
-			const failed: { id: string; reason: string }[] = [];
-			for (const id of input.ids) {
-				const node = await getNodeById(context.db, id);
-				if (!node || !node.deletedAt) {
-					failed.push({ id, reason: "项目不在回收站中" });
-					continue;
-				}
-				try {
-					let parentId = node.originalParentId ?? node.parentId ?? null;
-					if (parentId) {
-						const parent = await getNodeById(context.db, parentId);
-						if (!parent || parent.deletedAt) parentId = null;
-						else await getFolder(context.db, parentId);
-					}
-					const siblings = await getChildren(context.db, parentId);
-					const clash = siblings.some(
-						(row) => row.nameNormalized === node.nameNormalized,
-					);
-					let name = node.name;
-					if (clash) {
-						if (input.conflict !== "suffix") {
-							failed.push({ id, reason: "目标目录存在同名项目" });
-							continue;
-						}
-						const existing = new Set(siblings.map((row) => row.nameNormalized));
-						name = appendUniqueSuffix(node.name, existing);
-					}
-					const { normalized } = validateNodeName(name);
-					const subtree = await collectSubtreeIds(context.db, [id]);
-					await context.db
-						.update(driveNodes)
-						.set({
-							deletedAt: null,
-							trashBatchId: null,
-							originalParentId: null,
-							parentId,
-							parentKey: parentId ?? "root",
-							name,
-							nameNormalized: normalized,
-							updatedAt: new Date(),
-						})
-						.where(eq(driveNodes.id, id));
-					const descendants = subtree.filter((value) => value !== id);
-					if (descendants.length) {
-						await context.db
-							.update(driveNodes)
-							.set({
-								deletedAt: null,
-								trashBatchId: null,
-								originalParentId: null,
-							})
-							.where(inArray(driveNodes.id, descendants));
-					}
-					restored.push(id);
-					await writeAudit(context, {
-						action: "file.restore",
-						resourceType: "node",
-						resourceId: id,
-						metadata: { name, parentId },
-					});
-				} catch (error) {
-					failed.push({ id, reason: (error as Error).message });
-				}
+			const fileSpace = createFileSpace(context);
+			const result = await fileSpace.restoreFromTrash({
+				nodeIds: input.ids,
+				conflict: input.conflict,
+				actorId: context.user.id,
+				actorName: context.user.name,
+			});
+			for (const item of result.restored) {
+				await writeAudit(context, {
+					action: "file.restore",
+					resourceType: "node",
+					resourceId: item.id,
+					metadata: { name: item.name, parentId: item.parentId },
+				});
 			}
-			return { restored, failed };
+			return {
+				restored: result.restored.map((item) => item.id),
+				failed: result.failed,
+			};
 		}),
 
 	deleteForever: protectedProcedure
 		.input(z.object({ ids: z.array(z.string().min(1)).min(1) }))
 		.handler(async ({ input, context }) => {
-			let deleted = 0;
+			const fileSpace = createFileSpace(context);
+			const seen = new Set<string>();
+			const targets: Array<{ id: string; name: string }> = [];
 			for (const id of input.ids) {
+				if (seen.has(id)) continue;
+				seen.add(id);
 				const node = await getNodeById(context.db, id);
-				if (!node || !node.deletedAt) continue;
-				await purgeNodes(context, [id]);
-				deleted += 1;
+				if (!node?.deletedAt) continue;
+				targets.push({ id: node.id, name: node.name });
+			}
+			await fileSpace.purge({ nodeIds: targets.map((item) => item.id) });
+			for (const item of targets) {
 				await writeAudit(context, {
 					action: "file.delete_forever",
 					resourceType: "node",
-					resourceId: id,
-					metadata: { name: node.name },
+					resourceId: item.id,
+					metadata: { name: item.name },
 				});
 			}
-			return { deleted };
+			return { deleted: targets.length };
 		}),
 
 	empty: protectedProcedure.handler(async ({ context }) => {
-		const rows = await listDeletedNodes(context);
-		if (!rows.length) return { deleted: 0 };
-		const deletedIds = new Set(rows.map((row) => row.id));
-		const rootIds = rows
-			.filter((row) => !row.parentId || !deletedIds.has(row.parentId))
-			.map((row) => row.id);
-		const total = await purgeNodes(context, rootIds);
-		await writeAudit(context, {
-			action: "file.empty_trash",
-			resourceType: "trash",
-			metadata: { nodes: total },
-		});
-		return { deleted: total };
+		const fileSpace = createFileSpace(context);
+		const { purgedCount } = await fileSpace.emptyTrash();
+		if (purgedCount > 0) {
+			await writeAudit(context, {
+				action: "file.empty_trash",
+				resourceType: "trash",
+				metadata: { nodes: purgedCount },
+			});
+		}
+		return { deleted: purgedCount };
 	}),
 };
 
