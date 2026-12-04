@@ -17,22 +17,17 @@ import {
 	fileSize,
 	tempUploadPath,
 } from "@cloudstorage/api/lib/uploads";
-import {
-	assertNodeInShare,
-	resolveShareByToken,
-	shareUnlocked,
-} from "@cloudstorage/api/routers/shares";
+import { createShareAccess } from "@cloudstorage/api/share-access";
 import {
 	and,
 	eq,
 	objectPlacements,
-	shareLinks,
-	sql,
 	storageConnections,
 	uploadParts,
 	uploadTasks,
 } from "@cloudstorage/db";
 import { sha256Hex } from "@cloudstorage/storage";
+import { ORPCError } from "@orpc/server";
 import { ZipArchive } from "archiver";
 import type { Hono } from "hono";
 
@@ -263,23 +258,37 @@ async function buildZipStream(
 	return archive;
 }
 
-async function touchShare(
-	context: ApiContext,
-	shareId: string,
-	kind: "access" | "download",
-): Promise<void> {
-	try {
-		await context.db
-			.update(shareLinks)
-			.set({
-				accessCount: sql`${shareLinks.accessCount} + ${kind === "access" ? 1 : 0}`,
-				downloadCount: sql`${shareLinks.downloadCount} + ${kind === "download" ? 1 : 0}`,
-				lastAccessedAt: new Date(),
-			})
-			.where(eq(shareLinks.id, shareId));
-	} catch {
-		// 统计失败不阻断访问。
+const ORPC_ERROR_STATUS: Record<string, number> = {
+	BAD_REQUEST: 400,
+	UNAUTHORIZED: 401,
+	FORBIDDEN: 403,
+	NOT_FOUND: 404,
+	CONFLICT: 409,
+	GONE: 410,
+	TOO_MANY_REQUESTS: 429,
+	INTERNAL_SERVER_ERROR: 500,
+};
+
+function shareAccessFor(context: ApiContext) {
+	return createShareAccess({
+		db: context.db,
+		redis: context.redis,
+		secret: context.env.BETTER_AUTH_SECRET,
+		secureCookie: context.env.NODE_ENV === "production",
+		now: context.now,
+	});
+}
+
+function shareErrorResponse(
+	c: { json: (body: unknown, status?: number) => Response },
+	error: unknown,
+	fallbackMessage = "分享内容不存在",
+): Response {
+	if (error instanceof ORPCError) {
+		const status = ORPC_ERROR_STATUS[error.code] ?? 404;
+		return json(c, status, error.code, error.message || fallbackMessage);
 	}
+	return json(c, 404, "NOT_FOUND", fallbackMessage);
 }
 
 export function registerDataPlane(app: Hono, deps: Services): void {
@@ -504,102 +513,84 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 	app.get("/data/shares/:token", async (c) => {
 		const context = await createContext({ deps, context: c, cookies: [] });
 		try {
-			const { share, node } = await resolveShareByToken(
-				context,
-				c.req.param("token"),
-			);
+			const info = await shareAccessFor(context).inspectShare({
+				token: c.req.param("token"),
+				cookieHeader: c.req.header("cookie"),
+			});
 			return c.json(
 				{
-					nodeType: node.type,
-					displayName: share.displayName ?? node.name,
-					requiresPassword: Boolean(share.passwordHash),
-					unlocked: shareUnlocked(context, share),
-					expiresAt: share.expiresAt ? share.expiresAt.toISOString() : null,
-					expired: Boolean(
-						share.expiresAt && share.expiresAt.getTime() <= Date.now(),
-					),
+					nodeType: info.nodeType,
+					displayName: info.displayName,
+					requiresPassword: info.requiresPassword,
+					unlocked: info.unlocked,
+					expiresAt: info.expiresAt,
+					expired: info.expired,
 				},
 				200,
 				shareHeaders({}),
 			);
-		} catch {
-			return json(c, 404, "NOT_FOUND", "分享链接不存在或已失效");
+		} catch (error) {
+			return shareErrorResponse(c, error, "分享链接不存在或已失效");
 		}
 	});
 
 	app.get("/data/shares/:token/nodes/:nodeId/content", async (c) => {
 		const context = await createContext({ deps, context: c, cookies: [] });
 		try {
-			const { share } = await resolveShareByToken(
-				context,
-				c.req.param("token"),
-			);
-			if (share.expiresAt && share.expiresAt.getTime() <= Date.now()) {
-				return json(c, 404, "NOT_FOUND", "分享链接已过期");
-			}
-			if (!shareUnlocked(context, share))
-				return json(c, 403, "FORBIDDEN", "需要输入分享密码");
-			const nodeId = c.req.param("nodeId");
-			await assertNodeInShare(context, share, nodeId);
-			void touchShare(context, share.id, "access");
+			const authorized = await shareAccessFor(context).authorizeNodeAccess({
+				token: c.req.param("token"),
+				cookieHeader: c.req.header("cookie"),
+				nodeId: c.req.param("nodeId"),
+				kind: "access",
+				expectedType: "file",
+			});
 			return await streamNodeContent(
 				context,
-				nodeId,
+				authorized.node.id,
 				"inline",
 				shareHeaders({}),
 				c.req.header("range"),
 				c.req.header("if-none-match"),
 			);
-		} catch {
-			return json(c, 404, "NOT_FOUND", "分享内容不存在");
+		} catch (error) {
+			return shareErrorResponse(c, error, "分享内容不存在");
 		}
 	});
 
 	app.get("/data/shares/:token/nodes/:nodeId/download", async (c) => {
 		const context = await createContext({ deps, context: c, cookies: [] });
 		try {
-			const { share } = await resolveShareByToken(
-				context,
-				c.req.param("token"),
-			);
-			if (share.expiresAt && share.expiresAt.getTime() <= Date.now()) {
-				return json(c, 404, "NOT_FOUND", "分享链接已过期");
-			}
-			if (!shareUnlocked(context, share))
-				return json(c, 403, "FORBIDDEN", "需要输入分享密码");
-			const nodeId = c.req.param("nodeId");
-			await assertNodeInShare(context, share, nodeId);
-			void touchShare(context, share.id, "download");
+			const authorized = await shareAccessFor(context).authorizeNodeAccess({
+				token: c.req.param("token"),
+				cookieHeader: c.req.header("cookie"),
+				nodeId: c.req.param("nodeId"),
+				kind: "download",
+				expectedType: "file",
+			});
 			return await streamNodeContent(
 				context,
-				nodeId,
+				authorized.node.id,
 				"attachment",
 				shareHeaders({}),
 				c.req.header("range"),
 				c.req.header("if-none-match"),
 			);
-		} catch {
-			return json(c, 404, "NOT_FOUND", "分享内容不存在");
+		} catch (error) {
+			return shareErrorResponse(c, error, "分享内容不存在");
 		}
 	});
 
 	app.get("/data/shares/:token/zip", async (c) => {
 		const context = await createContext({ deps, context: c, cookies: [] });
 		try {
-			const { share, node } = await resolveShareByToken(
-				context,
-				c.req.param("token"),
-			);
-			if (share.expiresAt && share.expiresAt.getTime() <= Date.now()) {
-				return json(c, 404, "NOT_FOUND", "分享链接已过期");
-			}
-			if (!shareUnlocked(context, share))
-				return json(c, 403, "FORBIDDEN", "需要输入分享密码");
-			const nodeId = c.req.query("nodeId") || node.id;
-			const target = await assertNodeInShare(context, share, nodeId);
-			if (target.type !== "folder")
-				return json(c, 400, "BAD_REQUEST", "该分享不是文件夹");
-			void touchShare(context, share.id, "download");
+			const authorized = await shareAccessFor(context).authorizeNodeAccess({
+				token: c.req.param("token"),
+				cookieHeader: c.req.header("cookie"),
+				nodeId: c.req.query("nodeId") || undefined,
+				kind: "download",
+				expectedType: "folder",
+			});
+			const target = authorized.node;
 			const stream = await buildZipStream(context, [
 				{ id: target.id, name: target.name },
 			]);
@@ -615,8 +606,8 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 					"Cache-Control": "no-store",
 				}),
 			);
-		} catch {
-			return json(c, 404, "NOT_FOUND", "分享内容不存在");
+		} catch (error) {
+			return shareErrorResponse(c, error, "分享内容不存在");
 		}
 	});
 }

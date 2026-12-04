@@ -95,7 +95,7 @@ function UserMenu() {
 			>
 				<Avatar size="sm">
 					<Avatar.Fallback>
-						{initialsOf(user.name || user.username)}
+						{initialsOf(user.name || user.username || user.email)}
 					</Avatar.Fallback>
 				</Avatar>
 			</Button>
@@ -111,7 +111,11 @@ function UserMenu() {
 					}}
 				>
 					<Dropdown.Section>
-						<Dropdown.Item id="account" isDisabled textValue={user.username}>
+						<Dropdown.Item
+							id="account"
+							isDisabled
+							textValue={user.username ?? user.email}
+						>
 							<div className={styles.menuIdentity}>
 								<strong>{user.name || user.username}</strong>
 								<span>{user.email}</span>

@@ -1,0 +1,1162 @@
+import type { UploadTask } from "./api-types";
+import {
+	type DirectorySelection,
+	ensureReadPermission,
+	type FsFileHandle,
+} from "./fs-access";
+import {
+	loadUploadHandle,
+	removeUploadHandle,
+	saveUploadHandle,
+} from "./upload-idb";
+
+export type UploadItemStatus = UploadTask["status"] | "needs-file" | "waiting";
+
+export type UploadItem = {
+	id: string;
+	name: string;
+	relativePath: string | null;
+	size: number;
+	uploadedBytes: number;
+	status: UploadItemStatus;
+	error: string | null;
+	mode: "local" | "cloud";
+	chunkSize: number;
+	connectionId: string;
+	parentId: string | null;
+	speed: number;
+	updatedAt: string;
+};
+
+export type ConflictPolicy = "keepBoth" | "overwrite" | "skip";
+
+export type UploadOverall = {
+	total: number;
+	uploaded: number;
+	progress: number;
+	speed: number;
+	active: number;
+	failed: number;
+	completed: number;
+};
+
+export type UploadSnapshot = {
+	items: UploadItem[];
+	enqueuing: boolean;
+	overall: UploadOverall;
+};
+
+export type UploadControllerEvent =
+	| { type: "completed"; taskId: string; name: string }
+	| { type: "failed"; taskId: string; name: string; message: string }
+	| { type: "enqueued"; count: number }
+	| { type: "skipped"; count: number }
+	| { type: "conflicts"; count: number }
+	| { type: "quota-exceeded"; message: string }
+	| { type: "create-failed"; name: string; message: string }
+	| { type: "cancelled"; taskId: string }
+	| { type: "error"; message: string };
+
+export type UploadApiPort = {
+	uploads: {
+		list: () => Promise<{ items: UploadTask[] }>;
+		create: (input: {
+			parentId: string | null;
+			name: string;
+			size: number;
+			mimeType?: string;
+			relativePath?: string;
+			conflict: ConflictPolicy;
+		}) => Promise<{ skipped?: boolean; task?: UploadTask | null }>;
+		lease: (input: {
+			id: string;
+			action: "acquire" | "heartbeat" | "release";
+			leaseId?: string;
+		}) => Promise<{
+			held: boolean;
+			leaseId?: string | null;
+			uploadedBytes?: number;
+		}>;
+		pause: (input: { id: string }) => Promise<unknown>;
+		resume: (input: { id: string }) => Promise<unknown>;
+		cancel: (input: { id: string }) => Promise<unknown>;
+		complete: (input: { id: string }) => Promise<{ node: { name: string } }>;
+		presign: (input: {
+			id: string;
+			partNumbers: number[];
+		}) => Promise<{ parts: { partNumber: number; url: string }[] }>;
+		completeCloud: (input: {
+			id: string;
+			parts: { partNumber: number; etag: string }[];
+		}) => Promise<{ node: { name: string } }>;
+	};
+	files: {
+		createFolder: (input: {
+			parentId: string | null;
+			name: string;
+		}) => Promise<{ node: { id: string } }>;
+		list: (input: {
+			parentId: string | null;
+			limit?: number;
+		}) => Promise<{ items: { id: string; type: string; name: string }[] }>;
+	};
+	settings: {
+		get: () => Promise<{ quota: { maxConcurrentUploads?: number } }>;
+	};
+};
+
+export type UploadHandleStore = {
+	save: (taskId: string, handle: FsFileHandle) => Promise<void>;
+	load: (taskId: string) => Promise<FsFileHandle | null>;
+	remove: (taskId: string) => Promise<void>;
+	ensureReadPermission: (handle: FsFileHandle) => Promise<boolean>;
+};
+
+export type UploadLeaseStore = {
+	get: (taskId: string) => string | null;
+	set: (taskId: string, leaseId: string | null | undefined) => void;
+};
+
+export type UploadControllerOptions = {
+	api: UploadApiPort;
+	fetch?: typeof globalThis.fetch;
+	handleStore?: UploadHandleStore;
+	leaseStore?: UploadLeaseStore;
+	serverBaseUrl: string;
+	maxConcurrentUploads?: number;
+	heartbeatIntervalMs?: number;
+	retryDelayBaseMs?: number;
+	pumpDelayMs?: number;
+	restorePumpDelayMs?: number;
+	now?: () => number;
+	onEvent?: (event: UploadControllerEvent) => void;
+};
+
+type Runtime = {
+	abort: AbortController | null;
+	file: File | null;
+	handle: FsFileHandle | null;
+	paused: boolean;
+	leaseHeld: boolean;
+	leaseId: string | null;
+	heartbeat: ReturnType<typeof setInterval> | null;
+	lastBytes: number;
+	lastAt: number;
+	speed: number;
+	running: boolean;
+};
+
+type CloudPart = { partNumber: number; etag: string };
+
+const LEASE_STORAGE_PREFIX = "cloudstorage:upload-lease:v1:";
+
+const ACTIVE_STATUSES = new Set<UploadItemStatus>([
+	"queued",
+	"uploading",
+	"resuming",
+	"processing",
+]);
+
+export const EMPTY_UPLOAD_SNAPSHOT: UploadSnapshot = {
+	items: [],
+	enqueuing: false,
+	overall: {
+		total: 0,
+		uploaded: 0,
+		progress: 0,
+		speed: 0,
+		active: 0,
+		failed: 0,
+		completed: 0,
+	},
+};
+
+export function createBrowserHandleStore(): UploadHandleStore {
+	return {
+		save: saveUploadHandle,
+		load: loadUploadHandle,
+		remove: removeUploadHandle,
+		ensureReadPermission,
+	};
+}
+
+export function createSessionLeaseStore(): UploadLeaseStore {
+	return {
+		get(id: string): string | null {
+			try {
+				if (typeof window === "undefined") {
+					return null;
+				}
+				return window.sessionStorage.getItem(`${LEASE_STORAGE_PREFIX}${id}`);
+			} catch {
+				return null;
+			}
+		},
+		set(id: string, leaseId: string | null | undefined) {
+			try {
+				if (typeof window === "undefined") {
+					return;
+				}
+				const key = `${LEASE_STORAGE_PREFIX}${id}`;
+				if (leaseId) {
+					window.sessionStorage.setItem(key, leaseId);
+				} else {
+					window.sessionStorage.removeItem(key);
+				}
+			} catch {
+				// 会话存储不可用时仍可通过租约过期恢复。
+			}
+		},
+	};
+}
+
+function createMemoryLeaseStore(): UploadLeaseStore {
+	const store = new Map<string, string>();
+	return {
+		get: (id) => store.get(id) ?? null,
+		set: (id, leaseId) => {
+			if (leaseId) {
+				store.set(id, leaseId);
+			} else {
+				store.delete(id);
+			}
+		},
+	};
+}
+
+function createNoopHandleStore(): UploadHandleStore {
+	return {
+		save: async () => undefined,
+		load: async () => null,
+		remove: async () => undefined,
+		ensureReadPermission: async () => false,
+	};
+}
+
+function formatError(error: unknown): string {
+	if (error instanceof Error && error.message) {
+		return error.message;
+	}
+	if (typeof error === "string") {
+		return error;
+	}
+	return "操作失败，请稍后重试";
+}
+
+function toItem(task: UploadTask, status?: UploadItemStatus): UploadItem {
+	return {
+		id: task.id,
+		name: task.name,
+		relativePath: task.relativePath,
+		size: task.size,
+		uploadedBytes: task.uploadedBytes,
+		status: status ?? task.status,
+		error: task.error,
+		mode: task.mode,
+		chunkSize: task.chunkSize,
+		connectionId: task.connectionId,
+		parentId: task.parentId,
+		speed: 0,
+		updatedAt: task.updatedAt,
+	};
+}
+
+function normalizeFolderKey(path: string): string {
+	return path
+		.replace(/\\/g, "/")
+		.replace(/\/+/g, "/")
+		.replace(/^\/|\/$/g, "");
+}
+
+function computeOverall(items: UploadItem[]): UploadOverall {
+	let total = 0;
+	let uploaded = 0;
+	let speed = 0;
+	let active = 0;
+	let failed = 0;
+	let completed = 0;
+	for (const item of items) {
+		if (item.status === "cancelled") {
+			continue;
+		}
+		total += item.size;
+		uploaded += Math.min(item.uploadedBytes, item.size);
+		if (ACTIVE_STATUSES.has(item.status)) {
+			active += 1;
+			speed += item.speed;
+		}
+		if (
+			item.status === "failed" ||
+			item.status === "needs-file" ||
+			item.status === "waiting"
+		) {
+			failed += 1;
+		}
+		if (item.status === "completed") {
+			completed += 1;
+		}
+	}
+	return {
+		total,
+		uploaded,
+		progress: total > 0 ? (uploaded / total) * 100 : 0,
+		speed,
+		active,
+		failed,
+		completed,
+	};
+}
+
+/**
+ * 纯 TypeScript 前端上传引擎。
+ * 负责任务队列状态机、并发调度、跨标签页租约锁、跨刷新恢复与分片传输。
+ * 采用外部 Store 接口（subscribe + getSnapshot）供 React useSyncExternalStore 订阅。
+ */
+export class UploadController {
+	private readonly api: UploadApiPort;
+	private readonly fetchImpl: typeof globalThis.fetch;
+	private readonly handleStore: UploadHandleStore;
+	private readonly leaseStore: UploadLeaseStore;
+	private readonly serverBaseUrl: string;
+	private readonly heartbeatIntervalMs: number;
+	private readonly retryDelayBaseMs: number;
+	private readonly pumpDelayMs: number;
+	private readonly restorePumpDelayMs: number;
+	private readonly now: () => number;
+	private readonly onEvent?: (event: UploadControllerEvent) => void;
+
+	private items: UploadItem[] = [];
+	private enqueuing = false;
+	private snapshot: UploadSnapshot = EMPTY_UPLOAD_SNAPSHOT;
+	private maxConcurrentUploads: number;
+	private disposed = false;
+
+	private readonly listeners = new Set<() => void>();
+	private readonly runtimes = new Map<string, Runtime>();
+	private readonly activeIds = new Set<string>();
+	private readonly cloudParts = new Map<string, CloudPart[]>();
+	private readonly scheduledTimers = new Set<ReturnType<typeof setTimeout>>();
+
+	constructor(options: UploadControllerOptions) {
+		this.api = options.api;
+		this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+		this.handleStore = options.handleStore ?? createNoopHandleStore();
+		this.leaseStore = options.leaseStore ?? createMemoryLeaseStore();
+		this.serverBaseUrl = options.serverBaseUrl.replace(/\/$/, "");
+		this.maxConcurrentUploads = Math.max(1, options.maxConcurrentUploads ?? 2);
+		this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 30_000;
+		this.retryDelayBaseMs = options.retryDelayBaseMs ?? 600;
+		this.pumpDelayMs = options.pumpDelayMs ?? 30;
+		this.restorePumpDelayMs = options.restorePumpDelayMs ?? 300;
+		this.now = options.now ?? (() => Date.now());
+		this.onEvent = options.onEvent;
+	}
+
+	subscribe = (listener: () => void): (() => void) => {
+		this.listeners.add(listener);
+		return () => {
+			this.listeners.delete(listener);
+		};
+	};
+
+	getSnapshot = (): UploadSnapshot => {
+		return this.snapshot;
+	};
+
+	private emit(event: UploadControllerEvent) {
+		this.onEvent?.(event);
+	}
+
+	private commit() {
+		this.snapshot = {
+			items: this.items,
+			enqueuing: this.enqueuing,
+			overall: computeOverall(this.items),
+		};
+		for (const listener of this.listeners) {
+			listener();
+		}
+	}
+
+	private setItems(updater: (previous: UploadItem[]) => UploadItem[]) {
+		this.items = updater(this.items);
+		this.commit();
+	}
+
+	private setEnqueuing(value: boolean) {
+		if (this.enqueuing === value) {
+			return;
+		}
+		this.enqueuing = value;
+		this.commit();
+	}
+
+	private patchItem(
+		id: string,
+		patch: Partial<UploadItem> | ((item: UploadItem) => Partial<UploadItem>),
+	) {
+		this.setItems((previous) =>
+			previous.map((item) =>
+				item.id === id
+					? {
+							...item,
+							...(typeof patch === "function" ? patch(item) : patch),
+						}
+					: item,
+			),
+		);
+	}
+
+	private schedulePump(delayMs: number) {
+		if (this.disposed) {
+			return;
+		}
+		if (delayMs <= 0) {
+			this.pump();
+			return;
+		}
+		const timer = setTimeout(() => {
+			this.scheduledTimers.delete(timer);
+			if (!this.disposed) {
+				this.pump();
+			}
+		}, delayMs);
+		this.scheduledTimers.add(timer);
+	}
+
+	private getRuntime(id: string): Runtime {
+		let runtime = this.runtimes.get(id);
+		if (!runtime) {
+			runtime = {
+				abort: null,
+				file: null,
+				handle: null,
+				paused: false,
+				leaseHeld: false,
+				leaseId: this.leaseStore.get(id),
+				heartbeat: null,
+				lastBytes: 0,
+				lastAt: 0,
+				speed: 0,
+				running: false,
+			};
+			this.runtimes.set(id, runtime);
+		}
+		return runtime;
+	}
+
+	private updateSpeed(id: string, uploadedBytes: number): number {
+		const runtime = this.getRuntime(id);
+		const now = this.now();
+		if (runtime.lastAt === 0) {
+			runtime.lastAt = now;
+			runtime.lastBytes = uploadedBytes;
+			return 0;
+		}
+		const elapsed = (now - runtime.lastAt) / 1000;
+		if (elapsed < 0.5) {
+			return runtime.speed;
+		}
+		const instant = Math.max(
+			0,
+			(uploadedBytes - runtime.lastBytes) / elapsed,
+		);
+		runtime.speed =
+			runtime.speed > 0 ? runtime.speed * 0.65 + instant * 0.35 : instant;
+		runtime.lastAt = now;
+		runtime.lastBytes = uploadedBytes;
+		return runtime.speed;
+	}
+
+	private async releaseLease(id: string) {
+		const runtime = this.getRuntime(id);
+		if (runtime.heartbeat) {
+			clearInterval(runtime.heartbeat);
+			runtime.heartbeat = null;
+		}
+		if (runtime.leaseHeld) {
+			runtime.leaseHeld = false;
+			try {
+				await this.api.uploads.lease({
+					id,
+					action: "release",
+					leaseId: runtime.leaseId ?? undefined,
+				});
+			} catch {
+				// 租约会在服务端过期。
+			}
+			runtime.leaseId = null;
+			this.leaseStore.set(id, null);
+		}
+	}
+
+	private finish(id: string) {
+		this.activeIds.delete(id);
+		const runtime = this.getRuntime(id);
+		runtime.running = false;
+		runtime.abort = null;
+	}
+
+	private dataUrl(path: string): string {
+		return `${this.serverBaseUrl}${path.startsWith("/") ? path : `/${path}`}`;
+	}
+
+	private async uploadLocalChunks({
+		id,
+		file,
+		chunkSize,
+		offset,
+		signal,
+		onProgress,
+	}: {
+		id: string;
+		file: File;
+		chunkSize: number;
+		offset: number;
+		signal: AbortSignal;
+		onProgress: (uploadedBytes: number) => void;
+	}): Promise<number> {
+		let current = offset;
+		let attempt = 0;
+		while (current < file.size) {
+			if (signal.aborted) {
+				throw new DOMException("aborted", "AbortError");
+			}
+			const end = Math.min(current + chunkSize, file.size);
+			const chunk = file.slice(current, end);
+			try {
+				const response = await this.fetchImpl(
+					this.dataUrl(`/data/uploads/${id}/chunks?offset=${current}`),
+					{
+						method: "POST",
+						body: chunk,
+						credentials: "include",
+						headers: {
+							"Content-Type": "application/octet-stream",
+						},
+						signal,
+					},
+				);
+				if (!response.ok) {
+					throw new Error(
+						(await response.text()) || `分片上传失败（${response.status}）`,
+					);
+				}
+				const payload = (await response.json()) as {
+					uploadedBytes: number;
+					completed: boolean;
+				};
+				current = payload.uploadedBytes;
+				onProgress(current);
+				attempt = 0;
+			} catch (error) {
+				if (signal.aborted) {
+					throw new DOMException("aborted", "AbortError");
+				}
+				attempt += 1;
+				if (attempt >= 3) {
+					throw error;
+				}
+				if (this.retryDelayBaseMs > 0) {
+					await new Promise((resolve) =>
+						setTimeout(resolve, this.retryDelayBaseMs * attempt),
+					);
+				}
+			}
+		}
+		return current;
+	}
+
+	private async uploadCloudChunks({
+		id,
+		file,
+		chunkSize,
+		offset,
+		signal,
+		onProgress,
+	}: {
+		id: string;
+		file: File;
+		chunkSize: number;
+		offset: number;
+		signal: AbortSignal;
+		onProgress: (uploadedBytes: number) => void;
+	}): Promise<number> {
+		let current = offset;
+		const parts: CloudPart[] = this.cloudParts.get(id) ?? [];
+		while (current < file.size) {
+			if (signal.aborted) {
+				throw new DOMException("aborted", "AbortError");
+			}
+			const partNumber = Math.floor(current / chunkSize) + 1;
+			const end = Math.min(current + chunkSize, file.size);
+			const presigned = await this.api.uploads.presign({
+				id,
+				partNumbers: [partNumber],
+			});
+			const target = presigned.parts.find(
+				(part) => part.partNumber === partNumber,
+			);
+			if (!target) {
+				throw new Error("未能获取分片签名地址");
+			}
+			const chunk = file.slice(current, end);
+			const response = await this.fetchImpl(target.url, {
+				method: "PUT",
+				body: chunk,
+				signal,
+			});
+			if (!response.ok) {
+				throw new Error(`云存储分片上传失败（${response.status}）`);
+			}
+			const etag = (
+				response.headers.get("ETag") ?? `"${partNumber}"`
+			).replaceAll('"', "");
+			const existingIndex = parts.findIndex(
+				(part) => part.partNumber === partNumber,
+			);
+			if (existingIndex >= 0) {
+				parts[existingIndex] = { partNumber, etag };
+			} else {
+				parts.push({ partNumber, etag });
+			}
+			this.cloudParts.set(id, parts);
+			current = end;
+			onProgress(current);
+		}
+		this.cloudParts.set(id, parts);
+		return current;
+	}
+
+	private async runTask(id: string) {
+		const item = this.items.find((entry) => entry.id === id);
+		if (!item) {
+			return;
+		}
+		const runtime = this.getRuntime(id);
+		if (runtime.running) {
+			return;
+		}
+		if (!runtime.file) {
+			this.patchItem(id, {
+				status: "needs-file",
+				error: "请重新选择原文件后继续",
+			});
+			return;
+		}
+
+		const file = runtime.file;
+		const abort = new AbortController();
+		runtime.abort = abort;
+		runtime.paused = false;
+		runtime.running = true;
+		this.activeIds.add(id);
+		this.patchItem(id, { status: "uploading", error: null });
+
+		try {
+			const desiredLeaseId =
+				runtime.leaseId ??
+				this.leaseStore.get(id) ??
+				(typeof crypto !== "undefined" &&
+				typeof crypto.randomUUID === "function"
+					? crypto.randomUUID()
+					: `lease-${this.now()}-${Math.random().toString(36).slice(2, 10)}`);
+			runtime.leaseId = desiredLeaseId;
+			this.leaseStore.set(id, desiredLeaseId);
+			const lease = await this.api.uploads.lease({
+				id,
+				action: "acquire",
+				leaseId: desiredLeaseId,
+			});
+			if (!lease.held) {
+				runtime.leaseId = null;
+				this.leaseStore.set(id, null);
+				this.patchItem(id, {
+					status: "waiting",
+					error: "另一个标签页正在上传此文件",
+				});
+				return;
+			}
+			runtime.leaseHeld = true;
+			runtime.leaseId = lease.leaseId ?? desiredLeaseId;
+			this.leaseStore.set(id, runtime.leaseId);
+			runtime.heartbeat = setInterval(() => {
+				void this.api.uploads
+					.lease({
+						id,
+						action: "heartbeat",
+						leaseId: runtime.leaseId ?? undefined,
+					})
+					.then((result) => {
+						if (!result.held) {
+							runtime.paused = true;
+							runtime.abort?.abort();
+						}
+					})
+					.catch(() => undefined);
+			}, this.heartbeatIntervalMs);
+
+			let offset =
+				item.mode === "cloud"
+					? item.uploadedBytes
+					: (lease.uploadedBytes ?? item.uploadedBytes);
+			this.patchItem(id, { uploadedBytes: offset });
+			this.updateSpeed(id, offset);
+
+			if (item.mode === "local") {
+				offset = await this.uploadLocalChunks({
+					id,
+					file,
+					chunkSize: item.chunkSize,
+					offset,
+					signal: abort.signal,
+					onProgress: (uploadedBytes) => {
+						const currentSpeed = this.updateSpeed(id, uploadedBytes);
+						this.patchItem(id, {
+							uploadedBytes,
+							speed: currentSpeed,
+							status: "uploading",
+						});
+					},
+				});
+				if (abort.signal.aborted) {
+					return;
+				}
+				const result = await this.api.uploads.complete({ id });
+				this.patchItem(id, {
+					status: "completed",
+					uploadedBytes: item.size,
+					speed: 0,
+					error: null,
+				});
+				runtime.file = null;
+				runtime.handle = null;
+				await this.handleStore.remove(id);
+				this.emit({
+					type: "completed",
+					taskId: id,
+					name: result.node.name,
+				});
+			} else {
+				offset = await this.uploadCloudChunks({
+					id,
+					file,
+					chunkSize: item.chunkSize,
+					offset,
+					signal: abort.signal,
+					onProgress: (uploadedBytes) => {
+						const currentSpeed = this.updateSpeed(id, uploadedBytes);
+						this.patchItem(id, {
+							uploadedBytes,
+							speed: currentSpeed,
+							status: "uploading",
+						});
+					},
+				});
+				if (abort.signal.aborted) {
+					return;
+				}
+				const result = await this.api.uploads.completeCloud({
+					id,
+					parts: this.cloudParts.get(id) ?? [],
+				});
+				this.cloudParts.delete(id);
+				this.patchItem(id, {
+					status: "completed",
+					uploadedBytes: item.size,
+					speed: 0,
+					error: null,
+				});
+				runtime.file = null;
+				runtime.handle = null;
+				await this.handleStore.remove(id);
+				this.emit({
+					type: "completed",
+					taskId: id,
+					name: result.node.name,
+				});
+			}
+		} catch (error) {
+			if (abort.signal.aborted) {
+				return;
+			}
+			const message = formatError(error);
+			this.patchItem(id, {
+				status: "failed",
+				error: message,
+				speed: 0,
+			});
+			this.emit({
+				type: "failed",
+				taskId: id,
+				name: item.name,
+				message,
+			});
+		} finally {
+			await this.releaseLease(id);
+			this.finish(id);
+			if (!this.disposed) {
+				this.pump();
+			}
+		}
+	}
+
+	pump() {
+		const max = Math.max(1, this.maxConcurrentUploads);
+		for (const item of this.items) {
+			if (this.activeIds.size >= max) {
+				break;
+			}
+			if (this.activeIds.has(item.id)) {
+				continue;
+			}
+			if (item.status === "queued" || item.status === "resuming") {
+				void this.runTask(item.id);
+			}
+		}
+	}
+
+	async restore(options?: { isCancelled?: () => boolean }) {
+		const isCancelled = () => this.disposed || Boolean(options?.isCancelled?.());
+		try {
+			const [list, settings] = await Promise.all([
+				this.api.uploads.list(),
+				this.api.settings.get().catch(() => null),
+			]);
+			if (isCancelled()) {
+				return;
+			}
+			if (settings?.quota.maxConcurrentUploads) {
+				this.maxConcurrentUploads = Math.max(
+					1,
+					settings.quota.maxConcurrentUploads,
+				);
+			}
+			const restored: UploadItem[] = [];
+			for (const task of list.items) {
+				const runtime = this.getRuntime(task.id);
+				const handle = await this.handleStore.load(task.id);
+				let file: File | null = null;
+				if (handle) {
+					runtime.handle = handle;
+					if (await this.handleStore.ensureReadPermission(handle)) {
+						try {
+							file = await handle.getFile();
+						} catch {
+							file = null;
+						}
+					}
+				}
+				runtime.file = file;
+				let status: UploadItemStatus = task.status;
+				if (task.status === "paused") {
+					status = "paused";
+				} else if (task.status === "failed") {
+					status = "failed";
+				} else if (!file) {
+					status = "needs-file";
+				} else {
+					status = "queued";
+				}
+				restored.push({ ...toItem(task, status), speed: 0 });
+			}
+			if (isCancelled()) {
+				return;
+			}
+			if (restored.length > 0) {
+				this.setItems((previous) => {
+					const known = new Set(previous.map((item) => item.id));
+					return [
+						...previous.filter(
+							(item) =>
+								item.status !== "completed" && item.status !== "cancelled",
+						),
+						...restored.filter((item) => !known.has(item.id)),
+					];
+				});
+				this.schedulePump(this.restorePumpDelayMs);
+			}
+		} catch {
+			// 后端未就绪时静默失败，用户仍可新发起上传。
+		}
+	}
+
+	releaseBeacon() {
+		for (const runtime of this.runtimes.values()) {
+			runtime.paused = true;
+			runtime.abort?.abort();
+			if (runtime.heartbeat) {
+				clearInterval(runtime.heartbeat);
+				runtime.heartbeat = null;
+			}
+		}
+		for (const [id, runtime] of this.runtimes) {
+			if (!runtime.leaseHeld) {
+				continue;
+			}
+			runtime.leaseHeld = false;
+			try {
+				void this.fetchImpl(`${this.serverBaseUrl}/rpc/uploads/lease`, {
+					method: "POST",
+					keepalive: true,
+					credentials: "include",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({
+						json: { id, action: "release", leaseId: runtime.leaseId },
+					}),
+				}).catch(() => undefined);
+			} catch {
+				// 租约会在服务端自动过期。
+			}
+		}
+	}
+
+	dispose() {
+		this.disposed = true;
+		for (const timer of this.scheduledTimers) {
+			clearTimeout(timer);
+		}
+		this.scheduledTimers.clear();
+		this.releaseBeacon();
+	}
+
+	private async ensureFolder(
+		path: string,
+		rootParentId: string | null,
+		cache: Map<string, string | null>,
+	): Promise<string | null> {
+		const normalized = normalizeFolderKey(path);
+		if (!normalized) {
+			return rootParentId;
+		}
+		if (cache.has(normalized)) {
+			return cache.get(normalized) ?? rootParentId;
+		}
+		const parts = normalized.split("/");
+		let parentId = rootParentId;
+		let current = "";
+		for (const part of parts) {
+			current = current ? `${current}/${part}` : part;
+			if (cache.has(current)) {
+				parentId = cache.get(current) ?? parentId;
+				continue;
+			}
+			try {
+				const created = await this.api.files.createFolder({
+					parentId,
+					name: part,
+				});
+				cache.set(current, created.node.id);
+				parentId = created.node.id;
+			} catch {
+				const listing = await this.api.files
+					.list({ parentId, limit: 200 })
+					.catch(() => null);
+				const existing = listing?.items.find(
+					(node) =>
+						node.type === "folder" &&
+						node.name.toLocaleLowerCase() === part.toLocaleLowerCase(),
+				);
+				if (existing) {
+					cache.set(current, existing.id);
+					parentId = existing.id;
+				} else {
+					cache.set(current, parentId);
+				}
+			}
+		}
+		return parentId;
+	}
+
+	async enqueueSelection(
+		selection: DirectorySelection,
+		options: { parentId: string | null; conflict: ConflictPolicy },
+	) {
+		if (selection.files.length === 0 && selection.folders.length === 0) {
+			return;
+		}
+		const rootParentId = options.parentId;
+		const policy = options.conflict;
+		this.setEnqueuing(true);
+		const cache = new Map<string, string | null>([["", rootParentId]]);
+		try {
+			const folders = [...new Set(selection.folders.map(normalizeFolderKey))]
+				.filter(Boolean)
+				.sort((a, b) => a.split("/").length - b.split("/").length);
+			for (const folder of folders) {
+				await this.ensureFolder(folder, rootParentId, cache);
+			}
+
+			const newItems: UploadItem[] = [];
+			let skipped = 0;
+			let conflicts = 0;
+
+			for (const entry of selection.files) {
+				const normalized = normalizeFolderKey(entry.path);
+				const segments = normalized.split("/");
+				const name = segments.pop() ?? entry.file.name;
+				const dir = segments.join("/");
+				await this.ensureFolder(dir, rootParentId, cache);
+
+				try {
+					const result = await this.api.uploads.create({
+						// 相对路径由服务端按 rootParentId 重建目录层级，避免与前端预建目录重复。
+						parentId: rootParentId,
+						name,
+						size: entry.file.size,
+						mimeType: entry.file.type || undefined,
+						relativePath: entry.path,
+						conflict: policy,
+					});
+					if (result.skipped) {
+						skipped += 1;
+						continue;
+					}
+					if (!result.task) {
+						conflicts += 1;
+						continue;
+					}
+					const runtime = this.getRuntime(result.task.id);
+					runtime.file = entry.file;
+					runtime.handle = entry.handle ?? null;
+					runtime.lastAt = 0;
+					runtime.lastBytes = result.task.uploadedBytes;
+					runtime.speed = 0;
+					if (entry.handle) {
+						await this.handleStore.save(result.task.id, entry.handle);
+					}
+					newItems.push(toItem(result.task, "queued"));
+				} catch (error) {
+					const message = formatError(error);
+					if (message.includes("存储空间不足") || message.includes("配额")) {
+						this.emit({ type: "quota-exceeded", message });
+						break;
+					}
+					this.emit({ type: "create-failed", name, message });
+				}
+			}
+
+			if (newItems.length > 0) {
+				this.setItems((previous) => [...previous, ...newItems]);
+				this.emit({ type: "enqueued", count: newItems.length });
+				this.schedulePump(this.pumpDelayMs);
+			}
+			if (skipped > 0) {
+				this.emit({ type: "skipped", count: skipped });
+			}
+			if (conflicts > 0) {
+				this.emit({ type: "conflicts", count: conflicts });
+			}
+		} finally {
+			this.setEnqueuing(false);
+		}
+	}
+
+	async pause(id: string) {
+		const runtime = this.getRuntime(id);
+		runtime.paused = true;
+		runtime.abort?.abort();
+		if (runtime.heartbeat) {
+			clearInterval(runtime.heartbeat);
+			runtime.heartbeat = null;
+		}
+		this.activeIds.delete(id);
+		try {
+			await this.releaseLease(id);
+			await this.api.uploads.pause({ id });
+			this.patchItem(id, { status: "paused", speed: 0 });
+		} catch (error) {
+			this.emit({ type: "error", message: formatError(error) });
+		}
+	}
+
+	async resume(id: string) {
+		const runtime = this.getRuntime(id);
+		if (!runtime.file && runtime.handle) {
+			const granted = await this.handleStore.ensureReadPermission(
+				runtime.handle,
+			);
+			if (granted) {
+				try {
+					runtime.file = await runtime.handle.getFile();
+				} catch {
+					runtime.file = null;
+				}
+			}
+		}
+		if (!runtime.file) {
+			this.patchItem(id, {
+				status: "needs-file",
+				error: "请重新选择原文件后继续",
+			});
+			return;
+		}
+		runtime.lastAt = 0;
+		try {
+			await this.api.uploads.resume({ id });
+			this.patchItem(id, { status: "queued", error: null });
+			this.schedulePump(this.pumpDelayMs);
+		} catch (error) {
+			this.emit({ type: "error", message: formatError(error) });
+		}
+	}
+
+	async cancel(id: string) {
+		const runtime = this.getRuntime(id);
+		runtime.paused = true;
+		runtime.abort?.abort();
+		this.activeIds.delete(id);
+		await this.releaseLease(id);
+		try {
+			await this.api.uploads.cancel({ id });
+		} catch {
+			// 任务可能已结束。
+		}
+		await this.handleStore.remove(id);
+		this.cloudParts.delete(id);
+		this.runtimes.delete(id);
+		this.setItems((previous) => previous.filter((item) => item.id !== id));
+		this.emit({ type: "cancelled", taskId: id });
+	}
+
+	async pauseAll() {
+		const targets = this.items.filter((item) =>
+			["queued", "uploading", "resuming", "processing"].includes(item.status),
+		);
+		await Promise.all(targets.map((item) => this.pause(item.id)));
+	}
+
+	async resumeAll() {
+		const targets = this.items.filter(
+			(item) => item.status === "paused" || item.status === "failed",
+		);
+		await Promise.all(targets.map((item) => this.resume(item.id)));
+	}
+
+	async cancelAll() {
+		const targets = this.items.filter((item) => item.status !== "completed");
+		await Promise.all(targets.map((item) => this.cancel(item.id)));
+	}
+
+	clearFinished() {
+		this.setItems((previous) =>
+			previous.filter(
+				(item) => item.status !== "completed" && item.status !== "cancelled",
+			),
+		);
+	}
+
+	async replaceFile(id: string, file: File) {
+		const runtime = this.getRuntime(id);
+		runtime.file = file;
+		runtime.lastAt = 0;
+		runtime.speed = 0;
+		this.patchItem(id, { status: "queued", error: null, speed: 0 });
+		try {
+			await this.api.uploads.resume({ id });
+		} catch {
+			// 部分后端在恢复时不需要显式 resume。
+		}
+		this.schedulePump(this.pumpDelayMs);
+	}
+}
