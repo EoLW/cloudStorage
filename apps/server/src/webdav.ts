@@ -593,6 +593,19 @@ export function registerWebdav(app: Hono, deps: Services): void {
 			if (destination.existing && !overwrite) return c.text("目标已存在", 412);
 
 			if (method === "MOVE") {
+				const samePrefix =
+					destinationSegments.length >= segments.length &&
+					segments.every(
+						(segment, index) =>
+							normalizeNameKey(segment) ===
+							normalizeNameKey(destinationSegments[index] ?? ""),
+					);
+				if (samePrefix) {
+					if (destinationSegments.length === segments.length) {
+						return c.text("源路径与目标路径相同", 403);
+					}
+					return c.text("不能把文件夹移动到自身子目录中", 409);
+				}
 				const moved = await fileSpace.move({
 					nodeIds: [source.id],
 					targetParentId: destination.parent?.id ?? null,

@@ -7,23 +7,14 @@ import {
 	inArray,
 	isNull,
 	objectPlacements,
-	shareLinks,
 	storageConnections,
 	syncTasks,
 } from "@cloudstorage/db";
-import type { StorageAdapter } from "@cloudstorage/storage";
 
 import type { Context } from "../context";
 import { forbidden, notFound } from "./errors";
 
 export type ConnectionWithCredentials = typeof storageConnections.$inferSelect;
-
-export function adapterForConnection(
-	context: Pick<Context, "storage">,
-	connection: ConnectionWithCredentials,
-): StorageAdapter {
-	return context.storage.adapterFor(connection);
-}
 
 export async function getConnection(db: Database, id: string) {
 	const rows = await db
@@ -78,17 +69,6 @@ export async function placementsForNodes(db: Database, nodeIds: string[]) {
 		.select()
 		.from(objectPlacements)
 		.where(inArray(objectPlacements.nodeId, nodeIds));
-}
-
-export async function revokeSharesForNodes(
-	db: Database,
-	nodeIds: string[],
-): Promise<void> {
-	if (!nodeIds.length) return;
-	await db
-		.update(shareLinks)
-		.set({ revokedAt: new Date() })
-		.where(inArray(shareLinks.nodeId, nodeIds));
 }
 
 export async function listActiveFileNodes(

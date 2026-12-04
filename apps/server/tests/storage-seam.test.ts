@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 
-import { adapterForConnection } from "@cloudstorage/api/lib/objects";
 import type { StorageConnectionRow } from "@cloudstorage/db";
 import { encryptSecret } from "@cloudstorage/storage";
 import { afterEach, describe, expect, it } from "vitest";
@@ -101,45 +100,41 @@ describe("StorageService seam", () => {
 		expect(() => storage.adapterFor(wrongKey)).toThrow(/无法解密存储凭据/);
 	});
 
-	it("adapterForConnection 委托 context.storage.adapterFor 并传播解密错误", () => {
+	it("context.storage.adapterFor 直接解析连接适配器并传播解密错误", () => {
 		const calls: string[] = [];
 		const fakeAdapter = { type: "local", basePath: "" } as ReturnType<
 			ReturnType<typeof createStorageService>["adapterFor"]
 		>;
 		const connection = makeConnection({ id: "conn-delegated" });
 
-		const resolved = adapterForConnection(
-			{
-				storage: {
-					rootDir: "/mem",
-					adapterFor(conn) {
-						calls.push(conn.id);
-						return fakeAdapter;
-					},
-					async removeThumbnail() {},
+		const context = {
+			storage: {
+				rootDir: "/mem",
+				adapterFor(conn: StorageConnectionRow) {
+					calls.push(conn.id);
+					return fakeAdapter;
 				},
+				async removeThumbnail() {},
 			},
-			connection,
-		);
+		};
 
+		const resolved = context.storage.adapterFor(connection);
 		expect(resolved).toBe(fakeAdapter);
 		expect(calls).toEqual(["conn-delegated"]);
 
 		// 错误必须原样传播
-		expect(() =>
-			adapterForConnection(
-				{
-					storage: {
-						rootDir: "/mem",
-						adapterFor() {
-							throw new Error("无法解密存储凭据，请重新保存连接");
-						},
-						async removeThumbnail() {},
-					},
+		const failingContext = {
+			storage: {
+				rootDir: "/mem",
+				adapterFor(_conn: StorageConnectionRow) {
+					throw new Error("无法解密存储凭据，请重新保存连接");
 				},
-				connection,
-			),
-		).toThrow(/无法解密存储凭据/);
+				async removeThumbnail() {},
+			},
+		};
+		expect(() => failingContext.storage.adapterFor(connection)).toThrow(
+			/无法解密存储凭据/,
+		);
 	});
 });
 

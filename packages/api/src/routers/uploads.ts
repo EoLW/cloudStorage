@@ -118,31 +118,22 @@ async function finalizeLocalUpload(context: Context, taskId: string) {
 	});
 
 	const fileSpace = fileSpaceFor(context);
-	let commitResult: Awaited<ReturnType<typeof fileSpace.commitFile>>;
-	try {
-		commitResult = await fileSpace.commitFile({
-			parentId: task.parentId,
-			name: task.name,
-			mimeType: task.mimeType ?? guessMimeType(task.name),
-			conflict: resolveConflictPolicy(task.conflictPolicy),
-			source: {
-				kind: "object",
-				connectionId: connection.id,
-				objectKey,
-				size,
-				checksum,
-			},
-			actorId: context.user?.id ?? null,
-			actorName: context.user?.name ?? null,
-		});
-	} catch (error) {
-		await adapter.deleteObject(objectKey).catch(() => undefined);
-		throw error;
-	}
-
-	if (commitResult.skipped) {
-		await adapter.deleteObject(objectKey).catch(() => undefined);
-	}
+	// commitFile 对 source.kind === "object" 在失败或 skipped 时已负责补偿清理物理对象
+	const commitResult = await fileSpace.commitFile({
+		parentId: task.parentId,
+		name: task.name,
+		mimeType: task.mimeType ?? guessMimeType(task.name),
+		conflict: resolveConflictPolicy(task.conflictPolicy),
+		source: {
+			kind: "object",
+			connectionId: connection.id,
+			objectKey,
+			size,
+			checksum,
+		},
+		actorId: context.user?.id ?? null,
+		actorName: context.user?.name ?? null,
+	});
 	const node = commitResult.skipped ? commitResult.existing : commitResult.node;
 	const now = context.now();
 	await context.db.transaction(async (tx) => {
@@ -531,6 +522,12 @@ export const uploadsRouter = {
 			const objectKey =
 				task.objectKey ?? generateObjectKey(extensionOf(task.name));
 			let multipartCompleted = false;
+			let commitAttempted = false;
+			let metaSize = 0;
+			let checksum = "";
+			let commitResult: Awaited<
+				ReturnType<ReturnType<typeof fileSpaceFor>["commitFile"]>
+			>;
 			try {
 				await adapter.completeMultipart(
 					objectKey,
@@ -543,12 +540,14 @@ export const uploadsRouter = {
 				if (Number(task.size) > 0 && meta.size !== Number(task.size)) {
 					throw badRequest("云端对象大小与上传任务不一致");
 				}
+				metaSize = meta.size;
 				const object = await adapter.getObject(objectKey);
 				const hash = createHash("sha256");
 				for await (const chunk of object.stream) hash.update(chunk as Buffer);
-				const checksum = hash.digest("hex");
+				checksum = hash.digest("hex");
 
-				const commitResult = await fileSpaceFor(context).commitFile({
+				commitAttempted = true;
+				commitResult = await fileSpaceFor(context).commitFile({
 					parentId: task.parentId,
 					name: task.name,
 					mimeType: task.mimeType ?? guessMimeType(task.name),
@@ -557,41 +556,18 @@ export const uploadsRouter = {
 						kind: "object",
 						connectionId: connection.id,
 						objectKey,
-						size: meta.size,
+						size: metaSize,
 						checksum,
 					},
 					actorId: context.user?.id ?? null,
 					actorName: context.user?.name ?? null,
 				});
-				if (commitResult.skipped) {
-					await adapter.deleteObject(objectKey).catch(() => undefined);
-				}
-				const node = commitResult.skipped
-					? commitResult.existing
-					: commitResult.node;
-				const now = context.now();
-				await context.db
-					.update(uploadTasks)
-					.set({
-						status: "completed",
-						uploadedBytes: meta.size,
-						checksum,
-						completedAt: now,
-						leaseId: null,
-						leaseExpiresAt: null,
-						updatedAt: now,
-					})
-					.where(eq(uploadTasks.id, task.id));
-				await writeAudit(context, {
-					action: "file.upload",
-					resourceType: "node",
-					resourceId: node.id,
-					metadata: { name: node.name, size: meta.size, mode: "cloud" },
-				});
-				return { node: toFileNode(node) };
 			} catch (error) {
 				if (multipartCompleted) {
-					await adapter.deleteObject(objectKey).catch(() => undefined);
+					// 若已进入 commitFile，其内部已对 source.kind === "object" 做补偿删除，避免重复删除
+					if (!commitAttempted) {
+						await adapter.deleteObject(objectKey).catch(() => undefined);
+					}
 				} else {
 					await adapter
 						.abortMultipart(objectKey, task.storageUploadId)
@@ -607,6 +583,31 @@ export const uploadsRouter = {
 					.where(eq(uploadTasks.id, task.id));
 				throw error;
 			}
+
+			// commitFile 已成功落库，后续任务状态更新与审计写入若失败绝不删除已提交的物理对象
+			const node = commitResult.skipped
+				? commitResult.existing
+				: commitResult.node;
+			const now = context.now();
+			await context.db
+				.update(uploadTasks)
+				.set({
+					status: "completed",
+					uploadedBytes: metaSize,
+					checksum,
+					completedAt: now,
+					leaseId: null,
+					leaseExpiresAt: null,
+					updatedAt: now,
+				})
+				.where(eq(uploadTasks.id, task.id));
+			await writeAudit(context, {
+				action: "file.upload",
+				resourceType: "node",
+				resourceId: node.id,
+				metadata: { name: node.name, size: metaSize, mode: "cloud" },
+			});
+			return { node: toFileNode(node) };
 		}),
 };
 

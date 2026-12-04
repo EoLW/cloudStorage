@@ -686,4 +686,122 @@ describe("uploadsRouter overwrite transaction integration", () => {
 				.where(eq(storageConnections.id, cloudConnId));
 		}
 	});
+
+	it("completeCloud 在 commitFile 成功后若后置更新失败，绝不能误删已提交的物理对象", async () => {
+		const cloudConnId = `conn_uplpost_${randomUUID().replace(/-/g, "")}`;
+		const now = new Date();
+		const insertedConn = await db
+			.insert(storageConnections)
+			.values({
+				id: cloudConnId,
+				name: "Upload 后置失败测试连接",
+				type: "s3",
+				isDefault: false,
+				basePath: "cloud-post-fail",
+				bucket: "test-bucket",
+				region: "us-east-1",
+				enabled: true,
+				createdAt: now,
+				updatedAt: now,
+			})
+			.returning();
+		const cloudConn = requireValue(insertedConn[0], "cloudConn");
+
+		try {
+			const cloudBytes = Buffer.from("cloud-committed-bytes");
+			const baseStorage = storage;
+			const taskId = `upl_postfail_${randomUUID().replace(/-/g, "")}`;
+			const objectKey = `objects/cloud-postfail-${randomUUID().replace(/-/g, "")}.txt`;
+
+			await db.insert(uploadTasks).values({
+				id: taskId,
+				userId: testUserId,
+				parentId: testRootId,
+				connectionId: cloudConn.id,
+				name: "committed.txt",
+				nameNormalized: "committed.txt",
+				size: cloudBytes.length,
+				uploadedBytes: 0,
+				status: "uploading",
+				mimeType: "text/plain",
+				mode: "cloud",
+				chunkSize: 4 * 1024 * 1024,
+				objectKey,
+				storageUploadId: "upload-session-postfail",
+				conflictPolicy: "keepBoth",
+				createdAt: now,
+				updatedAt: now,
+			});
+			trackedTaskIds.add(taskId);
+
+			// 模拟 commitFile 成功后，后置 db.update(uploadTasks) 抛出异常
+			const failingPostDb = new Proxy(db, {
+				get(target, prop, receiver) {
+					if (prop === "update") {
+						return (table: unknown) => {
+							if (table === uploadTasks) {
+								throw new Error("simulated post-commit uploadTasks failure");
+							}
+							return target.update(table as never);
+						};
+					}
+					return Reflect.get(target, prop, receiver);
+				},
+			});
+
+			const cloudContext: Context = {
+				...buildContext(),
+				db: failingPostDb,
+				storage: {
+					...baseStorage,
+					adapterFor(connection) {
+						const inner = baseStorage.adapterFor(connection);
+						if (connection.id !== cloudConnId) return inner;
+						return Object.assign(Object.create(inner), {
+							async completeMultipart(key: string) {
+								await inner.putObject(key, cloudBytes, {
+									contentType: "text/plain",
+									contentLength: cloudBytes.length,
+								});
+							},
+						});
+					},
+				},
+			};
+
+			await expect(
+				call(
+					uploadsRouter.completeCloud,
+					{
+						id: taskId,
+						parts: [{ partNumber: 1, etag: "etag-1" }],
+					},
+					{ context: cloudContext },
+				),
+			).rejects.toThrow("simulated post-commit uploadTasks failure");
+
+			// 已提交的物理对象必须完好保留，不能被误删
+			expect(storage.hasObject(cloudConnId, objectKey)).toBe(true);
+			expect(storage.readObject(cloudConnId, objectKey)?.toString("utf8")).toBe(
+				"cloud-committed-bytes",
+			);
+
+			// 已落库的节点与 placement 依然存在
+			const placements = await db
+				.select()
+				.from(objectPlacements)
+				.where(eq(objectPlacements.objectKey, objectKey));
+			expect(placements).toHaveLength(1);
+		} finally {
+			await db
+				.delete(uploadTasks)
+				.where(eq(uploadTasks.connectionId, cloudConnId));
+			await db
+				.delete(objectPlacements)
+				.where(eq(objectPlacements.connectionId, cloudConnId));
+			await db
+				.delete(storageConnections)
+				.where(eq(storageConnections.id, cloudConnId));
+		}
+	});
 });

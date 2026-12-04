@@ -818,6 +818,8 @@ describe("FileSpace PostgreSQL integration", () => {
 			tokenHash: `hash_${randomUUID()}`,
 		});
 
+		await fileSpace.moveToTrash({ nodeIds: [nodeA1Row.id, nodeA2Row.id] });
+
 		const purge1 = await fileSpace.purge({ nodeIds: [nodeA1Row.id] });
 		expect(purge1.purgedCount).toBe(1);
 		expect(purge1.deletedObjects).toHaveLength(0);
@@ -865,6 +867,8 @@ describe("FileSpace PostgreSQL integration", () => {
 		const nodeB1Row = requireValue(nodeB1.node, "nodeB1.node");
 		const nodeB2Row = requireValue(nodeB2.node, "nodeB2.node");
 
+		await fileSpace.moveToTrash({ nodeIds: [nodeB1Row.id, nodeB2Row.id] });
+
 		const batchPurge = await fileSpace.purge({
 			nodeIds: [nodeB1Row.id, nodeB2Row.id],
 		});
@@ -875,5 +879,116 @@ describe("FileSpace PostgreSQL integration", () => {
 		expect(storage.hasObject(defaultConnection.id, sharedKeyB)).toBe(false);
 		expect(storage.removedThumbnails).toContain(nodeB1Row.id);
 		expect(storage.removedThumbnails).toContain(nodeB2Row.id);
+	});
+
+	it("回归 1: commitFile(source.kind=object) 在前置检查失败（同步只读）或 conflict=skip 时必须清理预上传物理对象", async () => {
+		const fileSpace = createFileSpace({ db, storage, queue });
+		const adapter = storage.adapterFor(defaultConnection);
+
+		// A) conflict: "skip" 命中同名文件时，应清理未使用的预上传物理对象
+		await fileSpace.commitFile({
+			parentId: testRootId,
+			name: "existing.txt",
+			source: { kind: "bytes", content: Buffer.from("existing") },
+		});
+		const skippedKey = `preuploaded-skip-${randomUUID()}.txt`;
+		await adapter.putObject(skippedKey, Buffer.from("unused-skip"), {
+			contentType: "text/plain",
+		});
+		expect(storage.hasObject(defaultConnection.id, skippedKey)).toBe(true);
+
+		const skipRes = await fileSpace.commitFile({
+			parentId: testRootId,
+			name: "existing.txt",
+			conflict: "skip",
+			source: {
+				kind: "object",
+				connectionId: defaultConnection.id,
+				objectKey: skippedKey,
+				size: 11,
+			},
+		});
+		expect(skipRes.skipped).toBe(true);
+		expect(storage.hasObject(defaultConnection.id, skippedKey)).toBe(false);
+
+		// B) 同步只读状态下调用 commitFile(source.kind=object)，抛出 FORBIDDEN 且补偿删除物理对象
+		const readonlyKey = `preuploaded-ro-${randomUUID()}.txt`;
+		await adapter.putObject(readonlyKey, Buffer.from("blocked-by-sync"), {
+			contentType: "text/plain",
+		});
+		expect(storage.hasObject(defaultConnection.id, readonlyKey)).toBe(true);
+
+		await insertSyncTask("running");
+
+		await expect(
+			fileSpace.commitFile({
+				parentId: testRootId,
+				name: "blocked.txt",
+				source: {
+					kind: "object",
+					connectionId: defaultConnection.id,
+					objectKey: readonlyKey,
+					size: 15,
+				},
+			}),
+		).rejects.toMatchObject({ code: "FORBIDDEN" });
+		expect(storage.hasObject(defaultConnection.id, readonlyKey)).toBe(false);
+	});
+
+	it("回归 2: purge 忽略活跃节点与不存在 ID，且数据库事务失败时不删除物理对象", async () => {
+		const fileSpace = createFileSpace({ db, storage, queue });
+
+		const activeFile = await fileSpace.commitFile({
+			parentId: testRootId,
+			name: "alive.txt",
+			source: { kind: "bytes", content: Buffer.from("still-alive") },
+		});
+		const activeNode = requireValue(activeFile.node, "activeFile.node");
+		const [activePlacement] = await db
+			.select()
+			.from(objectPlacements)
+			.where(eq(objectPlacements.nodeId, activeNode.id));
+		const activeKey = requireValue(
+			activePlacement,
+			"activePlacement",
+		).objectKey;
+
+		// A) 传入活跃节点 ID 和不存在 ID：不得删除节点与物理对象，且 purgedCount 为 0
+		const ignoredRes = await fileSpace.purge({
+			nodeIds: [activeNode.id, `node_missing_${randomUUID()}`],
+		});
+		expect(ignoredRes).toEqual({
+			purgedCount: 0,
+			purgedNodeIds: [],
+			deletedObjects: [],
+		});
+		const [stillActive] = await db
+			.select()
+			.from(driveNodes)
+			.where(eq(driveNodes.id, activeNode.id));
+		expect(stillActive?.deletedAt).toBeNull();
+		expect(storage.hasObject(defaultConnection.id, activeKey)).toBe(true);
+
+		// B) 软删后模拟 DB 事务失败：物理对象与缩略图不得提前被删除
+		await fileSpace.moveToTrash({ nodeIds: [activeNode.id] });
+		const failingDb = new Proxy(db, {
+			get(target, prop, receiver) {
+				if (prop === "transaction") {
+					return async (fn: Parameters<Database["transaction"]>[0]) =>
+						target.transaction(async (tx) => {
+							await fn(tx);
+							throw new Error("simulated purge tx failure");
+						});
+				}
+				return Reflect.get(target, prop, receiver);
+			},
+		});
+		const failingSpace = createFileSpace({ db: failingDb, storage, queue });
+
+		await expect(
+			failingSpace.purge({ nodeIds: [activeNode.id] }),
+		).rejects.toThrow("simulated purge tx failure");
+		expect(storage.hasObject(defaultConnection.id, activeKey)).toBe(true);
+		expect(storage.removedThumbnails).not.toContain(activeNode.id);
 	});
 });

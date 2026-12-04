@@ -37,19 +37,20 @@ export type FileSpaceDeps = {
 	now?: () => Date;
 };
 
-export type CreateFolderInput = {
-	parentId?: string | null;
-	name: string;
+export type ActorInfo = {
 	actorId?: string | null;
 	actorName?: string | null;
 };
 
+export type CreateFolderInput = {
+	parentId?: string | null;
+	name: string;
+} & ActorInfo;
+
 export type EnsureFolderPathInput = {
 	parentId?: string | null;
 	segments: string[];
-	actorId?: string | null;
-	actorName?: string | null;
-};
+} & ActorInfo;
 
 export type EnsureFolderPathResult = {
 	folderId: string | null;
@@ -80,9 +81,7 @@ export type CommitFileInput = {
 	mimeType?: string | null;
 	conflict?: CommitConflictPolicy;
 	source: CommitFileSource;
-	actorId?: string | null;
-	actorName?: string | null;
-};
+} & ActorInfo;
 
 export type CommitFileResult =
 	| {
@@ -101,9 +100,7 @@ export type CommitFileResult =
 export type RenameInput = {
 	nodeId: string;
 	name: string;
-	actorId?: string | null;
-	actorName?: string | null;
-};
+} & ActorInfo;
 
 export type RenameResult = {
 	node: DriveNodeRow;
@@ -115,9 +112,7 @@ export type MoveInput = {
 	targetParentId?: string | null;
 	newName?: string;
 	overwrite?: boolean;
-	actorId?: string | null;
-	actorName?: string | null;
-};
+} & ActorInfo;
 
 export type MoveResult = {
 	moved: DriveNodeRow[];
@@ -131,9 +126,7 @@ export type CopyInput = {
 	targetParentId?: string | null;
 	newName?: string;
 	conflict?: CopyConflictPolicy;
-	actorId?: string | null;
-	actorName?: string | null;
-};
+} & ActorInfo;
 
 export type CopyResult = {
 	copied: DriveNodeRow[];
@@ -142,9 +135,7 @@ export type CopyResult = {
 
 export type MoveToTrashInput = {
 	nodeIds: string[];
-	actorId?: string | null;
-	actorName?: string | null;
-};
+} & ActorInfo;
 
 export type MoveToTrashResult = {
 	trashed: Array<{ node: DriveNodeRow; subtreeSize: number }>;
@@ -154,9 +145,7 @@ export type MoveToTrashResult = {
 export type RestoreFromTrashInput = {
 	nodeIds: string[];
 	conflict?: "cancel" | "suffix";
-	actorId?: string | null;
-	actorName?: string | null;
-};
+} & ActorInfo;
 
 export type RestoreFromTrashResult = {
 	restored: Array<{ id: string; name: string; parentId: string | null }>;
@@ -174,6 +163,24 @@ export type PurgeResult = {
 };
 
 type DbExecutor = Pick<Database, "select" | "insert" | "update" | "delete">;
+
+function actorPatch(actor?: ActorInfo) {
+	return {
+		...(actor?.actorId !== undefined ? { updatedById: actor.actorId } : {}),
+		...(actor?.actorName !== undefined
+			? { updatedByName: actor.actorName }
+			: {}),
+	};
+}
+
+function createdActorFields(actor?: ActorInfo) {
+	return {
+		createdById: actor?.actorId ?? null,
+		createdByName: actor?.actorName ?? null,
+		updatedById: actor?.actorId ?? null,
+		updatedByName: actor?.actorName ?? null,
+	};
+}
 
 function newId(prefix: string): string {
 	return `${prefix}_${crypto.randomUUID().replace(/-/g, "")}`;
@@ -299,7 +306,7 @@ async function softDeleteSubtree(
 	rootIds: string[],
 	timestamp: Date,
 	batchId: string,
-	actor?: { id?: string | null; name?: string | null },
+	actor?: ActorInfo,
 ): Promise<string[]> {
 	const subtreeIds = await collectSubtreeIds(executor, rootIds, {
 		activeOnly: true,
@@ -311,8 +318,7 @@ async function softDeleteSubtree(
 			deletedAt: timestamp,
 			trashBatchId: batchId,
 			originalParentId: sql`${driveNodes.parentId}`,
-			...(actor?.id !== undefined ? { updatedById: actor.id } : {}),
-			...(actor?.name !== undefined ? { updatedByName: actor.name } : {}),
+			...actorPatch(actor),
 			updatedAt: timestamp,
 		})
 		.where(
@@ -494,10 +500,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 				nameNormalized: normalized,
 				type: "folder",
 				size: 0,
-				createdById: input.actorId ?? null,
-				createdByName: input.actorName ?? null,
-				updatedById: input.actorId ?? null,
-				updatedByName: input.actorName ?? null,
+				...createdActorFields(input),
 				createdAt: timestamp,
 				updatedAt: timestamp,
 			})
@@ -537,10 +540,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 					nameNormalized: normalized,
 					type: "folder",
 					size: 0,
-					createdById: input.actorId ?? null,
-					createdByName: input.actorName ?? null,
-					updatedById: input.actorId ?? null,
-					updatedByName: input.actorName ?? null,
+					...createdActorFields(input),
 					createdAt: timestamp,
 					updatedAt: timestamp,
 				})
@@ -554,75 +554,115 @@ export function createFileSpace(deps: FileSpaceDeps) {
 	}
 
 	async function commitFile(input: CommitFileInput): Promise<CommitFileResult> {
-		await assertWritable();
-		const { name: validName, normalized: initialNormalized } = validateNodeName(
-			input.name,
-		);
-		const parentId = input.parentId ?? null;
-		if (parentId) await getActiveFolder(db, parentId);
-		const conflictPolicy: CommitConflictPolicy = input.conflict ?? "fail";
-
-		// 对于 skip / fail，先做一次前置检查避免无谓写入物理对象
-		if (conflictPolicy === "skip" || conflictPolicy === "fail") {
-			const existing = await findActiveSibling(db, parentId, initialNormalized);
-			if (existing) {
-				if (conflictPolicy === "skip") {
-					return {
-						skipped: true,
-						node: null,
-						existing,
-						overwrittenNodeIds: [],
-					};
-				}
-				throw conflict("同一文件夹内已存在同名文件或文件夹");
-			}
-		}
-
-		const resolvedMimeType = input.mimeType ?? guessMimeType(validName);
-		const extension = extensionOf(validName);
-
-		let connection: StorageConnectionRow;
-		let objectKey: string;
-		let size: number;
-		let checksum: string | null;
-
-		if (input.source.kind === "bytes") {
-			connection = input.source.connectionId
-				? ((await getConnectionById(db, input.source.connectionId)) ??
-					(() => {
-						throw notFound("存储连接不存在");
-					})())
-				: await getDefaultConnectionOrThrow(db);
-			const buffer = await collectBytes(input.source.content);
-			size = input.source.size ?? buffer.length;
-			checksum = input.source.checksum ?? sha256Hex(buffer);
-			objectKey = generateObjectKey(extension);
-			const adapter = storage.adapterFor(connection);
-			await adapter.putObject(objectKey, buffer, {
-				contentType: resolvedMimeType,
-				contentLength: size,
-			});
-		} else {
-			const foundConnection = await getConnectionById(
-				db,
-				input.source.connectionId,
-			);
-			if (!foundConnection) throw notFound("存储连接不存在");
-			connection = foundConnection;
-			objectKey = input.source.objectKey;
-			size = input.source.size;
-			checksum = input.source.checksum ?? null;
-		}
+		let pendingCleanup: {
+			connection: StorageConnectionRow | null;
+			connectionId: string;
+			objectKey: string;
+		} | null =
+			input.source.kind === "object"
+				? {
+						connection: null,
+						connectionId: input.source.connectionId,
+						objectKey: input.source.objectKey,
+					}
+				: null;
+		let compensated = false;
 
 		const compensateObject = async () => {
-			await storage
-				.adapterFor(connection)
-				.deleteObject(objectKey)
-				.catch(() => undefined);
+			if (compensated || !pendingCleanup) return;
+			compensated = true;
+			try {
+				const conn =
+					pendingCleanup.connection ??
+					(await getConnectionById(db, pendingCleanup.connectionId));
+				if (!conn) return;
+				await storage
+					.adapterFor(conn)
+					.deleteObject(pendingCleanup.objectKey)
+					.catch(() => undefined);
+			} catch {
+				// 补偿清理失败不覆盖原始业务错误
+			}
 		};
 
 		let result: CommitFileResult;
 		try {
+			await assertWritable();
+			const { name: validName, normalized: initialNormalized } =
+				validateNodeName(input.name);
+			const parentId = input.parentId ?? null;
+			if (parentId) await getActiveFolder(db, parentId);
+			const conflictPolicy: CommitConflictPolicy = input.conflict ?? "fail";
+
+			// 对于 skip / fail，先做一次前置检查避免无谓写入物理对象
+			if (conflictPolicy === "skip" || conflictPolicy === "fail") {
+				const existing = await findActiveSibling(
+					db,
+					parentId,
+					initialNormalized,
+				);
+				if (existing) {
+					if (conflictPolicy === "skip") {
+						if (input.source.kind === "object") {
+							await compensateObject();
+						}
+						return {
+							skipped: true,
+							node: null,
+							existing,
+							overwrittenNodeIds: [],
+						};
+					}
+					throw conflict("同一文件夹内已存在同名文件或文件夹");
+				}
+			}
+
+			const resolvedMimeType = input.mimeType ?? guessMimeType(validName);
+			const extension = extensionOf(validName);
+
+			let connection: StorageConnectionRow;
+			let objectKey: string;
+			let size: number;
+			let checksum: string | null;
+
+			if (input.source.kind === "bytes") {
+				connection = input.source.connectionId
+					? ((await getConnectionById(db, input.source.connectionId)) ??
+						(() => {
+							throw notFound("存储连接不存在");
+						})())
+					: await getDefaultConnectionOrThrow(db);
+				const buffer = await collectBytes(input.source.content);
+				size = input.source.size ?? buffer.length;
+				checksum = input.source.checksum ?? sha256Hex(buffer);
+				objectKey = generateObjectKey(extension);
+				const adapter = storage.adapterFor(connection);
+				await adapter.putObject(objectKey, buffer, {
+					contentType: resolvedMimeType,
+					contentLength: size,
+				});
+				pendingCleanup = {
+					connection,
+					connectionId: connection.id,
+					objectKey,
+				};
+			} else {
+				const foundConnection = await getConnectionById(
+					db,
+					input.source.connectionId,
+				);
+				if (!foundConnection) throw notFound("存储连接不存在");
+				connection = foundConnection;
+				objectKey = input.source.objectKey;
+				size = input.source.size;
+				checksum = input.source.checksum ?? null;
+				pendingCleanup = {
+					connection,
+					connectionId: connection.id,
+					objectKey,
+				};
+			}
+
 			result = await db.transaction(async (tx) => {
 				const existing = await findActiveSibling(
 					tx,
@@ -658,7 +698,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 							[existing.id],
 							timestamp,
 							batchId,
-							{ id: input.actorId, name: input.actorName },
+							input,
 						);
 					}
 				}
@@ -678,10 +718,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 						mimeType: resolvedMimeType,
 						extension: extensionOf(finalName),
 						checksum,
-						createdById: input.actorId ?? null,
-						createdByName: input.actorName ?? null,
-						updatedById: input.actorId ?? null,
-						updatedByName: input.actorName ?? null,
+						...createdActorFields(input),
 						createdAt: timestamp,
 						updatedAt: timestamp,
 					})
@@ -714,9 +751,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 		}
 
 		if (result.skipped) {
-			if (input.source.kind === "bytes") {
-				await compensateObject();
-			}
+			await compensateObject();
 			return result;
 		}
 
@@ -739,10 +774,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 				name,
 				nameNormalized: normalized,
 				extension: node.type === "file" ? extensionOf(name) : null,
-				...(input.actorId !== undefined ? { updatedById: input.actorId } : {}),
-				...(input.actorName !== undefined
-					? { updatedByName: input.actorName }
-					: {}),
+				...actorPatch(input),
 				updatedAt: timestamp,
 			})
 			.where(eq(driveNodes.id, node.id))
@@ -794,7 +826,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 						[clash.id],
 						timestamp,
 						batchId,
-						{ id: input.actorId, name: input.actorName },
+						input,
 					);
 					overwrittenNodeIds.push(...deletedIds);
 				}
@@ -810,12 +842,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 							node.type === "file"
 								? extensionOf(targetNameInfo.name)
 								: node.extension,
-						...(input.actorId !== undefined
-							? { updatedById: input.actorId }
-							: {}),
-						...(input.actorName !== undefined
-							? { updatedByName: input.actorName }
-							: {}),
+						...actorPatch(input),
 						updatedAt: timestamp,
 					})
 					.where(eq(driveNodes.id, node.id))
@@ -925,7 +952,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 									[clash.id],
 									timestamp,
 									batchId,
-									{ id: input.actorId, name: input.actorName },
+									input,
 								);
 								overwrittenNodeIds.push(...deletedIds);
 							}
@@ -958,10 +985,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 										? extensionOf(nodeName)
 										: item.source.extension,
 								checksum: item.source.checksum,
-								createdById: input.actorId ?? null,
-								createdByName: input.actorName ?? null,
-								updatedById: input.actorId ?? null,
-								updatedByName: input.actorName ?? null,
+								...createdActorFields(input),
 								createdAt: timestamp,
 								updatedAt: timestamp,
 							})
@@ -1027,7 +1051,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 					[node.id],
 					timestamp,
 					batchId,
-					{ id: input.actorId, name: input.actorName },
+					input,
 				);
 				items.push({ node, subtreeSize: subtree.length });
 			}
@@ -1096,12 +1120,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 							parentKey: parentId ?? "root",
 							name: finalName,
 							nameNormalized: normalized,
-							...(input.actorId !== undefined
-								? { updatedById: input.actorId }
-								: {}),
-							...(input.actorName !== undefined
-								? { updatedByName: input.actorName }
-								: {}),
+							...actorPatch(input),
 							updatedAt: timestamp,
 						})
 						.where(eq(driveNodes.id, id));
@@ -1143,50 +1162,96 @@ export function createFileSpace(deps: FileSpaceDeps) {
 	}
 
 	async function purgeInternal(rootIds: string[]): Promise<PurgeResult> {
-		if (!rootIds.length) {
+		const uniqueIds = [...new Set(rootIds)];
+		if (!uniqueIds.length) {
 			return { purgedCount: 0, purgedNodeIds: [], deletedObjects: [] };
 		}
-		const allNodeIds = await collectSubtreeIds(db, rootIds);
+
+		// 仅允许彻底清除已进入回收站且实际存在的节点，活跃节点与不存在的 ID 一律忽略
+		const existingTrashedRoots = await db
+			.select({ id: driveNodes.id })
+			.from(driveNodes)
+			.where(
+				and(inArray(driveNodes.id, uniqueIds), isNotNull(driveNodes.deletedAt)),
+			);
+		const validRootIds = existingTrashedRoots.map((row) => row.id);
+		if (!validRootIds.length) {
+			return { purgedCount: 0, purgedNodeIds: [], deletedObjects: [] };
+		}
+
+		const { allNodeIds, orphanObjects } = await db.transaction(async (tx) => {
+			const subtreeIds = await collectSubtreeIds(tx, validRootIds);
+			if (!subtreeIds.length) {
+				return {
+					allNodeIds: [] as string[],
+					orphanObjects: [] as Array<{
+						connectionId: string;
+						objectKey: string;
+					}>,
+				};
+			}
+			const purgingSet = new Set(subtreeIds);
+
+			const placements = await tx
+				.select()
+				.from(objectPlacements)
+				.where(inArray(objectPlacements.nodeId, subtreeIds));
+
+			// 按 (connectionId, objectKey) 去重，避免批内重复删除
+			const uniqueObjects = new Map<
+				string,
+				{ connectionId: string; objectKey: string }
+			>();
+			for (const placement of placements) {
+				const composite = `${placement.connectionId}\0${placement.objectKey}`;
+				if (!uniqueObjects.has(composite)) {
+					uniqueObjects.set(composite, {
+						connectionId: placement.connectionId,
+						objectKey: placement.objectKey,
+					});
+				}
+			}
+
+			const orphans: Array<{ connectionId: string; objectKey: string }> = [];
+			for (const candidate of uniqueObjects.values()) {
+				const refs = await tx
+					.select({ nodeId: objectPlacements.nodeId })
+					.from(objectPlacements)
+					.where(
+						and(
+							eq(objectPlacements.connectionId, candidate.connectionId),
+							eq(objectPlacements.objectKey, candidate.objectKey),
+						),
+					);
+				const hasRemainingRef = refs.some((row) => !purgingSet.has(row.nodeId));
+				if (!hasRemainingRef) {
+					orphans.push(candidate);
+				}
+			}
+
+			await tx.delete(shareLinks).where(inArray(shareLinks.nodeId, subtreeIds));
+			await tx
+				.delete(adminFavorites)
+				.where(inArray(adminFavorites.nodeId, subtreeIds));
+			await tx
+				.delete(adminRecentItems)
+				.where(inArray(adminRecentItems.nodeId, subtreeIds));
+			await tx
+				.delete(objectPlacements)
+				.where(inArray(objectPlacements.nodeId, subtreeIds));
+			await tx.delete(driveNodes).where(inArray(driveNodes.id, subtreeIds));
+
+			return { allNodeIds: subtreeIds, orphanObjects: orphans };
+		});
+
 		if (!allNodeIds.length) {
 			return { purgedCount: 0, purgedNodeIds: [], deletedObjects: [] };
 		}
-		const purgingSet = new Set(allNodeIds);
 
-		const placements = await db
-			.select()
-			.from(objectPlacements)
-			.where(inArray(objectPlacements.nodeId, allNodeIds));
-
-		// 按 (connectionId, objectKey) 去重，避免批内重复删除
-		const uniqueObjects = new Map<
-			string,
-			{ connectionId: string; objectKey: string }
-		>();
-		for (const placement of placements) {
-			const composite = `${placement.connectionId}\0${placement.objectKey}`;
-			if (!uniqueObjects.has(composite)) {
-				uniqueObjects.set(composite, {
-					connectionId: placement.connectionId,
-					objectKey: placement.objectKey,
-				});
-			}
-		}
-
+		// 仅在数据库事务提交成功后再尽力清理孤立物理对象与缩略图
 		const deletedObjects: Array<{ connectionId: string; objectKey: string }> =
 			[];
-		for (const { connectionId, objectKey } of uniqueObjects.values()) {
-			const refs = await db
-				.select({ nodeId: objectPlacements.nodeId })
-				.from(objectPlacements)
-				.where(
-					and(
-						eq(objectPlacements.connectionId, connectionId),
-						eq(objectPlacements.objectKey, objectKey),
-					),
-				);
-			const hasRemainingRef = refs.some((row) => !purgingSet.has(row.nodeId));
-			if (hasRemainingRef) continue;
-
+		for (const { connectionId, objectKey } of orphanObjects) {
 			try {
 				const connection = await getConnectionById(db, connectionId);
 				if (!connection) continue;
@@ -1202,22 +1267,15 @@ export function createFileSpace(deps: FileSpaceDeps) {
 		}
 
 		for (const nodeId of allNodeIds) {
-			await storage.removeThumbnail(nodeId);
+			try {
+				await storage.removeThumbnail(nodeId);
+			} catch (error) {
+				console.error(
+					"[file-space] 删除缩略图失败",
+					error instanceof Error ? error.message : String(error),
+				);
+			}
 		}
-
-		await db.transaction(async (tx) => {
-			await tx.delete(shareLinks).where(inArray(shareLinks.nodeId, allNodeIds));
-			await tx
-				.delete(objectPlacements)
-				.where(inArray(objectPlacements.nodeId, allNodeIds));
-			await tx
-				.delete(adminFavorites)
-				.where(inArray(adminFavorites.nodeId, allNodeIds));
-			await tx
-				.delete(adminRecentItems)
-				.where(inArray(adminRecentItems.nodeId, allNodeIds));
-			await tx.delete(driveNodes).where(inArray(driveNodes.id, allNodeIds));
-		});
 
 		return {
 			purgedCount: allNodeIds.length,
