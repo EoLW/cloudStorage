@@ -1,0 +1,4 @@
+# 技能自带的 AGENTS.md 会被 Cursor 当作始终生效规则整篇注入，
+# 且技能更新会还原文件，改名挡不住。只排除该文件名，技能正文（SKILL.md 等）仍可按需读取。
+# 根目录与应用目录的 AGENTS.md 不在此列，继续生效。
+.agents/skills/**/AGENTS.md

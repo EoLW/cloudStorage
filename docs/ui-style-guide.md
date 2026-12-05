@@ -13,7 +13,7 @@
 | Tailwind 扫描范围、`@custom-variant`                      | `packages/ui/src/styles/globals.css`                                                 |
 | 组件或页面结构样式                                        | 组件同目录的 `*.module.css`（如 `shares-view.module.css`）                           |
 | 一次性的布局、间距、状态类                                | JSX 上的 Tailwind 类                                                                 |
-| HeroUI 组件内部结构                                       | 不覆盖；在 `packages/ui` 增加包装组件                                                |
+| HeroUI 组件内部结构                                       | 不覆盖；需要跨应用复用时才在 `packages/ui` 增加包装（如 sonner） |
 
 入口链路为 `apps/web/src/index.css` → `@cloudstorage/ui/globals.css` → `@heroui/styles` → `@cloudstorage/ui/theme.css`，因此改 `packages/ui` 会同时作用于 Web 与 Server 渲染的页面。
 

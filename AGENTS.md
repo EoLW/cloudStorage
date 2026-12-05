@@ -32,7 +32,7 @@
 - `apps/server`：Hono 入口；`/rpc` 交给 oRPC，`/data/*` 为文件数据面，`/webdav` 为 WebDAV，`/api-reference` 提供 OpenAPI 页面，`/health` 为健康检查。
 - `packages/api`：oRPC procedure 与请求上下文；需要登录的端点使用 `protectedProcedure`。
 - `packages/auth`、`packages/db`：提供 `createAuth`、`createDb` 工厂，配置和客户端由应用入口注入。
-- `packages/ui`：共享 shadcn/ui 组件与设计令牌；应用专属组合组件留在 `apps/web`。
+- `packages/ui`：共享主题令牌、样式入口与 HeroUI 包装（目前为 sonner）；应用专属组合组件留在 `apps/web`。
 - `packages/config`：共享 TypeScript 配置。工作区依赖使用 `workspace:*`，catalog 内版本使用 `catalog:`。
 
 ## 关键约定
