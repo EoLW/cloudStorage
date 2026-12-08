@@ -295,10 +295,7 @@ export function SharesView() {
 	return (
 		<section className={styles.page}>
 			<header className={styles.header}>
-				<div>
-					<h1>分享管理</h1>
-					<p>查看访问与下载统计，调整有效期、重置密码或撤销链接。</p>
-				</div>
+				<h1>分享管理</h1>
 				<div className={styles.headerActions}>
 					{revokedCount > 0 ? (
 						<Checkbox

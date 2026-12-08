@@ -1,10 +1,19 @@
 .browser {
 	display: flex;
 	flex-direction: column;
+	flex: 1 0 auto;
 	gap: 0.85rem;
 	max-width: 1440px;
 	margin: 0 auto;
 	width: 100%;
+	min-height: 100%;
+}
+
+.listSurface {
+	display: flex;
+	flex-direction: column;
+	flex: 1 0 auto;
+	min-height: 12rem;
 }
 
 .pageHeader {

@@ -19,7 +19,6 @@ export default async function SearchPage({
 		<FileBrowser
 			mode="search"
 			searchQuery={query}
-			subtitle={query ? `关键词：${query}` : "搜索展示名与相对路径"}
 			title={query ? "搜索结果" : "搜索"}
 		/>
 	);

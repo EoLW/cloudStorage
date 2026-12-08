@@ -93,10 +93,7 @@ export function TrashView() {
 	return (
 		<section className={styles.page}>
 			<header className={styles.header}>
-				<div>
-					<h1>回收站</h1>
-					<p>删除的内容保留 30 天，到期后由后台自动清理。</p>
-				</div>
+				<h1>回收站</h1>
 				<Button
 					isDisabled={items.length === 0}
 					onPress={() => setEmptyOpen(true)}

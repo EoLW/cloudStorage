@@ -123,10 +123,7 @@ export function WebdavView() {
 	return (
 		<section className={styles.page}>
 			<header className={styles.header}>
-				<div>
-					<h1>WebDAV 凭据</h1>
-					<p>为 WebDAV 客户端生成独立凭据，可随时撤销，不复用后台密码。</p>
-				</div>
+				<h1>WebDAV 凭据</h1>
 				<Button onPress={() => setCreateOpen(true)} size="sm">
 					<Plus className="size-4" />
 					新建凭据

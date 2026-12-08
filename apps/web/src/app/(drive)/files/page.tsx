@@ -17,11 +17,6 @@ export default async function FilesPage({
 		: params.folder;
 
 	return (
-		<FileBrowser
-			folderId={folderValue ?? null}
-			mode="files"
-			subtitle="所有管理员共享的同一棵逻辑文件树"
-			title="全部文件"
-		/>
+		<FileBrowser folderId={folderValue ?? null} mode="files" title="全部文件" />
 	);
 }

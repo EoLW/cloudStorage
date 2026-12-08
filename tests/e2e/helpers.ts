@@ -1,3 +1,6 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { expect, type Page, type Request } from "@playwright/test";
 
 export const WEB_URL = process.env.E2E_WEB_URL ?? "http://localhost:3001";
@@ -160,12 +163,26 @@ export async function createTextFile(
 	name: string,
 	content: string | string[],
 ) {
-	await blankContextMenu(page);
-	await page.getByRole("menuitem", { name: "新建文本文件" }).click();
-	await page.getByLabel("文件名").fill(name);
-	await page.getByLabel("初始内容（可选）").fill(formatTextFile(content));
-	await page.getByRole("button", { name: "创建文件" }).click();
-	await expect(page.getByText(name, { exact: true })).toBeVisible();
+	const dir = join(
+		process.cwd(),
+		"test-results",
+		"fixtures",
+		"text",
+		String(Date.now()),
+	);
+	mkdirSync(dir, { recursive: true });
+	const filePath = join(dir, name);
+	writeFileSync(filePath, formatTextFile(content), "utf8");
+	await uploadFileViaInput(page, filePath);
+	const panel = page.getByRole("region", { name: "上传队列" });
+	await expect(panel.getByText("上传完成", { exact: true })).toBeVisible({
+		timeout: 60_000,
+	});
+	await panel.getByLabel("清除已完成").click();
+	await expect(panel).toHaveCount(0);
+	await expect(
+		page.getByLabel("文件列表").getByText(name, { exact: true }),
+	).toBeVisible({ timeout: 30_000 });
 }
 
 export async function uploadFileViaInput(page: Page, paths: string | string[]) {
