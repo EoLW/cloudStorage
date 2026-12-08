@@ -38,10 +38,31 @@ function rfc1123(date: Date): string {
 	return date.toUTCString();
 }
 
-function hrefFor(segments: string[], isCollection = false): string {
+export function resolveForwardedPrefix(raw?: string | null): string {
+	if (!raw) return "";
+	const first = raw.split(",")[0]?.trim() ?? "";
+	if (!first || first === "/") return "";
+	const normalized = first.replace(/\/+$/, "");
+	if (!normalized || normalized === "/") return "";
+	// 仅接受安全的路径段前缀（例如 /api、/v1/api），拒绝协议、主机、空白或路径穿越。
+	if (!/^(\/[A-Za-z0-9._~-]+)+$/.test(normalized)) return "";
+	if (
+		normalized.split("/").some((segment) => segment === "." || segment === "..")
+	) {
+		return "";
+	}
+	return normalized;
+}
+
+function hrefFor(
+	segments: string[],
+	isCollection = false,
+	forwardedPrefix = "",
+): string {
+	const root = `${forwardedPrefix}/webdav`;
 	const base = segments.length
-		? `/webdav/${segments.map((segment) => encodeURIComponent(segment)).join("/")}`
-		: "/webdav/";
+		? `${root}/${segments.map((segment) => encodeURIComponent(segment)).join("/")}`
+		: `${root}/`;
 	// RFC 4918 要求集合的 href 以斜杠结尾，Windows 重定向器据此判断能否展开子项。
 	return isCollection && !base.endsWith("/") ? `${base}/` : base;
 }
@@ -53,6 +74,22 @@ function parseSegments(pathname: string): string[] {
 		.split("/")
 		.filter(Boolean)
 		.map((segment) => decodeURIComponent(segment));
+}
+
+function parseDestinationSegments(
+	pathname: string,
+	forwardedPrefix = "",
+): string[] | null {
+	if (forwardedPrefix) {
+		const prefixedRoot = `${forwardedPrefix}/webdav`;
+		if (pathname === prefixedRoot || pathname.startsWith(`${prefixedRoot}/`)) {
+			return parseSegments(pathname.slice(forwardedPrefix.length));
+		}
+	}
+	if (pathname === "/webdav" || pathname.startsWith("/webdav/")) {
+		return parseSegments(pathname);
+	}
+	return null;
 }
 
 function unauthorized(): Response {
@@ -214,6 +251,7 @@ async function checkLock(
 
 function propfindResponse(
 	rows: { node: NodeRow | null; hrefSegments: string[] }[],
+	forwardedPrefix = "",
 ): string {
 	const responses = rows
 		.map(({ node, hrefSegments }) => {
@@ -229,7 +267,7 @@ function propfindResponse(
 			const modified = node ? rfc1123(node.updatedAt) : rfc1123(new Date());
 			return [
 				"<D:response>",
-				`<D:href>${escapeXml(hrefFor(hrefSegments, isFolder))}</D:href>`,
+				`<D:href>${escapeXml(hrefFor(hrefSegments, isFolder, forwardedPrefix))}</D:href>`,
 				"<D:propstat><D:prop>",
 				`<D:displayname>${escapeXml(displayName)}</D:displayname>`,
 				`<D:resourcetype>${isFolder ? "<D:collection/>" : ""}</D:resourcetype>`,
@@ -250,8 +288,9 @@ async function lockResponse(
 	segments: string[],
 	token: string,
 	timeoutSeconds: number,
+	forwardedPrefix = "",
 ): Promise<string> {
-	const href = hrefFor(segments);
+	const href = hrefFor(segments, false, forwardedPrefix);
 	return `<?xml version="1.0" encoding="utf-8"?><D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>infinity</D:depth><D:timeout>Second-${timeoutSeconds}</D:timeout><D:locktoken><D:href>${escapeXml(token)}</D:href></D:locktoken><D:lockroot><D:href>${escapeXml(href)}</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>`;
 }
 
@@ -260,6 +299,9 @@ export function registerWebdav(app: Hono, deps: Services): void {
 		const auth = await authenticate(deps, c);
 		if ("error" in auth) return auth.error;
 		const context = auth.context;
+		const forwardedPrefix = resolveForwardedPrefix(
+			c.req.header("x-forwarded-prefix"),
+		);
 		let segments: string[];
 		try {
 			segments = parseSegments(new URL(c.req.url).pathname);
@@ -302,7 +344,7 @@ export function registerWebdav(app: Hono, deps: Services): void {
 					}
 				}
 			}
-			return new Response(propfindResponse(rows), {
+			return new Response(propfindResponse(rows, forwardedPrefix), {
 				status: 207,
 				headers: {
 					"Content-Type": "application/xml; charset=utf-8",
@@ -369,7 +411,7 @@ export function registerWebdav(app: Hono, deps: Services): void {
 					px: seconds * 1000,
 				});
 				return new Response(
-					await lockResponse(segments, existingToken, seconds),
+					await lockResponse(segments, existingToken, seconds, forwardedPrefix),
 					{
 						status: 200,
 						headers: {
@@ -386,13 +428,16 @@ export function registerWebdav(app: Hono, deps: Services): void {
 				seconds * 1000,
 			);
 			if (!acquired) return c.text("资源已被锁定", 423);
-			return new Response(await lockResponse(segments, token, seconds), {
-				status: 200,
-				headers: {
-					"Content-Type": "application/xml; charset=utf-8",
-					"Lock-Token": `<${token}>`,
+			return new Response(
+				await lockResponse(segments, token, seconds, forwardedPrefix),
+				{
+					status: 200,
+					headers: {
+						"Content-Type": "application/xml; charset=utf-8",
+						"Lock-Token": `<${token}>`,
+					},
 				},
-			});
+			);
 		}
 
 		if (method === "UNLOCK") {
@@ -574,9 +619,9 @@ export function registerWebdav(app: Hono, deps: Services): void {
 			let destinationSegments: string[];
 			try {
 				const url = new URL(destinationHeader, c.req.url);
-				if (!url.pathname.startsWith("/webdav"))
-					return c.text("Destination 不在 WebDAV 根下", 400);
-				destinationSegments = parseSegments(url.pathname);
+				const parsed = parseDestinationSegments(url.pathname, forwardedPrefix);
+				if (!parsed) return c.text("Destination 不在 WebDAV 根下", 400);
+				destinationSegments = parsed;
 			} catch {
 				return c.text("Destination 不合法", 400);
 			}

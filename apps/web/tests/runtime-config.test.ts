@@ -58,14 +58,17 @@ describe("runtime-config", () => {
 		expect(resolveClientApiBaseUrl("/backend/")).toBe("/backend");
 	});
 
-	it("resolves WebDAV endpoint from configured API_URL or origin + /api fallback", () => {
+	it("resolves WebDAV endpoint from configured API_URL or origin + /webdav fallback", () => {
 		expect(resolveWebdavEndpoint("", "http://localhost:3001")).toBe(
-			"http://localhost:3001/api/webdav",
+			"http://localhost:3001/webdav",
 		);
 		expect(
 			resolveWebdavEndpoint("http://127.0.0.1:3000/", "http://localhost:3001"),
 		).toBe("http://127.0.0.1:3000/webdav");
-		expect(resolveWebdavEndpoint("")).toBe("/api/webdav");
+		expect(resolveWebdavEndpoint("/custom-api/", "http://localhost:3001")).toBe(
+			"http://localhost:3001/custom-api/webdav",
+		);
+		expect(resolveWebdavEndpoint("")).toBe("/webdav");
 	});
 
 	it("tracks runtime API_URL store updates and notifies subscribers", () => {

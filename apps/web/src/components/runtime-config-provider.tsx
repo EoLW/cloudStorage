@@ -12,6 +12,7 @@ import {
 	hasInitializedRuntimeApiUrl,
 	normalizeConfiguredApiUrl,
 	resolveClientApiBaseUrl,
+	resolveWebdavEndpoint,
 	setRuntimeApiUrl,
 	subscribeRuntimeConfig,
 } from "@/lib/runtime-config";
@@ -53,5 +54,22 @@ export function useApiBaseUrl(): string {
 			);
 		},
 		() => resolveClientApiBaseUrl(contextApiUrl),
+	);
+}
+
+export function useWebdavEndpoint(): string {
+	const contextApiUrl = use(RuntimeConfigContext);
+	return useSyncExternalStore(
+		subscribeRuntimeConfig,
+		() => {
+			const configured = hasInitializedRuntimeApiUrl()
+				? getRuntimeApiUrl()
+				: contextApiUrl;
+			return resolveWebdavEndpoint(
+				configured,
+				typeof window !== "undefined" ? window.location.origin : undefined,
+			);
+		},
+		() => resolveWebdavEndpoint(contextApiUrl),
 	);
 }

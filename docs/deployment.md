@@ -10,7 +10,7 @@
 | `cloudstorage-server` | `apps/server/dist/index.mjs`          | `PORT`（默认 `3000`）     | Hono HTTP 服务：`/rpc/*`、`/data/*`、`/webdav/*`、`/health`、`/api-reference` |
 | `cloudstorage-worker` | `apps/server/dist/worker.mjs`         | 无监听端口                | BullMQ 后台队列：邮件验证码、缩略图、ZIP 打包/解压、同步任务、清理            |
 
-> 三个进程均为单实例 `fork` 模式（`instances: 1`）。本地 **存储连接** 读写当前主机磁盘，不进行多节点横向扩展或 PM2 `cluster` 多实例部署。
+> 三个进程均为单实例 `fork` 模式（`instances: 1`）。本地 **存储连接** 读写的是**服务端所在主机**的磁盘（默认 `<项目根目录>/storage` 或服务端 `.env` 中的 `STORAGE_ROOT`，而非访问云盘的客户端电脑本地磁盘），因此不进行多节点横向扩展或 PM2 `cluster` 多实例部署。
 
 ## 前置环境
 
@@ -106,20 +106,29 @@ pm2 restart ecosystem.config.cjs
 
 ## 两种部署访问模式
 
-### 模式 A：无域名 IP + 端口直连（开箱即用）
+### 模式 A：无域名 IP + 端口直连 / 端口未公开时的 SSH 转发（开箱即用）
 
 适用于裸机快速验机或纯内网环境（例如 `http://192.168.1.50:3001`）：
 
 1. 保持根目录 `.env` 中 `API_URL` 留空（注释状态）、`COOKIE_SECURE=auto`、`CORS_ORIGIN="*"`。
-2. 浏览器访问 `http://<服务器IP>:3001`。
-3. 前端自动将 API 根地址推导为 `http://<服务器IP>:3001/api`，所有控制面（`/api/rpc/*`）、数据面（`/api/data/*`）和 WebDAV（`/api/webdav/*`）均由 Next.js 内置兜底代理剥离 `/api` 前缀后转发至 `API_INTERNAL_URL`（默认 `http://127.0.0.1:3000`），并自动改写 WebDAV `Destination` 头。
+2. 开放端口或建立本地转发：
+   - **若放行防火墙/安全组**：只需放行 **`3001`** 端口，**`3000` 端口可继续保持不公开**。
+   - **若 `3000` 与 `3001` 均未公开（推荐临时验机）**：在本地电脑终端执行 SSH 本地端口转发（只需转发 `3001`）：
+
+     ```bash
+     ssh -N -L 3001:127.0.0.1:3001 <用户名>@<服务器IP>
+     # 若本机 3001 被占用，可映射其他端口，例如 -L 13001:127.0.0.1:3001
+     ```
+
+     随后在本地电脑浏览器访问 `http://127.0.0.1:3001`（或 `http://127.0.0.1:13001`）。
+3. 浏览器访问后，前端自动将 API 根地址推导为 `<当前访问源>/api`，WebDAV 挂载地址推导为 `<当前访问源>/webdav`。所有控制面（`/api/rpc/*`）、数据面（`/api/data/*`）和 WebDAV（`/webdav/*`，并兼容 `/api/webdav/*`）均由 Next.js 内置兜底代理转发至 `API_INTERNAL_URL`（默认 `http://127.0.0.1:3000`）；对 `/api/*` 请求会自动剥离前缀并附加 `X-Forwarded-Prefix: /api`。
 4. `COOKIE_SECURE=auto` 识别纯 HTTP 请求，不下发 `Secure` 属性，保证无 HTTPS 环境下登录态正常保持。
 
 > 限制：模式下所有上传与下载流经 Next.js 代理层；Next.js 配置了 `proxyClientMaxBodySize: "256mb"`（默认分片 4 MiB、后端单分片上限 64 MiB，大文件上传通常不受影响，但大文件流式下载与实时 ZIP 打包会额外经过一层 Node.js 进程转发）。
 
-### 模式 B：Nginx 反向代理 + HTTPS 域名（推荐生产环境）
+### 模式 B：Nginx 反向代理（推荐生产环境）
 
-对外公网或正式生产环境推荐在前面放置 Nginx 终结 HTTPS，并将 `/api/*`（去前缀）与 `/webdav` 直接转发给后端 Hono（`127.0.0.1:3000`），页面路由交给 Next.js（`127.0.0.1:3001`）：
+对外公网或正式生产环境推荐保持 `3000` 和 `3001` 仅本机监听不公开，仅对外开放 `80` / `443` 端口，由 Nginx 终结 HTTPS（或暂时以纯 IP 走 `80` 端口 HTTP），并将 `/api/*`（去前缀）与 `/webdav` 直接转发给后端 Hono（`127.0.0.1:3000`），页面路由交给 Next.js（`127.0.0.1:3001`）：
 
 1. **根目录 `.env` 推荐配置**：
    - `API_URL` 保持留空（同域走 `https://drive.example.com/api/*`，由 Nginx 拦截直通后端，不经 Next.js）；若使用独立 API 域名，则设为 `API_URL="https://api.example.com"`。
@@ -204,11 +213,11 @@ server {
 }
 ```
 
-### WebDAV `Destination` 头与接入地址说明
+### WebDAV 接入地址与 `Destination` 头说明
 
-- 后端 WebDAV 的 `COPY` / `MOVE` 方法严格校验请求头 `Destination` 的路径必须以 `/webdav` 开头，否则返回 `400 Destination 不在 WebDAV 根下`。
-- 在 Nginx 反向代理模式下，请让 **管理员** 的 WebDAV 客户端直接连接 **`https://drive.example.com/webdav`**（经由 `location ^~ /webdav` 直通 Hono）。
-- 当 `API_URL` 留空时，管理中心 WebDAV 页面展示的同源地址为 `https://drive.example.com/api/webdav`。因为 Nginx 默认不会像 Next.js 内置代理那样自动改写 `Destination` 请求头，若客户端直接挂载 `/api/webdav` 并执行 `COPY`/`MOVE`，Nginx 仅剥离 URI 前缀而未改写 `Destination` 时会触发 `400`。如确需让客户端通过 `/api/webdav` 执行 `COPY`/`MOVE`，可在 `location ^~ /api/webdav` 中使用正则提取 `Destination` 并去掉 `/api` 前缀，或统一告知 **管理员** 挂载 `https://drive.example.com/webdav`（或在配置了 `API_URL` 为后端地址时页面会自动展示对应地址）。
+- 同源部署（`API_URL` 留空）下，管理中心 WebDAV 页面默认展示 **`https://drive.example.com/webdav`**（Windows 资源管理器为 `\\drive.example.com@SSL\webdav`），直接命中 Nginx `location ^~ /webdav` 直通后端 Hono（不限单文件请求体大小，且响应 `<D:href>` 与 `Destination` 路径天然一致）。
+- 若未部署 Nginx 而直接访问 Next.js（`3001` 端口），Next.js 内置代理同样代理 `/webdav/*` 到后端 `/webdav/*`，页面展示的地址开箱即用。
+- 若因历史客户端配置需要继续经由 `/api/webdav` 接入，后端已支持读取 `X-Forwarded-Prefix` 请求头（例如 `X-Forwarded-Prefix: /api`）自动为 `PROPFIND` / `LOCK` 的 `<D:href>` 补齐前缀并兼容解析 `Destination` 头；Nginx 侧需为 `location ^~ /api/webdav` 单独设置 `client_max_body_size 0` 与 `proxy_set_header X-Forwarded-Prefix /api;`。
 
 ### 上线后连通性验证
 
@@ -307,10 +316,23 @@ del install.lock
 2. **HTTPS 反代下登录成功但刷新立即掉线**：
    - 检查 Nginx 是否配置 `proxy_set_header X-Forwarded-Proto $scheme;`。当 `COOKIE_SECURE=auto` 时，后端依赖该请求头判断外层是否为 HTTPS；若缺失该头会误判为 HTTP。
    - 若通过纯 HTTP IP（如 `http://<IP>:3001`）访问，确认 `.env` 中没有误设 `COOKIE_SECURE=true`（纯 HTTP 浏览器会拒收 `Secure` Cookie）。
-3. **WebDAV 客户端 `COPY` / `MOVE` 返回 `400 Destination 不在 WebDAV 根下`**：
-   - 确认 Nginx 已配置 `location ^~ /webdav` 直通 `127.0.0.1:3000`，且客户端接入地址为 `https://<域名>/webdav`（而非未做 `Destination` 改写的 `/api/webdav`）。
+3. **WebDAV 目录为空或 `COPY` / `MOVE` 返回 `400 Destination 不在 WebDAV 根下`**：
+   - 确认 Nginx 已配置 `location ^~ /webdav` 直通 `127.0.0.1:3000`，且客户端接入地址为 `https://<域名>/webdav`。
+   - 若客户端仍挂载在 `/api/webdav` 且经由 Nginx 剥离前缀转发，确认 Nginx 已透传 `proxy_set_header X-Forwarded-Prefix /api;` 且未限制上传大小（`client_max_body_size 0`）。
 4. **修改根目录 `.env` 后配置未生效**：
    - 确认已执行 `pm2 restart ecosystem.config.cjs`（或 `--update-env`）。
    - 检查启动 PM2 的 Shell 环境是否提前 `export` 了旧的 `PORT`、`WEB_PORT`、`API_URL` 等变量（进程环境变量优先级高于 `.env` 文件）。
-5. **Worker 进程启动后立即退出**：
+5. **Worker 频繁重启或 Web 显示 `online` 但 `3001` 端口未监听**：
    - 检查当前运行 `pm2` 的 Node.js 版本（`node -v`），确认不低于 `22.18` / `22 LTS`。
+   - 检查真实监听端口与日志，不要仅凭 `pm2 status` 显示 `online` 判断服务就绪：
+
+     ```bash
+     ss -tlnp | grep -E '3000|3001'
+     pm2 logs --lines 50
+     ```
+   - 更新代码并重新构建后，建议彻底重建 PM2 进程以重置重启计数并加载最新产物：
+
+     ```bash
+     bun run build
+     pm2 delete ecosystem.config.cjs && pm2 start ecosystem.config.cjs
+     ```

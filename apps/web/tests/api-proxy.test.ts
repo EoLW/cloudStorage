@@ -80,6 +80,13 @@ describe("api-proxy unit helpers", () => {
 				"http://127.0.0.1:3000",
 			).toString(),
 		).toBe("http://127.0.0.1:3000/webdav/dir/");
+
+		expect(
+			buildUpstreamTargetUrl(
+				"http://localhost:3001/webdav/dir/",
+				"http://127.0.0.1:3000",
+			).toString(),
+		).toBe("http://127.0.0.1:3000/webdav/dir/");
 	});
 
 	it("rewrites WebDAV Destination header from /api/webdav to /webdav and leaves invalid or unrelated values intact", () => {
@@ -130,8 +137,13 @@ describe("api-proxy unit helpers", () => {
 		).toBe("http://[bad-url");
 	});
 
-	it("scopes src/proxy.ts matcher strictly to /api/webdav and /api/webdav/:path*", () => {
-		expect(proxyConfig.matcher).toEqual(["/api/webdav", "/api/webdav/:path*"]);
+	it("scopes src/proxy.ts matcher strictly to /webdav and /api/webdav routes", () => {
+		expect(proxyConfig.matcher).toEqual([
+			"/webdav",
+			"/webdav/:path*",
+			"/api/webdav",
+			"/api/webdav/:path*",
+		]);
 	});
 });
 
@@ -235,6 +247,7 @@ describe("api-proxy HTTP integration", () => {
 						pathname: url.pathname,
 						destination: req.headers.destination ?? null,
 						depth: req.headers.depth ?? null,
+						forwardedPrefix: req.headers["x-forwarded-prefix"] ?? null,
 					}),
 				);
 				return;
@@ -383,10 +396,25 @@ describe("api-proxy HTTP integration", () => {
 		]);
 	});
 
-	it("forwards WebDAV methods via src/proxy.ts and rewrites Destination /api/webdav -> /webdav", async () => {
+	it("forwards WebDAV methods via src/proxy.ts for both /webdav and /api/webdav", async () => {
 		const prevInternal = process.env.API_INTERNAL_URL;
 		process.env.API_INTERNAL_URL = upstreamBaseUrl;
 		try {
+			const directPropfindRes = await webdavProxy(
+				new Request("http://localhost:3001/webdav/docs/", {
+					method: "PROPFIND",
+					headers: { depth: "1" },
+				}) as never,
+			);
+			expect(directPropfindRes.status).toBe(207);
+			expect(await directPropfindRes.json()).toEqual({
+				method: "PROPFIND",
+				pathname: "/webdav/docs/",
+				destination: null,
+				depth: "1",
+				forwardedPrefix: null,
+			});
+
 			const propfindRes = await webdavProxy(
 				new Request("http://localhost:3001/api/webdav/docs/", {
 					method: "PROPFIND",
@@ -399,6 +427,7 @@ describe("api-proxy HTTP integration", () => {
 				pathname: "/webdav/docs/",
 				destination: null,
 				depth: "1",
+				forwardedPrefix: "/api",
 			});
 
 			const copyRes = await webdavProxy(
@@ -415,6 +444,7 @@ describe("api-proxy HTTP integration", () => {
 				pathname: "/webdav/a.txt",
 				destination: "http://localhost:3001/webdav/b.txt",
 				depth: null,
+				forwardedPrefix: "/api",
 			});
 		} finally {
 			if (prevInternal === undefined) {
