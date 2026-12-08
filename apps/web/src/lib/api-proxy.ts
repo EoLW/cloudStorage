@@ -93,6 +93,8 @@ export async function forwardApiRequest(
 	const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
 
 	const incomingUrl = new URL(request.url);
+	const hadApiPrefix =
+		incomingUrl.pathname === "/api" || incomingUrl.pathname.startsWith("/api/");
 	const internalBase = resolveApiInternalUrl(env);
 	const targetUrl = buildUpstreamTargetUrl(incomingUrl, internalBase);
 
@@ -124,6 +126,9 @@ export async function forwardApiRequest(
 		if (incomingHost) {
 			requestHeaders.set("x-forwarded-host", incomingHost);
 		}
+	}
+	if (hadApiPrefix && !requestHeaders.has("x-forwarded-prefix")) {
+		requestHeaders.set("x-forwarded-prefix", "/api");
 	}
 
 	const destination = requestHeaders.get("destination");

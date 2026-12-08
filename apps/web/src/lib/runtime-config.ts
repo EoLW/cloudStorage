@@ -31,7 +31,25 @@ export function resolveWebdavEndpoint(
 	configuredApiUrl: string,
 	origin?: string,
 ): string {
-	return `${resolveClientApiBaseUrl(configuredApiUrl, origin)}/webdav`;
+	const normalized = normalizeConfiguredApiUrl(configuredApiUrl);
+	const resolvedOrigin = (
+		origin ?? (typeof window !== "undefined" ? window.location.origin : "")
+	)
+		.trim()
+		.replace(/\/+$/, "");
+
+	if (normalized) {
+		if (normalized.startsWith("/") && resolvedOrigin) {
+			return `${resolvedOrigin}${normalized}/webdav`;
+		}
+		return `${normalized}/webdav`;
+	}
+
+	if (resolvedOrigin) {
+		return `${resolvedOrigin}/webdav`;
+	}
+
+	return "/webdav";
 }
 
 let runtimeApiUrl = "";

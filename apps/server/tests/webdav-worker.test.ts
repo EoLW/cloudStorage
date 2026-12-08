@@ -668,6 +668,70 @@ describe("WebDAV & Worker FileSpace integration", () => {
 		expect(await getMoved.text()).toBe("src-body");
 	});
 
+	it("WebDAV 尊重 X-Forwarded-Prefix：PROPFIND 输出带前缀的 href 且 COPY/MOVE 接受带前缀的 Destination", async () => {
+		expect(
+			(
+				await app.request(`/webdav/${testRootName}/`, {
+					method: "MKCOL",
+					headers: { Authorization: authHeader },
+				})
+			).status,
+		).toBe(201);
+		expect(
+			(
+				await app.request(`/webdav/${testRootName}/hello.txt`, {
+					method: "PUT",
+					headers: {
+						Authorization: authHeader,
+						"Content-Length": String(Buffer.byteLength("hi")),
+					},
+					body: "hi",
+				})
+			).status,
+		).toBe(201);
+
+		const propfindDirect = await app.request(`/webdav/${testRootName}/`, {
+			method: "PROPFIND",
+			headers: { Authorization: authHeader, Depth: "1" },
+		});
+		expect(propfindDirect.status).toBe(207);
+		const directXml = await propfindDirect.text();
+		expect(directXml).toContain(`<D:href>/webdav/${testRootName}/</D:href>`);
+		expect(directXml).toContain(
+			`<D:href>/webdav/${testRootName}/hello.txt</D:href>`,
+		);
+
+		const propfindPrefixed = await app.request(`/webdav/${testRootName}/`, {
+			method: "PROPFIND",
+			headers: {
+				Authorization: authHeader,
+				Depth: "1",
+				"X-Forwarded-Prefix": "/api",
+			},
+		});
+		expect(propfindPrefixed.status).toBe(207);
+		const prefixedXml = await propfindPrefixed.text();
+		expect(prefixedXml).toContain(
+			`<D:href>/api/webdav/${testRootName}/</D:href>`,
+		);
+		expect(prefixedXml).toContain(
+			`<D:href>/api/webdav/${testRootName}/hello.txt</D:href>`,
+		);
+
+		const copyPrefixed = await app.request(
+			`/webdav/${testRootName}/hello.txt`,
+			{
+				method: "COPY",
+				headers: {
+					Authorization: authHeader,
+					"X-Forwarded-Prefix": "/api",
+					Destination: `https://drive.example.com/api/webdav/${testRootName}/copied.txt`,
+				},
+			},
+		);
+		expect(copyPrefixed.status).toBe(201);
+	});
+
 	it("同步只读期间 WebDAV 写操作返回 403", async () => {
 		const syncId = `sync_davtest_${randomUUID().replace(/-/g, "")}`;
 		trackedSyncTaskIds.add(syncId);

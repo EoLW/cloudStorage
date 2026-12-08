@@ -9,7 +9,7 @@ import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/drive/confirm-dialog";
 import { DriveEmpty } from "@/components/drive/drive-empty";
 import { TextInputDialog } from "@/components/drive/text-input-dialog";
-import { useApiBaseUrl } from "@/components/runtime-config-provider";
+import { useWebdavEndpoint } from "@/components/runtime-config-provider";
 import { api, errorMessage } from "@/lib/api";
 import type { WebdavCredential } from "@/lib/api-types";
 import { formatDateTime, formatRelativeTime } from "@/lib/format";
@@ -73,9 +73,8 @@ export function WebdavView() {
 		queryFn: () => api.webdav.listCredentials(),
 	});
 
-	const apiBaseUrl = useApiBaseUrl();
+	const endpoint = useWebdavEndpoint();
 	const items = credentialsQuery.data?.items ?? [];
-	const endpoint = `${apiBaseUrl}/webdav`;
 	const endpointUrl = useMemo(() => {
 		try {
 			return new URL(endpoint);
