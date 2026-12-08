@@ -229,10 +229,7 @@ export function AdminUsersView() {
 	return (
 		<section className={styles.page}>
 			<header className={styles.header}>
-				<div>
-					<h1>成员管理</h1>
-					<p>只有创始人可以邀请、删除管理员并转移创始人身份。</p>
-				</div>
+				<h1>成员管理</h1>
 				<Button
 					className={styles.desktopOnly}
 					onPress={() => setInviteOpen(true)}
@@ -275,30 +272,30 @@ export function AdminUsersView() {
 													{initialsOf(admin.name || admin.username)}
 												</Avatar.Fallback>
 											</Avatar>
-											<div>
+											<div className={styles.personInfo}>
 												<strong>
 													{admin.name || admin.username}
 													{admin.id === user?.id ? (
 														<span className={styles.selfTag}>你</span>
 													) : null}
 												</strong>
-												<span>
+												<span className={styles.personMeta}>
 													{admin.username} · {admin.email}
 												</span>
 											</div>
 										</div>
 									</td>
-									<td>
+									<td className={styles.roleCell}>
 										<Chip
 											color={admin.role === "founder" ? "accent" : "default"}
 											size="sm"
 											variant="soft"
 										>
 											{admin.role === "founder" ? (
-												<>
-													<ShieldCheck className="size-3" />
+												<span className={styles.roleChip}>
+													<ShieldCheck className="size-3 shrink-0" />
 													创始人
-												</>
+												</span>
 											) : (
 												"管理员"
 											)}
@@ -318,9 +315,9 @@ export function AdminUsersView() {
 									<td className={styles.muted}>
 										{formatDateTime(admin.createdAt)}
 									</td>
-									<td className={`${styles.rowActions} ${styles.desktopOnly}`}>
+									<td className={styles.desktopOnly}>
 										{admin.id !== user?.id ? (
-											<>
+											<div className={styles.rowActions}>
 												<Tooltip>
 													<Tooltip.Trigger>
 														<Button
@@ -356,10 +353,8 @@ export function AdminUsersView() {
 													</Tooltip.Trigger>
 													<Tooltip.Content>删除管理员</Tooltip.Content>
 												</Tooltip>
-											</>
-										) : (
-											<span className={styles.muted}>当前账户</span>
-										)}
+											</div>
+										) : null}
 									</td>
 								</tr>
 							))

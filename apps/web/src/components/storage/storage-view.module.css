@@ -21,12 +21,6 @@
 	letter-spacing: -0.02em;
 }
 
-.header p {
-	margin: 0.25rem 0 0;
-	font-size: 0.76rem;
-	color: var(--muted);
-}
-
 .headerActions {
 	display: flex;
 	gap: 0.4rem;

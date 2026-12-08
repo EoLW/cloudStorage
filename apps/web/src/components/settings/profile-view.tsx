@@ -215,10 +215,7 @@ export function ProfileView() {
 	return (
 		<section className={styles.page}>
 			<header className={styles.header}>
-				<div>
-					<h1>个人资料</h1>
-					<p>修改用户名、邮箱和密码。敏感修改需要当前密码确认。</p>
-				</div>
+				<h1>个人资料</h1>
 			</header>
 
 			<div className={styles.profileCard}>

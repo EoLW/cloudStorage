@@ -21,12 +21,6 @@
 	letter-spacing: -0.02em;
 }
 
-.header p {
-	margin: 0.25rem 0 0;
-	font-size: 0.76rem;
-	color: var(--muted);
-}
-
 .mobileNotice {
 	display: none;
 	padding: 0.6rem 0.8rem;
@@ -78,6 +72,10 @@
 	gap: 0.55rem;
 }
 
+.personInfo {
+	min-width: 0;
+}
+
 .person strong {
 	display: flex;
 	align-items: center;
@@ -85,7 +83,7 @@
 	font-weight: 560;
 }
 
-.person span {
+.personMeta {
 	display: block;
 	margin-top: 0.12rem;
 	font-size: 0.7rem;
@@ -117,8 +115,21 @@
 	white-space: nowrap;
 }
 
+.roleCell {
+	width: 1%;
+	white-space: nowrap;
+}
+
+.roleChip {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.25rem;
+	white-space: nowrap;
+}
+
 .rowActions {
 	display: flex;
+	align-items: center;
 	justify-content: flex-end;
 	gap: 0.1rem;
 }

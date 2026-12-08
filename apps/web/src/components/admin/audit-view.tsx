@@ -122,10 +122,7 @@ export function AuditView() {
 	return (
 		<section className={styles.page}>
 			<header className={styles.header}>
-				<div>
-					<h1>审计日志</h1>
-					<p>只追加记录，只有创始人可以查询与导出。CSV 不包含令牌或密钥。</p>
-				</div>
+				<h1>审计日志</h1>
 				<div className="flex gap-2">
 					<Button
 						onPress={() => void auditQuery.refetch()}

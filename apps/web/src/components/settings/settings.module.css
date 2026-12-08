@@ -14,12 +14,6 @@
 	letter-spacing: -0.02em;
 }
 
-.header p {
-	margin: 0.25rem 0 0;
-	font-size: 0.76rem;
-	color: var(--muted);
-}
-
 .profileCard {
 	display: flex;
 	align-items: center;

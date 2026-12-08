@@ -73,14 +73,6 @@
 	color: var(--foreground);
 }
 
-.brandCopy p {
-	margin: 1rem 0 0;
-	max-width: 34ch;
-	color: var(--muted);
-	line-height: 1.75;
-	font-size: 0.95rem;
-}
-
 .features {
 	list-style: none;
 	margin: 0;

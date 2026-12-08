@@ -247,8 +247,11 @@
 }
 
 .content {
+	display: flex;
+	flex-direction: column;
 	flex: 1;
 	min-width: 0;
+	min-height: 0;
 	padding: 1.4rem clamp(0.9rem, 2.2vw, 2rem) 4rem;
 }
 

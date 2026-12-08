@@ -106,12 +106,7 @@ export function SmtpView() {
 	return (
 		<section className={styles.page}>
 			<header className={styles.header}>
-				<div>
-					<h1>SMTP 设置</h1>
-					<p>
-						邀请、邮箱验证和密码找回邮件通过 BullMQ 异步发送。密码不会回显。
-					</p>
-				</div>
+				<h1>SMTP 设置</h1>
 				{smtp?.configured ? (
 					<Chip color="success" size="sm" variant="soft">
 						<MailCheck className="size-3" />

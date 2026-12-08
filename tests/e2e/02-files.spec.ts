@@ -104,7 +104,7 @@ test.describe
 			await expect(selectAll).toBeEnabled();
 			await selectAll.check();
 			await expect(page.getByText(/已选 \d+ 项/)).toBeVisible();
-			await page.getByRole("button", { name: "取消选择" }).click();
+			await selectAll.uncheck();
 			await expect(page.getByText(/已选 \d+ 项/)).toHaveCount(0);
 		});
 
@@ -174,9 +174,12 @@ test.describe
 		test("右键空白处菜单包含新建与上传", async ({ page }) => {
 			await page.goto("/files");
 			await blankContextMenu(page);
+			const menu = page.getByRole("menu", { name: "文件操作" });
+			await expect(menu.getByRole("menuitem")).toHaveCount(2);
+			await expect(menu.getByRole("menuitem", { name: "新建文件夹" })).toBeVisible();
 			await expect(
-				page.getByRole("menu", { name: "文件操作" }).getByRole("menuitem"),
-			).toHaveCount(3);
+				menu.getByRole("menuitem", { name: "上传文件到此处" }),
+			).toBeVisible();
 			await page.keyboard.press("Escape");
 		});
 	});

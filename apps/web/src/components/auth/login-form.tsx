@@ -67,31 +67,21 @@ export function LoginForm({ nextPath }: { nextPath: string }) {
 			/>
 			<AuthShell
 				title="登录管理中心"
-				description="使用管理员用户名或已验证邮箱登录。仅限受邀请的管理员使用。"
 				footer={
-					<>
-						<div className="flex flex-wrap items-center justify-between gap-2">
-							<span>
-								忘记密码？{" "}
-								<Link
-									className="text-accent font-medium hover:underline"
-									href={href("/forgot-password")}
-								>
-									通过邮箱重置
-								</Link>
-							</span>
-							<span>
-								收到邀请？{" "}
-								<Link
-									className="text-accent font-medium hover:underline"
-									href={href("/invite")}
-								>
-									激活账户
-								</Link>
-							</span>
-						</div>
-						<span>无法收到邮件时，请联系维护人员使用 CLI 重置密码。</span>
-					</>
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<Link
+							className="text-accent font-medium hover:underline"
+							href={href("/forgot-password")}
+						>
+							忘记密码
+						</Link>
+						<Link
+							className="text-accent font-medium hover:underline"
+							href={href("/invite")}
+						>
+							激活账户
+						</Link>
+					</div>
 				}
 			>
 				<form className="flex flex-col gap-4" onSubmit={handleSubmit}>
@@ -106,7 +96,7 @@ export function LoginForm({ nextPath }: { nextPath: string }) {
 							autoComplete="username"
 							autoFocus
 							fullWidth
-							placeholder="endmyworld 或 name@example.com"
+							placeholder="username 或 name@example.com"
 						/>
 					</TextField>
 

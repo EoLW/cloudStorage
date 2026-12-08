@@ -427,10 +427,7 @@ export function StorageView() {
 	return (
 		<section className={styles.page}>
 			<header className={styles.header}>
-				<div>
-					<h1>存储</h1>
-					<p>逻辑文件空间与物理连接解耦，任意时刻只有一个默认连接。</p>
-				</div>
+				<h1>存储</h1>
 				<div className={styles.headerActions}>
 					<Button
 						onPress={() => void storageQuery.refetch()}

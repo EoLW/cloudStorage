@@ -16,13 +16,16 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import {
+	ArrowDown01,
 	ArrowDownAZ,
+	ArrowDownWideNarrow,
+	ArrowUp01,
 	ArrowUpAZ,
+	ArrowUpNarrowWide,
 	Copy,
 	Download,
 	Eye,
 	FileArchive,
-	FilePlus2,
 	FolderArchive,
 	FolderInput,
 	FolderPlus,
@@ -35,6 +38,7 @@ import {
 	Search,
 	Star,
 	Trash2,
+	Upload,
 } from "lucide-react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
@@ -60,7 +64,6 @@ import { DriveEmpty } from "./drive-empty";
 import styles from "./file-browser.module.css";
 import { FileList, type FileListView } from "./file-list";
 import { FolderPickerDialog } from "./folder-picker-dialog";
-import { NewTextFileDialog } from "./new-text-file-dialog";
 import { SelectionCheckbox } from "./selection-checkbox";
 import { TextInputDialog } from "./text-input-dialog";
 
@@ -177,18 +180,62 @@ function MenuSelect({
 	);
 }
 
+function isInteractiveContextTarget(target: EventTarget | null) {
+	if (!(target instanceof Element)) {
+		return false;
+	}
+	return Boolean(
+		target.closest(
+			"input, textarea, button, a, select, [role='button'], [role='combobox'], [role='textbox'], [role='menuitem'], [contenteditable='true']",
+		),
+	);
+}
+
+function SortDirectionIcon({
+	sort,
+	direction,
+}: {
+	sort: SortKey;
+	direction: "asc" | "desc";
+}) {
+	const ascending = direction === "asc";
+	switch (sort) {
+		case "name":
+			return ascending ? (
+				<ArrowDownAZ className="size-4" />
+			) : (
+				<ArrowUpAZ className="size-4" />
+			);
+		case "size":
+			return ascending ? (
+				<ArrowDown01 className="size-4" />
+			) : (
+				<ArrowUp01 className="size-4" />
+			);
+		case "createdAt":
+		case "updatedAt":
+			return ascending ? (
+				<ArrowDownWideNarrow className="size-4" />
+			) : (
+				<ArrowUpNarrowWide className="size-4" />
+			);
+		default: {
+			const _exhaustive: never = sort;
+			return _exhaustive;
+		}
+	}
+}
+
 export function FileBrowser({
 	mode,
 	folderId = null,
 	searchQuery = "",
 	title,
-	subtitle,
 }: {
 	mode: BrowserMode;
 	folderId?: string | null;
 	searchQuery?: string;
 	title: string;
-	subtitle?: string;
 }) {
 	const router = useRouter();
 	const queryClient = useQueryClient();
@@ -210,7 +257,7 @@ export function FileBrowser({
 		undefined,
 	]);
 	const [pageIndex, setPageIndex] = useState(0);
-	const [searchTerm, setSearchTerm] = useState("");
+	const [searchTerm, setSearchTerm] = useState(() => searchQuery);
 
 	const [menu, setMenu] = useState<
 		| { x: number; y: number; node: FileNode }
@@ -223,7 +270,6 @@ export function FileBrowser({
 	const [renameNode, setRenameNode] = useState<FileNode | null>(null);
 	const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
 	const [newFolderOpen, setNewFolderOpen] = useState(false);
-	const [newTextOpen, setNewTextOpen] = useState(false);
 	const [picker, setPicker] = useState<{
 		mode: "move" | "copy";
 		ids: string[];
@@ -321,6 +367,7 @@ export function FileBrowser({
 		setSelected(new Set());
 		setCursorStack([undefined]);
 		setPageIndex(0);
+		setSearchTerm(searchQuery);
 	}, [folderId, mode, searchQuery]);
 
 	useEffect(() => {
@@ -667,13 +714,6 @@ export function FileBrowser({
 				onSelect: () => setNewFolderOpen(true),
 			},
 			{
-				id: "new-text",
-				label: "新建文本文件",
-				icon: FilePlus2,
-				disabled: mode !== "files" || readOnly,
-				onSelect: () => setNewTextOpen(true),
-			},
-			{
 				id: "upload",
 				label: "上传文件到此处",
 				icon: FileArchive,
@@ -695,12 +735,30 @@ export function FileBrowser({
 			<header className={styles.pageHeader}>
 				<div className={styles.titleBlock}>
 					<h1>{mode === "files" ? currentFolderName : title}</h1>
-					<p>
-						{subtitle ? `${subtitle} · ` : ""}
-						{loading ? "正在加载…" : `${total} 个项目`}
-					</p>
+					<p>{loading ? "正在加载…" : `${total} 个项目`}</p>
 				</div>
 				<div className={styles.headerActions}>
+					{mode === "files" ? (
+						<>
+							<Button
+								isDisabled={readOnly}
+								onPress={() => setNewFolderOpen(true)}
+								size="sm"
+								variant="secondary"
+							>
+								<FolderPlus className="size-4" />
+								新建文件夹
+							</Button>
+							<Button
+								isDisabled={readOnly}
+								onPress={() => openDialog(folderId, currentFolderName)}
+								size="sm"
+							>
+								<Upload className="size-4" />
+								上传
+							</Button>
+						</>
+					) : null}
 					<Tooltip>
 						<Tooltip.Trigger>
 							<Button
@@ -779,13 +837,6 @@ export function FileBrowser({
 								</Tooltip.Trigger>
 								<Tooltip.Content>压缩为 ZIP</Tooltip.Content>
 							</Tooltip>
-							<Button
-								onPress={() => setSelected(new Set())}
-								size="sm"
-								variant="ghost"
-							>
-								取消选择
-							</Button>
 						</div>
 					) : null}
 				</div>
@@ -829,11 +880,7 @@ export function FileBrowser({
 						size="sm"
 						variant="ghost"
 					>
-						{direction === "asc" ? (
-							<ArrowDownAZ className="size-4" />
-						) : (
-							<ArrowUpAZ className="size-4" />
-						)}
+						<SortDirectionIcon direction={direction} sort={sort} />
 					</Button>
 					<MenuSelect
 						ariaLabel="类型筛选"
@@ -923,8 +970,12 @@ export function FileBrowser({
 				<>
 					<section
 						aria-label="文件列表"
+						className={styles.listSurface}
 						data-file-interactive="true"
 						onContextMenu={(event) => {
+							if (isInteractiveContextTarget(event.target)) {
+								return;
+							}
 							event.preventDefault();
 							setMenu({ x: event.clientX, y: event.clientY, blank: true });
 						}}
@@ -1114,15 +1165,6 @@ export function FileBrowser({
 				}}
 				open={newFolderOpen}
 				title="新建文件夹"
-			/>
-			<NewTextFileDialog
-				onOpenChange={setNewTextOpen}
-				onSubmit={async (name, content) => {
-					await api.files.createTextFile({ parentId: folderId, name, content });
-					toast.success("文本文件已创建");
-					invalidateAll();
-				}}
-				open={newTextOpen}
 			/>
 			<FolderPickerDialog
 				description={

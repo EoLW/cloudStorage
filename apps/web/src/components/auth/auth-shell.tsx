@@ -48,9 +48,6 @@ export function AuthShell({
 							<br />
 							安静文件空间
 						</h1>
-						<p>
-							无需自行开通、没有多余账户。管理员共同维护一套文件，外部访客只通过受控链接读取。
-						</p>
 					</div>
 					<ul className={styles.features}>
 						{FEATURES.map((feature) => {

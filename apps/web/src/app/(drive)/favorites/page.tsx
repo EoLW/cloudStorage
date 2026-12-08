@@ -7,11 +7,5 @@ export const metadata: Metadata = {
 };
 
 export default function FavoritesPage() {
-	return (
-		<FileBrowser
-			mode="favorites"
-			subtitle="每名管理员私有的收藏"
-			title="收藏"
-		/>
-	);
+	return <FileBrowser mode="favorites" title="收藏" />;
 }
