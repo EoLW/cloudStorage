@@ -1,3 +1,4 @@
+import { normalizeCookieSecure } from "@cloudstorage/auth";
 import { and, driveNodes, eq, isNull, shareLinks } from "@cloudstorage/db";
 import {
 	hashPassword,
@@ -28,13 +29,15 @@ function shareAccessFor(context: Context) {
 		db: context.db,
 		redis: context.redis,
 		secret: context.env.BETTER_AUTH_SECRET,
-		secureCookie: context.env.NODE_ENV === "production",
+		secureCookie:
+			context.requestSecure ??
+			normalizeCookieSecure(context.env.COOKIE_SECURE) === "true",
 		now: context.now,
 	});
 }
 
-export function shareUrl(context: Pick<Context, "env">, token: string): string {
-	return `${context.env.APP_URL.replace(/\/$/, "")}/s/${token}`;
+export function shareUrl(token: string): string {
+	return `/s/${token}`;
 }
 
 export const sharesRouter = {
@@ -89,7 +92,7 @@ export const sharesRouter = {
 			return {
 				share: toShareInfo(share, node),
 				token,
-				url: shareUrl(context, token),
+				url: shareUrl(token),
 			};
 		}),
 
@@ -240,7 +243,7 @@ export const sharesRouter = {
 			return {
 				share: toShareInfo({ ...share, tokenHash: sha256Hex(token) }, node),
 				token,
-				url: shareUrl(context, token),
+				url: shareUrl(token),
 			};
 		}),
 };

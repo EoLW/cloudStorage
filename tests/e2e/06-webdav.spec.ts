@@ -1,6 +1,6 @@
 import { request as apiRequest, expect, test } from "@playwright/test";
 
-import { API_URL, ensureLoggedIn } from "./helpers";
+import { API_URL, ensureLoggedIn, WEB_URL } from "./helpers";
 
 const DAV = `${API_URL}/webdav`;
 
@@ -19,6 +19,9 @@ test.describe
 			await expect(
 				page.getByRole("heading", { name: "WebDAV 凭据" }),
 			).toBeVisible();
+			if (!process.env.E2E_API_URL) {
+				await expect(page.getByText(`${WEB_URL}/api/webdav`)).toBeVisible();
+			}
 
 			await page.getByRole("button", { name: "新建凭据" }).click();
 			await page.getByLabel("凭据名称").fill("E2E Finder");
@@ -54,7 +57,7 @@ test.describe
 			// OPTIONS 声明 Class 2
 			const options = await dav.fetch(url(), { method: "OPTIONS" });
 			expect(options.status()).toBe(200);
-			expect(options.headers()["dav"] ?? "").toContain("2");
+			expect(options.headers().dav ?? "").toContain("2");
 
 			// PROPFIND 根目录
 			const propfind = await dav.fetch(url(), {

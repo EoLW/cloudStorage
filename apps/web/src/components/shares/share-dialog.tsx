@@ -14,7 +14,7 @@ import { Check, Copy, Link2, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { PasswordField } from "@/components/auth/password-field";
-import { api, errorMessage, sharePageUrl } from "@/lib/api";
+import { api, errorMessage, resolveSharePageUrl } from "@/lib/api";
 import type { FileNode, ShareExpiry } from "@/lib/api-types";
 import { rememberShareLink } from "@/lib/share-link-store";
 
@@ -89,9 +89,7 @@ export function ShareDialog({
 				expiresIn,
 				displayName: displayName.trim() || undefined,
 			});
-			const url = created.url?.startsWith("http")
-				? created.url
-				: sharePageUrl(created.token);
+			const url = resolveSharePageUrl(created.url, created.token);
 			if (typeof window !== "undefined") {
 				rememberShareLink(created.share.id, url);
 			}

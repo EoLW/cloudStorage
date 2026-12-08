@@ -1,3 +1,4 @@
+import { getApiBaseUrl } from "@/lib/runtime-config";
 import { client as orpcClient } from "@/utils/orpc";
 
 /**
@@ -5,12 +6,10 @@ import { client as orpcClient } from "@/utils/orpc";
  */
 export const api = orpcClient;
 
-export const serverBaseUrl = (
-	process.env.NEXT_PUBLIC_SERVER_URL ?? "http://localhost:3000"
-).replace(/\/$/, "");
+export { getApiBaseUrl };
 
 export function dataUrl(path: string) {
-	return `${serverBaseUrl}${path.startsWith("/") ? path : `/${path}`}`;
+	return `${getApiBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
 export function contentUrl(nodeId: string) {
@@ -47,9 +46,7 @@ export function shareZipUrl(token: string, nodeId: string) {
 	);
 }
 
-export function sharePageUrl(token: string) {
-	return `${typeof window === "undefined" ? "" : window.location.origin}/s/${token}`;
-}
+export { resolveSharePageUrl, sharePageUrl } from "@/lib/share-url";
 
 export function errorMessage(error: unknown): string {
 	if (error instanceof Error && error.message) {

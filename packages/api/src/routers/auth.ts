@@ -1,7 +1,6 @@
-import { hashAuthPassword } from "@cloudstorage/auth";
+import { hashAuthPassword, normalizeCookieSecure } from "@cloudstorage/auth";
 import {
 	account,
-	adminInvites,
 	and,
 	emailVerificationTokens,
 	eq,
@@ -11,7 +10,6 @@ import {
 	session,
 	user,
 } from "@cloudstorage/db";
-import { randomToken, sha256Hex } from "@cloudstorage/storage";
 import { z } from "zod";
 
 import type { Context } from "../context";
@@ -23,6 +21,17 @@ import {
 	tooManyRequests,
 	unauthorized,
 } from "../lib/errors";
+import {
+	consumeOtpInTx,
+	enforceOtpCooldown,
+	generateNumericOtp,
+	hashOtp,
+	invalidatePendingOtps,
+	normalizeOtpEmail,
+	OTP_TTL_MS,
+	otpCodeSchema,
+	verifyOtpCandidate,
+} from "../lib/otp";
 import { validatePasswordPolicy } from "../lib/passwords";
 import {
 	checkLoginLocked,
@@ -207,8 +216,14 @@ export const authRouter = {
 			})) as unknown as Response;
 			copySetCookies(context, response);
 		} catch {
+			const mode = normalizeCookieSecure(context.env.COOKIE_SECURE);
+			const secure = context.requestSecure ?? mode === "true";
+			const cookieName =
+				mode === "true"
+					? "__Secure-better-auth.session_token"
+					: "better-auth.session_token";
 			context.setCookie(
-				"better-auth.session_token=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax",
+				`${cookieName}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`,
 			);
 		}
 		return { ok: true as const };
@@ -282,65 +297,102 @@ export const authRouter = {
 				if (!ok) throw badRequest("当前密码不正确");
 			}
 
-			let emailVerificationRequired = false;
-
-			if (input.name !== undefined) {
-				await context.db
-					.update(user)
-					.set({ name: input.name, updatedAt: new Date() })
-					.where(eq(user.id, context.user.id));
-			}
-
-			if (input.username !== undefined) {
-				const normalized = input.username.toLowerCase();
+			const now = context.now();
+			const normalizedUsername =
+				input.username !== undefined ? input.username.toLowerCase() : undefined;
+			if (normalizedUsername !== undefined) {
 				const existing = await context.db
 					.select({ id: user.id })
 					.from(user)
 					.where(
-						and(eq(user.username, normalized), ne(user.id, context.user.id)),
+						and(
+							eq(user.username, normalizedUsername),
+							ne(user.id, context.user.id),
+						),
 					)
 					.limit(1);
 				if (existing.length) throw badRequest("用户名已被使用");
-				await context.db
-					.update(user)
-					.set({
-						username: normalized,
-						displayUsername: input.username,
-						updatedAt: new Date(),
-					})
-					.where(eq(user.id, context.user.id));
 			}
 
-			if (input.email !== undefined) {
-				const email = input.email.toLowerCase();
-				if (email !== context.user.email) {
-					if (!context.user.emailVerified) {
-						throw badRequest("当前邮箱尚未验证，不能修改邮箱");
-					}
-					const existing = await context.db
-						.select({ id: user.id })
-						.from(user)
-						.where(eq(user.email, email))
-						.limit(1);
-					if (existing.length) throw badRequest("邮箱已被使用");
-					const token = randomToken(32);
-					await context.db.insert(emailVerificationTokens).values({
-						id: newId("evt"),
-						userId: context.user.id,
-						email,
-						tokenHash: sha256Hex(token),
-						purpose: "change_email",
-						expiresAt: new Date(Date.now() + 30 * 60 * 1000),
-					});
-					const link = `${context.env.APP_URL}/verify-email?token=${encodeURIComponent(token)}&email=${encodeURIComponent(email)}`;
-					await sendMail(context, {
-						to: email,
-						subject: "确认新的管理员邮箱",
-						text: `请打开以下链接确认新邮箱（30 分钟内有效）：${link}`,
-						html: `<p>请点击以下链接确认新的管理员邮箱，链接 30 分钟内有效：</p><p><a href="${link}">${link}</a></p>`,
-					});
-					emailVerificationRequired = true;
+			const targetEmail =
+				input.email !== undefined ? normalizeOtpEmail(input.email) : undefined;
+			const isChangingEmail = Boolean(
+				targetEmail && targetEmail !== normalizeOtpEmail(context.user.email),
+			);
+
+			if (isChangingEmail && targetEmail) {
+				if (!context.user.emailVerified) {
+					throw badRequest("当前邮箱尚未验证，不能修改邮箱");
 				}
+				const existing = await context.db
+					.select({ id: user.id })
+					.from(user)
+					.where(eq(user.email, targetEmail))
+					.limit(1);
+				if (existing.length) throw badRequest("邮箱已被使用");
+				await enforceOtpCooldown(context.db, {
+					purpose: "change_email",
+					email: targetEmail,
+					now,
+				});
+			}
+
+			let emailOtpCode: string | null = null;
+
+			await context.db.transaction(async (tx) => {
+				if (input.name !== undefined) {
+					await tx
+						.update(user)
+						.set({ name: input.name, updatedAt: now })
+						.where(eq(user.id, context.user.id));
+				}
+
+				if (input.username !== undefined && normalizedUsername !== undefined) {
+					await tx
+						.update(user)
+						.set({
+							username: normalizedUsername,
+							displayUsername: input.username,
+							updatedAt: now,
+						})
+						.where(eq(user.id, context.user.id));
+				}
+
+				if (isChangingEmail && targetEmail) {
+					await invalidatePendingOtps(tx, {
+						purpose: "change_email",
+						email: targetEmail,
+						now,
+					});
+					const recordId = newId("evt");
+					const code = generateNumericOtp();
+					const tokenHash = hashOtp({
+						secret: context.env.BETTER_AUTH_SECRET,
+						purpose: "change_email",
+						email: targetEmail,
+						recordId,
+						code,
+					});
+					await tx.insert(emailVerificationTokens).values({
+						id: recordId,
+						userId: context.user.id,
+						email: targetEmail,
+						tokenHash,
+						purpose: "change_email",
+						expiresAt: new Date(now.getTime() + OTP_TTL_MS.change_email),
+						createdAt: now,
+					});
+					emailOtpCode = code;
+				}
+			});
+
+			if (isChangingEmail && targetEmail && emailOtpCode) {
+				await sendMail(context, {
+					to: targetEmail,
+					subject: "确认新的管理员邮箱",
+					text: `你正在修改管理员邮箱，6 位数字验证码为 ${emailOtpCode} ，10 分钟内有效，请勿泄露给他人。`,
+					html: `<p>你正在修改管理员邮箱，请使用以下 6 位数字验证码完成验证（10 分钟内有效）：</p><p><strong style="font-size:24px;letter-spacing:4px;">${emailOtpCode}</strong></p>`,
+				});
 			}
 
 			await writeAudit(context, {
@@ -350,54 +402,85 @@ export const authRouter = {
 				metadata: {
 					name: input.name,
 					username: input.username,
-					emailChanged: input.email !== undefined,
+					emailChanged: isChangingEmail,
 				},
 			});
-			return { ok: true as const, emailVerificationRequired };
+			return {
+				ok: true as const,
+				emailVerificationRequired: isChangingEmail,
+			};
 		}),
 
 	requestPasswordReset: publicProcedure
 		.input(z.object({ email: z.string().trim().email("邮箱格式不正确") }))
 		.handler(async ({ input, context }) => {
-			const found = await findUserByEmail(context, input.email);
-			if (found && found.emailVerified && !found.disabled) {
-				const token = randomToken(32);
-				await context.db.insert(passwordResetTokens).values({
-					id: newId("prt"),
-					userId: found.id,
-					tokenHash: sha256Hex(token),
-					expiresAt: new Date(Date.now() + 30 * 60 * 1000),
-				});
-				const link = `${context.env.APP_URL}/reset-password?token=${encodeURIComponent(token)}`;
-				await sendMail(context, {
-					to: found.email,
-					subject: "重置私人云盘密码",
-					text: `请打开以下链接重置密码，链接 30 分钟内有效且只能使用一次：${link}`,
-					html: `<p>请点击以下链接重置密码，链接 30 分钟内有效且只能使用一次：</p><p><a href="${link}">${link}</a></p>`,
-				});
+			const normalizedEmail = normalizeOtpEmail(input.email);
+			const found = await findUserByEmail(context, normalizedEmail);
+			if (!found?.emailVerified || found.disabled) {
+				return { ok: true as const };
 			}
+
+			const now = context.now();
+			await enforceOtpCooldown(context.db, {
+				purpose: "password_reset",
+				email: normalizedEmail,
+				now,
+			});
+
+			const recordId = newId("prt");
+			const code = generateNumericOtp();
+			const tokenHash = hashOtp({
+				secret: context.env.BETTER_AUTH_SECRET,
+				purpose: "password_reset",
+				email: normalizedEmail,
+				recordId,
+				code,
+			});
+
+			await context.db.transaction(async (tx) => {
+				await invalidatePendingOtps(tx, {
+					purpose: "password_reset",
+					email: normalizedEmail,
+					now,
+				});
+				await tx.insert(passwordResetTokens).values({
+					id: recordId,
+					userId: found.id,
+					email: normalizedEmail,
+					tokenHash,
+					expiresAt: new Date(now.getTime() + OTP_TTL_MS.password_reset),
+					createdAt: now,
+				});
+			});
+
+			await sendMail(context, {
+				to: found.email,
+				subject: "重置私人云盘密码",
+				text: `你正在重置私人云盘密码，6 位数字验证码为 ${code} ，10 分钟内有效且只能使用一次。`,
+				html: `<p>你正在重置私人云盘密码，请使用以下 6 位数字验证码完成重置（10 分钟内有效且只能使用一次）：</p><p><strong style="font-size:24px;letter-spacing:4px;">${code}</strong></p>`,
+			});
 			return { ok: true as const };
 		}),
 
 	resetPassword: publicProcedure
 		.input(
-			z.object({ token: z.string().min(10), newPassword: newPasswordSchema }),
+			z.object({
+				email: z.string().trim().email("邮箱格式不正确"),
+				code: otpCodeSchema,
+				newPassword: newPasswordSchema,
+			}),
 		)
 		.handler(async ({ input, context }) => {
-			const tokenHash = sha256Hex(input.token);
-			const rows = await context.db
-				.select()
-				.from(passwordResetTokens)
-				.where(eq(passwordResetTokens.tokenHash, tokenHash))
-				.limit(1);
-			const record = rows[0];
-			if (
-				!record ||
-				record.usedAt ||
-				record.expiresAt.getTime() <= Date.now()
-			) {
-				throw badRequest("重置链接无效或已过期");
-			}
+			const now = context.now();
+			const email = normalizeOtpEmail(input.email);
+			const record = await verifyOtpCandidate(context.db, {
+				secret: context.env.BETTER_AUTH_SECRET,
+				purpose: "password_reset",
+				email,
+				code: input.code,
+				now,
+			});
+
 			const userRows = await context.db
 				.select()
 				.from(user)
@@ -405,30 +488,37 @@ export const authRouter = {
 				.limit(1);
 			const found = userRows[0];
 			if (!found) throw notFound("管理员不存在");
+			if (found.disabled) throw badRequest("该管理员账号已被停用");
+
 			validatePasswordPolicy(input.newPassword, {
 				username: found.username,
 				email: found.email,
 				name: found.name,
 			});
 			const passwordHash = await hashAuthPassword(input.newPassword);
-			await context.db
-				.update(account)
-				.set({ password: passwordHash, updatedAt: new Date() })
-				.where(
-					and(
-						eq(account.userId, found.id),
-						eq(account.providerId, "credential"),
-					),
-				);
-			await context.db
-				.update(user)
-				.set({ mustChangePassword: false, updatedAt: new Date() })
-				.where(eq(user.id, found.id));
-			await context.db.delete(session).where(eq(session.userId, found.id));
-			await context.db
-				.update(passwordResetTokens)
-				.set({ usedAt: new Date() })
-				.where(eq(passwordResetTokens.id, record.id));
+
+			await context.db.transaction(async (tx) => {
+				await consumeOtpInTx(tx, {
+					purpose: "password_reset",
+					recordId: record.id,
+					now,
+				});
+				await tx
+					.update(account)
+					.set({ password: passwordHash, updatedAt: now })
+					.where(
+						and(
+							eq(account.userId, found.id),
+							eq(account.providerId, "credential"),
+						),
+					);
+				await tx
+					.update(user)
+					.set({ mustChangePassword: false, updatedAt: now })
+					.where(eq(user.id, found.id));
+				await tx.delete(session).where(eq(session.userId, found.id));
+			});
+
 			await writeAudit(context, {
 				action: "auth.password_reset",
 				actorId: found.id,
@@ -440,45 +530,61 @@ export const authRouter = {
 		}),
 
 	verifyEmail: publicProcedure
-		.input(z.object({ token: z.string().min(10) }))
+		.input(
+			z.object({
+				email: z.string().trim().email("邮箱格式不正确"),
+				code: otpCodeSchema,
+			}),
+		)
 		.handler(async ({ input, context }) => {
-			const tokenHash = sha256Hex(input.token);
-			const rows = await context.db
+			const now = context.now();
+			const email = normalizeOtpEmail(input.email);
+			const record = await verifyOtpCandidate(context.db, {
+				secret: context.env.BETTER_AUTH_SECRET,
+				purpose: "change_email",
+				email,
+				code: input.code,
+				now,
+			});
+
+			const targetUsers = await context.db
 				.select()
-				.from(emailVerificationTokens)
-				.where(eq(emailVerificationTokens.tokenHash, tokenHash))
+				.from(user)
+				.where(eq(user.id, record.userId))
 				.limit(1);
-			const record = rows[0];
-			if (
-				!record ||
-				record.usedAt ||
-				record.expiresAt.getTime() <= Date.now()
-			) {
-				throw badRequest("验证链接无效或已过期");
-			}
+			const targetUser = targetUsers[0];
+			if (!targetUser) throw notFound("管理员不存在");
+
 			const existing = await context.db
 				.select({ id: user.id })
 				.from(user)
-				.where(eq(user.email, record.email))
+				.where(eq(user.email, email))
 				.limit(1);
 			if (existing.length && existing[0]?.id !== record.userId) {
 				throw badRequest("该邮箱已被其他管理员使用");
 			}
-			await context.db
-				.update(user)
-				.set({
-					email: record.email,
-					emailVerified: true,
-					updatedAt: new Date(),
-				})
-				.where(eq(user.id, record.userId));
-			await context.db
-				.update(emailVerificationTokens)
-				.set({ usedAt: new Date() })
-				.where(eq(emailVerificationTokens.id, record.id));
-			await context.db.delete(session).where(eq(session.userId, record.userId));
+
+			await context.db.transaction(async (tx) => {
+				await consumeOtpInTx(tx, {
+					purpose: "change_email",
+					recordId: record.id,
+					now,
+				});
+				await tx
+					.update(user)
+					.set({
+						email,
+						emailVerified: true,
+						updatedAt: now,
+					})
+					.where(eq(user.id, record.userId));
+				await tx.delete(session).where(eq(session.userId, record.userId));
+			});
+
 			await writeAudit(context, {
 				action: "auth.verify_email",
+				actorId: record.userId,
+				actorName: targetUser.name,
 				resourceType: "user",
 				resourceId: record.userId,
 			});
@@ -488,28 +594,24 @@ export const authRouter = {
 	acceptInvite: publicProcedure
 		.input(
 			z.object({
-				token: z.string().min(10),
+				email: z.string().trim().email("邮箱格式不正确"),
+				code: otpCodeSchema,
 				username: usernameSchema,
 				password: newPasswordSchema,
 				name: z.string().trim().min(1).max(100).optional(),
 			}),
 		)
 		.handler(async ({ input, context }) => {
-			const tokenHash = sha256Hex(input.token);
-			const rows = await context.db
-				.select()
-				.from(adminInvites)
-				.where(eq(adminInvites.tokenHash, tokenHash))
-				.limit(1);
-			const invite = rows[0];
-			if (
-				!invite ||
-				invite.acceptedAt ||
-				invite.revokedAt ||
-				invite.expiresAt.getTime() <= Date.now()
-			) {
-				throw badRequest("邀请链接无效或已过期");
-			}
+			const now = context.now();
+			const email = normalizeOtpEmail(input.email);
+			const invite = await verifyOtpCandidate(context.db, {
+				secret: context.env.BETTER_AUTH_SECRET,
+				purpose: "admin_invite",
+				email,
+				code: input.code,
+				now,
+			});
+
 			validatePasswordPolicy(input.password, {
 				username: input.username,
 				email: invite.email,
@@ -528,11 +630,17 @@ export const authRouter = {
 			if (existing.length) throw badRequest("邮箱或用户名已被使用");
 
 			const userId = newId("usr");
+			const displayName = input.name?.trim() || invite.name || input.username;
 			const passwordHash = await hashAuthPassword(input.password);
 			await context.db.transaction(async (tx) => {
+				await consumeOtpInTx(tx, {
+					purpose: "admin_invite",
+					recordId: invite.id,
+					now,
+				});
 				await tx.insert(user).values({
 					id: userId,
-					name: input.name ?? input.username,
+					name: displayName,
 					email: invite.email,
 					emailVerified: true,
 					username: input.username.toLowerCase(),
@@ -540,8 +648,8 @@ export const authRouter = {
 					role: "admin",
 					mustChangePassword: true,
 					disabled: false,
-					createdAt: new Date(),
-					updatedAt: new Date(),
+					createdAt: now,
+					updatedAt: now,
 				});
 				await tx.insert(account).values({
 					id: newId("acc"),
@@ -549,13 +657,9 @@ export const authRouter = {
 					providerId: "credential",
 					userId,
 					password: passwordHash,
-					createdAt: new Date(),
-					updatedAt: new Date(),
+					createdAt: now,
+					updatedAt: now,
 				});
-				await tx
-					.update(adminInvites)
-					.set({ acceptedAt: new Date() })
-					.where(eq(adminInvites.id, invite.id));
 			});
 
 			const created = await context.db
@@ -566,7 +670,7 @@ export const authRouter = {
 			await writeAudit(context, {
 				action: "admin.invite_accept",
 				actorId: userId,
-				actorName: input.name ?? input.username,
+				actorName: displayName,
 				resourceType: "user",
 				resourceId: userId,
 			});

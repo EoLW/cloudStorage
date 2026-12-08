@@ -1,25 +1,88 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, type Request } from "@playwright/test";
 
-export const API_URL = process.env.E2E_API_URL ?? "http://localhost:3000";
 export const WEB_URL = process.env.E2E_WEB_URL ?? "http://localhost:3001";
+export const API_URL = process.env.E2E_API_URL ?? `${WEB_URL}/api`;
+export const DIRECT_API_URL =
+	process.env.E2E_DIRECT_API_URL ?? "http://localhost:3000";
 
 export const FOUNDER = {
 	username: "endmyworld",
+	email: "cyx.emw@qq.com",
 	initialPassword: "E2eReset12345",
 	password: "E2ePass12345",
 };
 
-export async function login(page: Page, password = FOUNDER.password) {
+export function apiPath(path: string): string {
+	const base = API_URL.replace(/\/+$/, "");
+	const suffix = path.startsWith("/") ? path : `/${path}`;
+	return `${base}${suffix}`;
+}
+
+export function trackUnexpectedDirectApiRequests(page: Page) {
+	const directOrigin = new URL(DIRECT_API_URL).origin;
+	const webOrigin = new URL(WEB_URL).origin;
+	const directRequests: string[] = [];
+	const sameOriginApiRequests: string[] = [];
+
+	const onRequest = (request: Request) => {
+		const url = request.url();
+		if (!url.startsWith("http://") && !url.startsWith("https://")) {
+			return;
+		}
+		const parsed = new URL(url);
+		if (!process.env.E2E_API_URL && parsed.origin === directOrigin) {
+			directRequests.push(`${request.method()} ${url}`);
+		}
+		if (
+			parsed.origin === webOrigin &&
+			(parsed.pathname.startsWith("/api/rpc") ||
+				parsed.pathname.startsWith("/api/data") ||
+				parsed.pathname.startsWith("/api/webdav"))
+		) {
+			sameOriginApiRequests.push(`${request.method()} ${parsed.pathname}`);
+		}
+	};
+
+	page.on("request", onRequest);
+
+	return {
+		directRequests,
+		sameOriginApiRequests,
+		assertNoDirectApiRequests() {
+			expect(
+				directRequests,
+				`未配置 E2E_API_URL 时浏览器不应直连后端 ${DIRECT_API_URL}`,
+			).toEqual([]);
+		},
+		stop() {
+			page.off("request", onRequest);
+		},
+	};
+}
+
+export async function loginAs(
+	page: Page,
+	identifier: string,
+	password: string,
+) {
 	await page.goto("/login");
 	await expect(page.getByLabel("用户名或邮箱")).toBeVisible();
-	await page.getByLabel("用户名或邮箱").fill(FOUNDER.username);
+	await page.getByLabel("用户名或邮箱").fill(identifier);
 	await page.getByLabel("密码", { exact: true }).fill(password);
 	await page.getByRole("button", { name: "登录", exact: true }).click();
+}
+
+export async function login(page: Page, password = FOUNDER.password) {
+	await loginAs(page, FOUNDER.username, password);
 }
 
 export async function loginAndSettle(page: Page) {
 	await login(page);
 	await page.waitForURL(/\/(files|change-password)/);
+}
+
+export async function gotoSection(page: Page, path: string) {
+	await page.goto(path);
 }
 
 export async function openContextMenu(page: Page, name: string) {
@@ -69,6 +132,10 @@ export async function ensureLoggedIn(page: Page) {
 	await page.waitForURL(/\/files/, { timeout: 30_000 });
 }
 
+export async function loginAsFounder(page: Page) {
+	await ensureLoggedIn(page);
+}
+
 export async function blankContextMenu(page: Page) {
 	await page
 		.getByLabel("文件列表")
@@ -84,17 +151,28 @@ export async function createFolder(page: Page, name: string) {
 	await expect(page.getByText(name, { exact: true })).toBeVisible();
 }
 
+export function formatTextFile(lines: string | string[]): string {
+	return Array.isArray(lines) ? lines.join("\n") : lines;
+}
+
 export async function createTextFile(
 	page: Page,
 	name: string,
-	content: string,
+	content: string | string[],
 ) {
 	await blankContextMenu(page);
 	await page.getByRole("menuitem", { name: "新建文本文件" }).click();
 	await page.getByLabel("文件名").fill(name);
-	await page.getByLabel("初始内容（可选）").fill(content);
+	await page.getByLabel("初始内容（可选）").fill(formatTextFile(content));
 	await page.getByRole("button", { name: "创建文件" }).click();
 	await expect(page.getByText(name, { exact: true })).toBeVisible();
+}
+
+export async function uploadFileViaInput(page: Page, paths: string | string[]) {
+	await page.getByLabel("上传文件或文件夹").click();
+	await expect(page.getByText("拖拽或选择文件、文件夹")).toBeVisible();
+	const input = page.getByRole("dialog").locator('input[type="file"]').first();
+	await input.setInputFiles(paths);
 }
 
 export async function openFolder(page: Page, name: string) {
@@ -103,7 +181,7 @@ export async function openFolder(page: Page, name: string) {
 		.first()
 		.dblclick();
 	await page.waitForURL(/folder=/);
-	await expect(page.getByRole("heading", { name: name })).toBeVisible({
+	await expect(page.getByRole("heading", { name })).toBeVisible({
 		timeout: 15_000,
 	});
 }

@@ -1,5 +1,5 @@
 import { rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import type {
 	QueueJobName,
 	QueuePort,
@@ -23,13 +23,15 @@ import { Redis } from "ioredis";
 import nodemailer from "nodemailer";
 
 import { ENV } from "./env.server";
+import { resolveStorageRoot as resolveStorageRootFromEnv } from "./storage-root";
 
 export type ServerEnv = typeof ENV;
 
-export function resolveStorageRoot(): string {
-	const configured = (ENV.STORAGE_ROOT ?? "").trim();
-	if (configured) return resolve(configured);
-	return resolve(import.meta.dirname, "../../../storage");
+export function resolveStorageRoot(
+	env: { STORAGE_ROOT?: string | null } = ENV,
+	repoRoot?: string,
+): string {
+	return resolveStorageRootFromEnv(env, repoRoot);
 }
 
 export function createStorageService(
@@ -286,8 +288,8 @@ export type Services = {
 
 export function createServices(env: ServerEnv = ENV): Services {
 	const db = createDb(env);
-	const auth = createAuth(env, db, [env.APP_URL, env.CORS_ORIGIN]);
-	const rootDir = resolveStorageRoot();
+	const auth = createAuth(env, db);
+	const rootDir = resolveStorageRoot(env);
 
 	let redisClient: Redis | null = null;
 	let redis: RedisPort | null = null;

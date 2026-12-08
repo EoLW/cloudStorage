@@ -34,6 +34,10 @@ import { href } from "@/lib/href";
 
 import styles from "./admin.module.css";
 
+type InviteCreatedResult =
+	| { mode: "email"; email: string }
+	| { mode: "temporary_password"; email: string; temporaryPassword: string };
+
 function InviteDialog({
 	open,
 	onOpenChange,
@@ -41,7 +45,7 @@ function InviteDialog({
 }: {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
-	onCreated: (result: { link?: string; temporaryPassword?: string }) => void;
+	onCreated: (result: InviteCreatedResult) => void;
 }) {
 	const [email, setEmail] = useState("");
 	const [name, setName] = useState("");
@@ -57,7 +61,8 @@ function InviteDialog({
 	}, [open]);
 
 	async function handleInvite() {
-		if (!email.trim()) {
+		const targetEmail = email.trim();
+		if (!targetEmail) {
 			setError("请输入邀请邮箱");
 			return;
 		}
@@ -65,14 +70,21 @@ function InviteDialog({
 		setError(null);
 		try {
 			const result = await api.admin.invite({
-				email: email.trim(),
+				email: targetEmail,
 				name: name.trim() || undefined,
 			});
-			onCreated({
-				link: result.link,
-				temporaryPassword:
-					"temporaryPassword" in result ? result.temporaryPassword : undefined,
-			});
+			if (result.mode === "temporary_password") {
+				onCreated({
+					mode: "temporary_password",
+					email: targetEmail,
+					temporaryPassword: result.temporaryPassword,
+				});
+			} else {
+				onCreated({
+					mode: "email",
+					email: targetEmail,
+				});
+			}
 			onOpenChange(false);
 		} catch (inviteError) {
 			setError(errorMessage(inviteError));
@@ -89,7 +101,8 @@ function InviteDialog({
 					<Modal.Header>
 						<Modal.Heading>邀请管理员</Modal.Heading>
 						<p className="text-muted text-sm">
-							优先发送一次性邀请链接；SMTP 不可用时会生成一次性临时密码。
+							已配置 SMTP 时发送 24 小时有效的 6
+							位数字验证码；未配置时生成一次性临时密码。
 						</p>
 					</Modal.Header>
 					<Modal.Body className="flex flex-col gap-3">
@@ -136,10 +149,9 @@ export function AdminUsersView() {
 	const router = useRouter();
 	const queryClient = useQueryClient();
 	const [inviteOpen, setInviteOpen] = useState(false);
-	const [inviteResult, setInviteResult] = useState<{
-		link?: string;
-		temporaryPassword?: string;
-	} | null>(null);
+	const [inviteResult, setInviteResult] = useState<InviteCreatedResult | null>(
+		null,
+	);
 	const [deleteTarget, setDeleteTarget] = useState<AdminUser | null>(null);
 	const [revokeInvite, setRevokeInvite] = useState<AdminInvite | null>(null);
 	const [transferTarget, setTransferTarget] = useState<AdminUser | null>(null);
@@ -408,39 +420,61 @@ export function AdminUsersView() {
 					<Modal.Dialog className="sm:max-w-[480px]">
 						<Modal.CloseTrigger />
 						<Modal.Header>
-							<Modal.Heading>邀请已创建</Modal.Heading>
+							<Modal.Heading>
+								{inviteResult?.mode === "temporary_password"
+									? "邀请已创建"
+									: "邀请已发送"}
+							</Modal.Heading>
 							<p className="text-muted text-sm">
-								{inviteResult?.temporaryPassword
+								{inviteResult?.mode === "temporary_password"
 									? "SMTP 不可用，已生成一次性临时密码。新管理员首次登录必须修改密码。"
-									: "邀请邮件已加入发送队列。也可以直接复制下方链接。"}
+									: inviteResult
+										? `已向 ${inviteResult.email} 发送 6 位数字邀请验证码，24 小时内有效。`
+										: ""}
 							</p>
 						</Modal.Header>
 						<Modal.Body className="flex flex-col gap-3">
-							<div className={styles.tokenCard}>
-								<span>
-									{inviteResult?.temporaryPassword ? "临时密码" : "邀请链接"}
-								</span>
-								<div className={styles.tokenValue}>
-									{inviteResult?.temporaryPassword ?? inviteResult?.link}
+							{inviteResult?.mode === "temporary_password" ? (
+								<div className={styles.tokenCard}>
+									<span>临时密码</span>
+									<div className={styles.tokenValue}>
+										{inviteResult.temporaryPassword}
+									</div>
+									<Button
+										onPress={() => {
+											void copy(inviteResult.temporaryPassword, "密码");
+										}}
+										size="sm"
+										variant="secondary"
+									>
+										<Copy className="size-4" />
+										复制
+									</Button>
 								</div>
-								<Button
-									onPress={() => {
-										const value =
-											inviteResult?.temporaryPassword ?? inviteResult?.link;
-										if (value) {
-											void copy(
-												value,
-												inviteResult?.temporaryPassword ? "密码" : "链接",
-											);
-										}
-									}}
-									size="sm"
-									variant="secondary"
-								>
-									<Copy className="size-4" />
-									复制
-								</Button>
-							</div>
+							) : inviteResult ? (
+								<div className={styles.tokenCard}>
+									<span>激活入口地址</span>
+									<div className={styles.tokenValue}>
+										{typeof window === "undefined"
+											? "/invite"
+											: `${window.location.origin}/invite`}
+									</div>
+									<Button
+										onPress={() => {
+											const entryUrl =
+												typeof window === "undefined"
+													? "/invite"
+													: `${window.location.origin}/invite`;
+											void copy(entryUrl, "激活地址");
+										}}
+										size="sm"
+										variant="secondary"
+									>
+										<Copy className="size-4" />
+										复制
+									</Button>
+								</div>
+							) : null}
 						</Modal.Body>
 						<Modal.Footer>
 							<Button slot="close">完成</Button>
@@ -543,7 +577,7 @@ export function AdminUsersView() {
 
 			<ConfirmDialog
 				danger
-				description="撤销后该邀请链接或临时密码将无法使用。"
+				description="撤销后该邀请验证码或临时密码将无法使用。"
 				onConfirm={async () => {
 					if (!revokeInvite) {
 						return;

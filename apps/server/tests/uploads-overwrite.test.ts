@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import type { Context } from "@cloudstorage/api/context";
 import { createFileSpace } from "@cloudstorage/api/file-space";
@@ -51,7 +51,7 @@ function requireValue<T>(value: T | null | undefined, label = "value"): T {
 
 function resolveDatabaseUrl(): string {
 	if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
-	const envPath = join(process.cwd(), "apps/server/.env");
+	const envPath = resolve(import.meta.dirname, "../../../.env");
 	if (existsSync(envPath)) {
 		const text = readFileSync(envPath, "utf8");
 		for (const line of text.split(/\r?\n/)) {
@@ -139,7 +139,6 @@ describe("uploadsRouter overwrite transaction integration", () => {
 			ip: "127.0.0.1",
 			requestId: `req_${randomUUID()}`,
 			env: {
-				APP_URL: "http://localhost:3001",
 				BETTER_AUTH_SECRET: "test-secret",
 				STORAGE_ENCRYPTION_KEY: "test-encryption-key",
 				NODE_ENV: "test",

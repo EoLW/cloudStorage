@@ -122,7 +122,7 @@ export type UploadControllerOptions = {
 	fetch?: typeof globalThis.fetch;
 	handleStore?: UploadHandleStore;
 	leaseStore?: UploadLeaseStore;
-	serverBaseUrl: string;
+	serverBaseUrl: string | (() => string);
 	maxConcurrentUploads?: number;
 	heartbeatIntervalMs?: number;
 	retryDelayBaseMs?: number;
@@ -137,6 +137,7 @@ type Runtime = {
 	file: File | null;
 	handle: FsFileHandle | null;
 	paused: boolean;
+	cancelled: boolean;
 	leaseHeld: boolean;
 	leaseId: string | null;
 	heartbeat: ReturnType<typeof setInterval> | null;
@@ -317,7 +318,7 @@ export class UploadController {
 	private readonly fetchImpl: typeof globalThis.fetch;
 	private readonly handleStore: UploadHandleStore;
 	private readonly leaseStore: UploadLeaseStore;
-	private readonly serverBaseUrl: string;
+	private readonly serverBaseUrlOption: string | (() => string);
 	private readonly heartbeatIntervalMs: number;
 	private readonly retryDelayBaseMs: number;
 	private readonly pumpDelayMs: number;
@@ -336,13 +337,16 @@ export class UploadController {
 	private readonly activeIds = new Set<string>();
 	private readonly cloudParts = new Map<string, CloudPart[]>();
 	private readonly scheduledTimers = new Set<ReturnType<typeof setTimeout>>();
+	private readonly pausePromises = new Map<string, Promise<void>>();
+	private readonly resumePromises = new Map<string, Promise<void>>();
+	private readonly releasePromises = new Map<string, Promise<void>>();
 
 	constructor(options: UploadControllerOptions) {
 		this.api = options.api;
 		this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
 		this.handleStore = options.handleStore ?? createNoopHandleStore();
 		this.leaseStore = options.leaseStore ?? createMemoryLeaseStore();
-		this.serverBaseUrl = options.serverBaseUrl.replace(/\/$/, "");
+		this.serverBaseUrlOption = options.serverBaseUrl;
 		this.maxConcurrentUploads = Math.max(1, options.maxConcurrentUploads ?? 2);
 		this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 30_000;
 		this.retryDelayBaseMs = options.retryDelayBaseMs ?? 600;
@@ -432,6 +436,7 @@ export class UploadController {
 				file: null,
 				handle: null,
 				paused: false,
+				cancelled: false,
 				leaseHeld: false,
 				leaseId: this.leaseStore.get(id),
 				heartbeat: null,
@@ -446,7 +451,10 @@ export class UploadController {
 	}
 
 	private updateSpeed(id: string, uploadedBytes: number): number {
-		const runtime = this.getRuntime(id);
+		const runtime = this.runtimes.get(id);
+		if (!runtime) {
+			return 0;
+		}
 		const now = this.now();
 		if (runtime.lastAt === 0) {
 			runtime.lastAt = now;
@@ -457,10 +465,7 @@ export class UploadController {
 		if (elapsed < 0.5) {
 			return runtime.speed;
 		}
-		const instant = Math.max(
-			0,
-			(uploadedBytes - runtime.lastBytes) / elapsed,
-		);
+		const instant = Math.max(0, (uploadedBytes - runtime.lastBytes) / elapsed);
 		runtime.speed =
 			runtime.speed > 0 ? runtime.speed * 0.65 + instant * 0.35 : instant;
 		runtime.lastAt = now;
@@ -468,37 +473,74 @@ export class UploadController {
 		return runtime.speed;
 	}
 
-	private async releaseLease(id: string) {
-		const runtime = this.getRuntime(id);
+	private async releaseLease(id: string, targetRuntime?: Runtime) {
+		const runtime = targetRuntime ?? this.runtimes.get(id);
+		if (!runtime) {
+			if (this.disposed) {
+				this.leaseStore.set(id, null);
+			}
+			return;
+		}
 		if (runtime.heartbeat) {
 			clearInterval(runtime.heartbeat);
 			runtime.heartbeat = null;
 		}
+		const existing = this.releasePromises.get(id);
+		if (existing) {
+			await existing;
+			return;
+		}
 		if (runtime.leaseHeld) {
 			runtime.leaseHeld = false;
-			try {
-				await this.api.uploads.lease({
-					id,
-					action: "release",
-					leaseId: runtime.leaseId ?? undefined,
-				});
-			} catch {
-				// 租约会在服务端过期。
-			}
+			let promise!: Promise<void>;
+			promise = (async () => {
+				try {
+					await this.api.uploads.lease({
+						id,
+						action: "release",
+						leaseId: runtime.leaseId ?? undefined,
+					});
+				} catch {
+					// 租约会在服务端过期。
+				} finally {
+					runtime.leaseId = null;
+					this.leaseStore.set(id, null);
+					if (this.releasePromises.get(id) === promise) {
+						this.releasePromises.delete(id);
+					}
+				}
+			})();
+			this.releasePromises.set(id, promise);
+			await promise;
+		} else if (runtime.cancelled || this.disposed) {
 			runtime.leaseId = null;
 			this.leaseStore.set(id, null);
 		}
 	}
 
-	private finish(id: string) {
+	private finish(id: string, targetRuntime?: Runtime) {
 		this.activeIds.delete(id);
-		const runtime = this.getRuntime(id);
+		const runtime = targetRuntime ?? this.runtimes.get(id);
+		if (!runtime) {
+			return;
+		}
 		runtime.running = false;
 		runtime.abort = null;
+		if (!this.items.some((item) => item.id === id)) {
+			this.runtimes.delete(id);
+		}
+	}
+
+	private resolveServerBaseUrl(): string {
+		const raw =
+			typeof this.serverBaseUrlOption === "function"
+				? this.serverBaseUrlOption()
+				: this.serverBaseUrlOption;
+		return raw.replace(/\/+$/, "");
 	}
 
 	private dataUrl(path: string): string {
-		return `${this.serverBaseUrl}${path.startsWith("/") ? path : `/${path}`}`;
+		return `${this.resolveServerBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
 	}
 
 	private async uploadLocalChunks({
@@ -634,7 +676,13 @@ export class UploadController {
 			return;
 		}
 		const runtime = this.getRuntime(id);
-		if (runtime.running) {
+		if (
+			runtime.running ||
+			runtime.paused ||
+			runtime.cancelled ||
+			this.pausePromises.has(id) ||
+			this.resumePromises.has(id)
+		) {
 			return;
 		}
 		if (!runtime.file) {
@@ -668,6 +716,26 @@ export class UploadController {
 				action: "acquire",
 				leaseId: desiredLeaseId,
 			});
+			if (
+				abort.signal.aborted ||
+				runtime.paused ||
+				runtime.cancelled ||
+				this.disposed
+			) {
+				if (lease.held) {
+					runtime.leaseHeld = true;
+					runtime.leaseId = lease.leaseId ?? desiredLeaseId;
+					if (!runtime.cancelled && !this.disposed) {
+						this.leaseStore.set(id, runtime.leaseId);
+					} else {
+						this.leaseStore.set(id, null);
+					}
+				} else {
+					runtime.leaseId = null;
+					this.leaseStore.set(id, null);
+				}
+				return;
+			}
 			if (!lease.held) {
 				runtime.leaseId = null;
 				this.leaseStore.set(id, null);
@@ -711,6 +779,9 @@ export class UploadController {
 					offset,
 					signal: abort.signal,
 					onProgress: (uploadedBytes) => {
+						if (abort.signal.aborted || runtime.paused || runtime.cancelled) {
+							return;
+						}
 						const currentSpeed = this.updateSpeed(id, uploadedBytes);
 						this.patchItem(id, {
 							uploadedBytes,
@@ -745,6 +816,9 @@ export class UploadController {
 					offset,
 					signal: abort.signal,
 					onProgress: (uploadedBytes) => {
+						if (abort.signal.aborted || runtime.paused || runtime.cancelled) {
+							return;
+						}
 						const currentSpeed = this.updateSpeed(id, uploadedBytes);
 						this.patchItem(id, {
 							uploadedBytes,
@@ -793,8 +867,8 @@ export class UploadController {
 				message,
 			});
 		} finally {
-			await this.releaseLease(id);
-			this.finish(id);
+			await this.releaseLease(id, runtime);
+			this.finish(id, runtime);
 			if (!this.disposed) {
 				this.pump();
 			}
@@ -810,14 +884,26 @@ export class UploadController {
 			if (this.activeIds.has(item.id)) {
 				continue;
 			}
-			if (item.status === "queued" || item.status === "resuming") {
-				void this.runTask(item.id);
+			if (item.status !== "queued" && item.status !== "resuming") {
+				continue;
 			}
+			const runtime = this.getRuntime(item.id);
+			if (
+				runtime.running ||
+				runtime.paused ||
+				runtime.cancelled ||
+				this.pausePromises.has(item.id) ||
+				this.resumePromises.has(item.id)
+			) {
+				continue;
+			}
+			void this.runTask(item.id);
 		}
 	}
 
 	async restore(options?: { isCancelled?: () => boolean }) {
-		const isCancelled = () => this.disposed || Boolean(options?.isCancelled?.());
+		const isCancelled = () =>
+			this.disposed || Boolean(options?.isCancelled?.());
 		try {
 			const [list, settings] = await Promise.all([
 				this.api.uploads.list(),
@@ -896,15 +982,18 @@ export class UploadController {
 			}
 			runtime.leaseHeld = false;
 			try {
-				void this.fetchImpl(`${this.serverBaseUrl}/rpc/uploads/lease`, {
-					method: "POST",
-					keepalive: true,
-					credentials: "include",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						json: { id, action: "release", leaseId: runtime.leaseId },
-					}),
-				}).catch(() => undefined);
+				void this.fetchImpl(
+					`${this.resolveServerBaseUrl()}/rpc/uploads/lease`,
+					{
+						method: "POST",
+						keepalive: true,
+						credentials: "include",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({
+							json: { id, action: "release", leaseId: runtime.leaseId },
+						}),
+					},
+				).catch(() => undefined);
 			} catch {
 				// 租约会在服务端自动过期。
 			}
@@ -1053,7 +1142,14 @@ export class UploadController {
 	}
 
 	async pause(id: string) {
+		const item = this.items.find((entry) => entry.id === id);
+		if (!item || item.status === "completed" || item.status === "cancelled") {
+			return;
+		}
 		const runtime = this.getRuntime(id);
+		if (runtime.cancelled) {
+			return;
+		}
 		runtime.paused = true;
 		runtime.abort?.abort();
 		if (runtime.heartbeat) {
@@ -1061,52 +1157,165 @@ export class UploadController {
 			runtime.heartbeat = null;
 		}
 		this.activeIds.delete(id);
-		try {
-			await this.releaseLease(id);
-			await this.api.uploads.pause({ id });
-			this.patchItem(id, { status: "paused", speed: 0 });
-		} catch (error) {
-			this.emit({ type: "error", message: formatError(error) });
+
+		const existing = this.pausePromises.get(id);
+		if (existing) {
+			return existing;
 		}
+
+		const pendingResume = this.resumePromises.get(id);
+		let promise!: Promise<void>;
+		promise = (async () => {
+			try {
+				if (pendingResume) {
+					await pendingResume;
+				}
+				await this.releaseLease(id);
+				if (this.disposed || runtime.cancelled) {
+					return;
+				}
+				await this.api.uploads.pause({ id });
+				const current = this.items.find((entry) => entry.id === id);
+				if (
+					!this.disposed &&
+					runtime.paused &&
+					!runtime.cancelled &&
+					current &&
+					current.status !== "completed" &&
+					current.status !== "cancelled"
+				) {
+					this.patchItem(id, { status: "paused", speed: 0 });
+				}
+			} catch (error) {
+				if (runtime.paused && !runtime.cancelled && !this.disposed) {
+					this.emit({ type: "error", message: formatError(error) });
+				}
+			} finally {
+				if (this.pausePromises.get(id) === promise) {
+					this.pausePromises.delete(id);
+				}
+			}
+		})();
+
+		this.pausePromises.set(id, promise);
+		return promise;
 	}
 
 	async resume(id: string) {
-		const runtime = this.getRuntime(id);
-		if (!runtime.file && runtime.handle) {
-			const granted = await this.handleStore.ensureReadPermission(
-				runtime.handle,
-			);
-			if (granted) {
-				try {
-					runtime.file = await runtime.handle.getFile();
-				} catch {
-					runtime.file = null;
-				}
-			}
-		}
-		if (!runtime.file) {
-			this.patchItem(id, {
-				status: "needs-file",
-				error: "请重新选择原文件后继续",
-			});
+		const item = this.items.find((entry) => entry.id === id);
+		if (!item || item.status === "completed" || item.status === "cancelled") {
 			return;
 		}
-		runtime.lastAt = 0;
-		try {
-			await this.api.uploads.resume({ id });
-			this.patchItem(id, { status: "queued", error: null });
-			this.schedulePump(this.pumpDelayMs);
-		} catch (error) {
-			this.emit({ type: "error", message: formatError(error) });
+		const runtime = this.getRuntime(id);
+		if (runtime.cancelled) {
+			return;
 		}
+		runtime.paused = false;
+
+		const pendingPause = this.pausePromises.get(id);
+		if (pendingPause) {
+			await pendingPause;
+		}
+
+		const currentAfterPause = this.items.find((entry) => entry.id === id);
+		if (
+			this.disposed ||
+			runtime.paused ||
+			runtime.cancelled ||
+			!currentAfterPause ||
+			currentAfterPause.status === "completed" ||
+			currentAfterPause.status === "cancelled"
+		) {
+			return;
+		}
+
+		const existingResume = this.resumePromises.get(id);
+		if (existingResume) {
+			return existingResume;
+		}
+
+		let promise!: Promise<void>;
+		promise = (async () => {
+			try {
+				if (!runtime.file && runtime.handle) {
+					const granted = await this.handleStore.ensureReadPermission(
+						runtime.handle,
+					);
+					if (granted) {
+						try {
+							runtime.file = await runtime.handle.getFile();
+						} catch {
+							runtime.file = null;
+						}
+					}
+				}
+				const currentAfterFile = this.items.find((entry) => entry.id === id);
+				if (
+					this.disposed ||
+					runtime.paused ||
+					runtime.cancelled ||
+					!currentAfterFile ||
+					currentAfterFile.status === "completed" ||
+					currentAfterFile.status === "cancelled"
+				) {
+					return;
+				}
+				if (!runtime.file) {
+					this.patchItem(id, {
+						status: "needs-file",
+						error: "请重新选择原文件后继续",
+					});
+					return;
+				}
+				runtime.lastAt = 0;
+				await this.api.uploads.resume({ id });
+				const currentAfterResume = this.items.find((entry) => entry.id === id);
+				if (
+					this.disposed ||
+					runtime.paused ||
+					runtime.cancelled ||
+					!currentAfterResume ||
+					currentAfterResume.status === "completed" ||
+					currentAfterResume.status === "cancelled"
+				) {
+					return;
+				}
+				this.patchItem(id, { status: "queued", error: null });
+				if (this.resumePromises.get(id) === promise) {
+					this.resumePromises.delete(id);
+				}
+				this.schedulePump(this.pumpDelayMs);
+			} catch (error) {
+				if (!runtime.paused && !runtime.cancelled && !this.disposed) {
+					this.emit({ type: "error", message: formatError(error) });
+				}
+			} finally {
+				if (this.resumePromises.get(id) === promise) {
+					this.resumePromises.delete(id);
+				}
+			}
+		})();
+
+		this.resumePromises.set(id, promise);
+		return promise;
 	}
 
 	async cancel(id: string) {
 		const runtime = this.getRuntime(id);
 		runtime.paused = true;
+		runtime.cancelled = true;
 		runtime.abort?.abort();
+		if (runtime.heartbeat) {
+			clearInterval(runtime.heartbeat);
+			runtime.heartbeat = null;
+		}
 		this.activeIds.delete(id);
-		await this.releaseLease(id);
+		await Promise.allSettled([
+			this.pausePromises.get(id),
+			this.resumePromises.get(id),
+		]);
+		await this.releaseLease(id, runtime);
+		this.leaseStore.set(id, null);
 		try {
 			await this.api.uploads.cancel({ id });
 		} catch {
@@ -1114,21 +1323,28 @@ export class UploadController {
 		}
 		await this.handleStore.remove(id);
 		this.cloudParts.delete(id);
-		this.runtimes.delete(id);
 		this.setItems((previous) => previous.filter((item) => item.id !== id));
+		this.runtimes.delete(id);
 		this.emit({ type: "cancelled", taskId: id });
 	}
 
 	async pauseAll() {
-		const targets = this.items.filter((item) =>
-			["queued", "uploading", "resuming", "processing"].includes(item.status),
+		const targets = this.items.filter(
+			(item) =>
+				["queued", "uploading", "resuming", "processing"].includes(
+					item.status,
+				) || this.resumePromises.has(item.id),
 		);
 		await Promise.all(targets.map((item) => this.pause(item.id)));
 	}
 
 	async resumeAll() {
 		const targets = this.items.filter(
-			(item) => item.status === "paused" || item.status === "failed",
+			(item) =>
+				item.status === "paused" ||
+				item.status === "failed" ||
+				Boolean(this.runtimes.get(item.id)?.paused) ||
+				this.pausePromises.has(item.id),
 		);
 		await Promise.all(targets.map((item) => this.resume(item.id)));
 	}
@@ -1139,6 +1355,14 @@ export class UploadController {
 	}
 
 	clearFinished() {
+		for (const item of this.items) {
+			if (item.status === "completed" || item.status === "cancelled") {
+				const runtime = this.runtimes.get(item.id);
+				if (runtime && !runtime.running && !runtime.leaseHeld) {
+					this.runtimes.delete(item.id);
+				}
+			}
+		}
 		this.setItems((previous) =>
 			previous.filter(
 				(item) => item.status !== "completed" && item.status !== "cancelled",
@@ -1147,16 +1371,72 @@ export class UploadController {
 	}
 
 	async replaceFile(id: string, file: File) {
+		const item = this.items.find((entry) => entry.id === id);
+		if (!item || item.status === "completed" || item.status === "cancelled") {
+			return;
+		}
 		const runtime = this.getRuntime(id);
+		if (runtime.cancelled) {
+			return;
+		}
+		runtime.paused = false;
 		runtime.file = file;
 		runtime.lastAt = 0;
 		runtime.speed = 0;
-		this.patchItem(id, { status: "queued", error: null, speed: 0 });
-		try {
-			await this.api.uploads.resume({ id });
-		} catch {
-			// 部分后端在恢复时不需要显式 resume。
+
+		const pendingPause = this.pausePromises.get(id);
+		if (pendingPause) {
+			await pendingPause;
 		}
-		this.schedulePump(this.pumpDelayMs);
+		const pendingResume = this.resumePromises.get(id);
+		if (pendingResume) {
+			await pendingResume;
+		}
+
+		const currentAfterPending = this.items.find((entry) => entry.id === id);
+		if (
+			this.disposed ||
+			runtime.paused ||
+			runtime.cancelled ||
+			!currentAfterPending ||
+			currentAfterPending.status === "completed" ||
+			currentAfterPending.status === "cancelled"
+		) {
+			return;
+		}
+
+		let promise!: Promise<void>;
+		promise = (async () => {
+			try {
+				try {
+					await this.api.uploads.resume({ id });
+				} catch {
+					// 部分后端在恢复时不需要显式 resume。
+				}
+				const currentAfterResume = this.items.find((entry) => entry.id === id);
+				if (
+					this.disposed ||
+					runtime.paused ||
+					runtime.cancelled ||
+					!currentAfterResume ||
+					currentAfterResume.status === "completed" ||
+					currentAfterResume.status === "cancelled"
+				) {
+					return;
+				}
+				this.patchItem(id, { status: "queued", error: null, speed: 0 });
+				if (this.resumePromises.get(id) === promise) {
+					this.resumePromises.delete(id);
+				}
+				this.schedulePump(this.pumpDelayMs);
+			} finally {
+				if (this.resumePromises.get(id) === promise) {
+					this.resumePromises.delete(id);
+				}
+			}
+		})();
+
+		this.resumePromises.set(id, promise);
+		return promise;
 	}
 }

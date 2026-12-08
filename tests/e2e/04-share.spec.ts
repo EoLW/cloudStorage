@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import {
+	API_URL,
 	createFolder,
 	createTextFile,
 	ensureLoggedIn,
@@ -118,7 +119,7 @@ test.describe
 
 			const token = url.split("/s/")[1] as string;
 			const zipResponse = await guest.request.get(
-				`http://localhost:3000/data/shares/${encodeURIComponent(token)}/zip`,
+				`${API_URL}/data/shares/${encodeURIComponent(token)}/zip`,
 			);
 			expect(zipResponse.status()).toBe(200);
 			const zipBody = await zipResponse.body();
@@ -127,7 +128,7 @@ test.describe
 			// 未授权请求不能读取分享内容
 			const anonymous = await browser.newContext();
 			const forbidden = await anonymous.request.get(
-				`http://localhost:3000/data/shares/${encodeURIComponent(token)}/zip`,
+				`${API_URL}/data/shares/${encodeURIComponent(token)}/zip`,
 			);
 			expect(forbidden.status()).toBe(403);
 			await anonymous.close();

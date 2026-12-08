@@ -28,7 +28,8 @@ test.describe
 			await expect(page.getByText("压缩完成")).toBeVisible({ timeout: 60_000 });
 			const zipRow = page.getByLabel("文件列表").getByText(/archive-\d+\.zip/);
 			await expect(zipRow).toBeVisible({ timeout: 20_000 });
-			const zipName = await zipRow.innerText();
+			const zipName = (await zipRow.textContent())?.trim() ?? "";
+			expect(zipName).toMatch(/archive-\d+\.zip/);
 
 			const downloadPromise = page.waitForEvent("download");
 			await page

@@ -2,6 +2,7 @@ import "@fontsource-variable/noto-sans-sc";
 import "@fontsource-variable/jetbrains-mono";
 
 import type { Metadata, Viewport } from "next";
+import { connection } from "next/server";
 
 import "../index.css";
 import Providers from "@/components/providers";
@@ -26,15 +27,19 @@ export const viewport: Viewport = {
 	],
 };
 
-export default function RootLayout({
+export default async function RootLayout({
 	children,
 }: Readonly<{
 	children: React.ReactNode;
 }>) {
+	// 中止预渲染，确保每次请求按当前运行环境动态读取 API_URL。
+	await connection();
+	const apiUrl = (process.env.API_URL ?? "").trim();
+
 	return (
 		<html lang="zh-CN" suppressHydrationWarning>
 			<body className="bg-background text-foreground min-h-svh antialiased">
-				<Providers>{children}</Providers>
+				<Providers apiUrl={apiUrl}>{children}</Providers>
 			</body>
 		</html>
 	);

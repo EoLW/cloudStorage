@@ -18,6 +18,7 @@ import {
 	tempUploadPath,
 } from "@cloudstorage/api/lib/uploads";
 import { createShareAccess } from "@cloudstorage/api/share-access";
+import { normalizeCookieSecure } from "@cloudstorage/auth";
 import {
 	and,
 	eq,
@@ -274,7 +275,9 @@ function shareAccessFor(context: ApiContext) {
 		db: context.db,
 		redis: context.redis,
 		secret: context.env.BETTER_AUTH_SECRET,
-		secureCookie: context.env.NODE_ENV === "production",
+		secureCookie:
+			context.requestSecure ??
+			normalizeCookieSecure(context.env.COOKIE_SECURE) === "true",
 		now: context.now,
 	});
 }

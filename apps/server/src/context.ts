@@ -1,4 +1,5 @@
 import type { Context as ApiContext, ApiUser } from "@cloudstorage/api/context";
+import { normalizeCookieSecure, resolveCookieSecure } from "@cloudstorage/auth";
 import { eq, user } from "@cloudstorage/db";
 import type { Context as HonoContext } from "hono";
 
@@ -59,16 +60,17 @@ export async function createContext({
 		session: (apiUser ? (session as never) : null) ?? null,
 		user: apiUser,
 		requestHeaders: context.req.raw.headers,
+		requestSecure: resolveCookieSecure(context.req.raw, deps.env.COOKIE_SECURE),
 		setCookie: (cookie: string) => {
 			cookies.push(cookie);
 		},
 		ip: clientIp(context),
 		requestId: context.req.header("x-request-id") ?? crypto.randomUUID(),
 		env: {
-			APP_URL: deps.env.APP_URL,
 			BETTER_AUTH_SECRET: deps.env.BETTER_AUTH_SECRET,
 			STORAGE_ENCRYPTION_KEY: deps.env.STORAGE_ENCRYPTION_KEY,
 			NODE_ENV: deps.env.NODE_ENV,
+			COOKIE_SECURE: deps.env.COOKIE_SECURE,
 		},
 		storage: deps.storage,
 		queue: deps.queue,
@@ -97,14 +99,15 @@ export function createUserContext(input: {
 		} as never,
 		user,
 		requestHeaders: input.headers,
+		requestSecure: normalizeCookieSecure(deps.env.COOKIE_SECURE) === "true",
 		setCookie: () => undefined,
 		ip: input.ip ?? "127.0.0.1",
 		requestId: input.requestId ?? crypto.randomUUID(),
 		env: {
-			APP_URL: deps.env.APP_URL,
 			BETTER_AUTH_SECRET: deps.env.BETTER_AUTH_SECRET,
 			STORAGE_ENCRYPTION_KEY: deps.env.STORAGE_ENCRYPTION_KEY,
 			NODE_ENV: deps.env.NODE_ENV,
+			COOKIE_SECURE: deps.env.COOKIE_SECURE,
 		},
 		storage: deps.storage,
 		queue: deps.queue,

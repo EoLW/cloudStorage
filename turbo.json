@@ -47,21 +47,23 @@
 		}
 	},
 	"globalEnv": [
+		"API_INTERNAL_URL",
+		"API_URL",
 		"BETTER_AUTH_SECRET",
-		"BETTER_AUTH_URL",
 		"CI",
+		"COOKIE_SECURE",
 		"CORS_ORIGIN",
 		"DATABASE_URL",
-		"NEXT_PUBLIC_SERVER_URL",
 		"NODE_ENV",
+		"PORT",
 		"REDIS_URL",
 		"STORAGE_ROOT",
 		"STORAGE_ENCRYPTION_KEY",
-		"APP_URL",
 		"VERCEL",
 		"VERCEL_ENV",
 		"VERCEL_PROJECT_PRODUCTION_URL",
 		"VERCEL_URL",
+		"WEB_PORT",
 		"_VARLOCK_ENV_KEY"
 	],
 	"globalDependencies": [".env*", "apps/*/.env*", "packages/*/.env*"]

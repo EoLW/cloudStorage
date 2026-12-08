@@ -75,10 +75,10 @@ export type RedisPort = {
 };
 
 export type ApiEnv = {
-	APP_URL: string;
 	BETTER_AUTH_SECRET: string;
 	STORAGE_ENCRYPTION_KEY: string;
 	NODE_ENV: string;
+	COOKIE_SECURE?: string | boolean;
 };
 
 export type Context = {
@@ -87,6 +87,7 @@ export type Context = {
 	session: Session | null;
 	user: ApiUser | null;
 	requestHeaders: Headers;
+	requestSecure?: boolean;
 	setCookie: (cookie: string) => void;
 	ip: string;
 	requestId: string;

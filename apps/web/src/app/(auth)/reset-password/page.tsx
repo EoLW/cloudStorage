@@ -9,12 +9,12 @@ export const metadata: Metadata = {
 export default async function ResetPasswordPage({
 	searchParams,
 }: {
-	searchParams: Promise<{ token?: string | string[] }>;
+	searchParams: Promise<{ email?: string | string[] }>;
 }) {
 	const params = await searchParams;
-	const tokenValue = Array.isArray(params.token)
-		? params.token[0]
-		: params.token;
+	const emailValue = Array.isArray(params.email)
+		? params.email[0]
+		: params.email;
 
-	return <ResetPasswordForm token={tokenValue ?? ""} />;
+	return <ResetPasswordForm initialEmail={emailValue ?? ""} />;
 }

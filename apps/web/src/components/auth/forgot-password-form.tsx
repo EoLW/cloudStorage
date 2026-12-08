@@ -1,7 +1,7 @@
 "use client";
 
 import { Alert, Button, Input, Label, TextField } from "@heroui/react";
-import { ArrowLeft, MailCheck, Send } from "lucide-react";
+import { ArrowLeft, ArrowRight, MailCheck, Send } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 
@@ -34,24 +34,34 @@ export function ForgotPasswordForm() {
 		}
 	}
 
+	const resetTarget = `/reset-password?email=${encodeURIComponent(email.trim())}`;
+
 	return (
 		<>
 			<AuthNotice
 				message={error}
 				onDismiss={() => setError(null)}
-				title="无法发送重置链接"
+				title="无法发送验证码"
 			/>
 			<AuthShell
 				title="找回密码"
-				description="输入已验证的管理员邮箱，我们会发送 30 分钟内有效的一次性重置链接。"
+				description="输入已验证的管理员邮箱，发送 10 分钟内有效的 6 位数字验证码。"
 				footer={
-					<Link
-						className="text-accent inline-flex w-fit items-center gap-1.5 font-medium hover:underline"
-						href={href("/login")}
-					>
-						<ArrowLeft className="size-3.5" />
-						返回登录
-					</Link>
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<Link
+							className="text-accent inline-flex w-fit items-center gap-1.5 font-medium hover:underline"
+							href={href("/login")}
+						>
+							<ArrowLeft className="size-3.5" />
+							返回登录
+						</Link>
+						<Link
+							className="text-accent font-medium hover:underline"
+							href={href("/reset-password")}
+						>
+							已有验证码？重置密码
+						</Link>
+					</div>
 				}
 			>
 				{sent ? (
@@ -59,12 +69,21 @@ export function ForgotPasswordForm() {
 						<Alert status="success">
 							<Alert.Indicator />
 							<Alert.Content>
-								<Alert.Title>请检查邮箱</Alert.Title>
+								<Alert.Title>验证码已发送</Alert.Title>
 								<Alert.Description>
-									如果该邮箱属于已验证的管理员，重置邮件会在几分钟内送达。为保护账户安全，我们不会提示邮箱是否存在。
+									如果该邮箱属于已验证的管理员，6
+									位数字验证码将在几分钟内送达（10
+									分钟内有效）。为保护账户安全，我们不会提示邮箱是否存在。
 								</Alert.Description>
 							</Alert.Content>
 						</Alert>
+						<Link
+							className="rounded-field bg-accent text-accent-foreground inline-flex h-10 w-full items-center justify-center gap-2 px-4 text-sm font-medium transition-opacity hover:opacity-90"
+							href={href(resetTarget)}
+						>
+							前往输入验证码
+							<ArrowRight className="size-4" />
+						</Link>
 						<Button
 							fullWidth
 							onPress={() => setSent(false)}
@@ -92,7 +111,7 @@ export function ForgotPasswordForm() {
 						</TextField>
 						<Button fullWidth isPending={submitting} type="submit">
 							{submitting ? null : <Send className="size-4" />}
-							{submitting ? "正在发送…" : "发送重置链接"}
+							{submitting ? "正在发送…" : "发送验证码"}
 						</Button>
 						<p className="text-muted text-xs leading-6">
 							如果 SMTP 尚未配置，请联系系统维护人员通过 CLI 重置密码。

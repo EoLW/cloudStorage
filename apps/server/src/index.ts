@@ -5,7 +5,7 @@ import { createServices } from "./services";
 
 const deps = createServices();
 const app = createApp(deps);
-const port = Number(process.env.PORT ?? 3000);
+const port = Number(deps.env.PORT || process.env.PORT || 3000) || 3000;
 
 const server = serve(
 	{

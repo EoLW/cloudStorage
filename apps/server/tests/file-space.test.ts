@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { resolve } from "node:path";
 
 import { createFileSpace } from "@cloudstorage/api/file-space";
 import {
@@ -44,7 +44,7 @@ function requireValue<T>(value: T | null | undefined, label = "value"): T {
 
 function resolveDatabaseUrl(): string {
 	if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
-	const envPath = join(process.cwd(), "apps/server/.env");
+	const envPath = resolve(import.meta.dirname, "../../../.env");
 	if (existsSync(envPath)) {
 		const text = readFileSync(envPath, "utf8");
 		for (const line of text.split(/\r?\n/)) {

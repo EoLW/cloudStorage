@@ -1,13 +1,17 @@
 import { randomBytes } from "node:crypto";
 
 import {
+	generateNumericOtp,
+	hashOtp,
+	OTP_TTL_MS,
+} from "@cloudstorage/api/lib/otp";
+import {
 	adminInvites,
 	createDb,
 	eq,
 	passwordResetTokens,
 	user,
 } from "@cloudstorage/db";
-import { randomToken, sha256Hex } from "@cloudstorage/storage";
 
 import { ENV } from "../src/env.server";
 
@@ -155,49 +159,70 @@ async function main(): Promise<void> {
 			.limit(1);
 		const target = founderRow[0];
 		if (!target) throw new Error("找不到创始人");
-		const resetToken = randomToken(32);
+		const resetId = `prt_${randomBytes(8).toString("hex")}`;
+		const resetCode = generateNumericOtp();
+		const resetNow = new Date();
 		await db.insert(passwordResetTokens).values({
-			id: `prt_${randomBytes(8).toString("hex")}`,
+			id: resetId,
 			userId: target.id,
-			tokenHash: sha256Hex(resetToken),
-			expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+			email: target.email,
+			tokenHash: hashOtp({
+				secret: ENV.BETTER_AUTH_SECRET,
+				purpose: "password_reset",
+				email: target.email,
+				recordId: resetId,
+				code: resetCode,
+			}),
+			expiresAt: new Date(resetNow.getTime() + OTP_TTL_MS.password_reset),
+			createdAt: resetNow,
 		});
 		const anonymous = createClient();
 		await anonymous.rpc("auth/resetPassword", {
-			token: resetToken,
+			email: target.email,
+			code: resetCode,
 			newPassword: "ResetFlow!2345",
 		});
 		await anonymous.rpc("auth/login", {
 			identifier: "endmyworld",
 			password: "ResetFlow!2345",
 		});
-		step("一次性重置令牌修改密码并重新登录");
+		step("一次性重置验证码修改密码并重新登录");
 
 		const reused = await anonymous
 			.rpc("auth/resetPassword", {
-				token: resetToken,
+				email: target.email,
+				code: resetCode,
 				newPassword: "Another!2345",
 			})
 			.then(() => false)
 			.catch(() => true);
-		if (!reused) throw new Error("重置令牌应只能使用一次");
-		step("重置令牌不可重复使用");
+		if (!reused) throw new Error("重置验证码应只能使用一次");
+		step("重置验证码不可重复使用");
 
-		const inviteToken = randomToken(32);
+		const inviteEmailAddr = `accept-${Date.now()}@example.com`;
 		const inviteId = `invite_${randomBytes(8).toString("hex")}`;
+		const inviteCode = generateNumericOtp();
+		const inviteNow = new Date();
 		await db.insert(adminInvites).values({
 			id: inviteId,
-			email: `accept-${Date.now()}@example.com`,
+			email: inviteEmailAddr,
 			name: "邀请接受测试",
-			tokenHash: sha256Hex(inviteToken),
-			expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+			tokenHash: hashOtp({
+				secret: ENV.BETTER_AUTH_SECRET,
+				purpose: "admin_invite",
+				email: inviteEmailAddr,
+				recordId: inviteId,
+				code: inviteCode,
+			}),
+			expiresAt: new Date(inviteNow.getTime() + OTP_TTL_MS.admin_invite),
 			createdById: target.id,
-			createdAt: new Date(),
+			createdAt: inviteNow,
 		});
 		const accepted = await anonymous.rpc<{ user: { username: string } }>(
 			"auth/acceptInvite",
 			{
-				token: inviteToken,
+				email: inviteEmailAddr,
+				code: inviteCode,
 				username: `accepted${Date.now().toString().slice(-5)}`,
 				password: "Accepted!2345",
 				name: "邀请接受测试",

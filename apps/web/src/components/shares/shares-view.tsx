@@ -31,7 +31,7 @@ import { toast } from "sonner";
 import { PasswordField } from "@/components/auth/password-field";
 import { ConfirmDialog } from "@/components/drive/confirm-dialog";
 import { DriveEmpty } from "@/components/drive/drive-empty";
-import { api, errorMessage } from "@/lib/api";
+import { api, errorMessage, resolveSharePageUrl } from "@/lib/api";
 import type { ShareExpiry, ShareInfo } from "@/lib/api-types";
 import { formatDateTime, formatRelativeTime } from "@/lib/format";
 import { recallShareLink, rememberShareLink } from "@/lib/share-link-store";
@@ -256,8 +256,14 @@ export function SharesView() {
 		}
 		const existing = recallShareLink(share.id);
 		if (existing) {
-			await writeClipboard(existing);
-			return;
+			const normalized = resolveSharePageUrl(existing);
+			if (normalized) {
+				if (normalized !== existing) {
+					rememberShareLink(share.id, normalized);
+				}
+				await writeClipboard(normalized);
+				return;
+			}
 		}
 		// 令牌只以哈希保存，历史链接无法恢复；重新生成会立即替换旧链接。
 		const confirmed = window.confirm(
@@ -268,8 +274,9 @@ export function SharesView() {
 		}
 		try {
 			const result = await api.shares.rotateToken({ id: share.id });
-			rememberShareLink(share.id, result.url);
-			await writeClipboard(result.url);
+			const resolvedUrl = resolveSharePageUrl(result.url, result.token);
+			rememberShareLink(share.id, resolvedUrl);
+			await writeClipboard(resolvedUrl);
 			await queryClient.invalidateQueries({ queryKey: ["shares"] });
 		} catch (error) {
 			toast.error(errorMessage(error));

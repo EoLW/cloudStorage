@@ -3,10 +3,10 @@
 	"version": "0.1.0",
 	"private": true,
 	"scripts": {
-		"dev": "next dev --port 3001",
+		"dev": "node scripts/run-next.mjs dev",
 		"build": "tsc -b ../../packages/api && next build",
 		"check-types": "tsc -b ../../packages/api && next typegen && tsc --noEmit",
-		"start": "next start",
+		"start": "node scripts/run-next.mjs start",
 		"env:generate": "varlock codegen"
 	},
 	"dependencies": {

@@ -11,7 +11,13 @@ import { PasswordField } from "@/components/auth/password-field";
 import { api, errorMessage } from "@/lib/api";
 import { href } from "@/lib/href";
 
-export function InviteAcceptForm({ token }: { token: string }) {
+export function InviteAcceptForm({
+	initialEmail = "",
+}: {
+	initialEmail?: string;
+}) {
+	const [email, setEmail] = useState(initialEmail);
+	const [code, setCode] = useState("");
 	const [name, setName] = useState("");
 	const [username, setUsername] = useState("");
 	const [password, setPassword] = useState("");
@@ -23,6 +29,14 @@ export function InviteAcceptForm({ token }: { token: string }) {
 	async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
 		event.preventDefault();
 		setError(null);
+		if (!email.trim()) {
+			setError("请输入受邀邮箱");
+			return;
+		}
+		if (!/^\d{6}$/.test(code.trim())) {
+			setError("请输入 6 位数字验证码");
+			return;
+		}
 		if (!username.trim()) {
 			setError("请输入用户名");
 			return;
@@ -38,7 +52,8 @@ export function InviteAcceptForm({ token }: { token: string }) {
 		setSubmitting(true);
 		try {
 			await api.auth.acceptInvite({
-				token,
+				email: email.trim(),
+				code: code.trim(),
 				username: username.trim(),
 				password,
 				name: name.trim() || undefined,
@@ -55,7 +70,7 @@ export function InviteAcceptForm({ token }: { token: string }) {
 	return (
 		<AuthShell
 			title="接受管理员邀请"
-			description="设置你的用户名和密码。创建后即可进入共享文件空间。"
+			description="输入受邀邮箱与 6 位数字验证码，设置用户名和密码后即可激活账户。"
 			footer={
 				<Link
 					className="text-accent font-medium hover:underline"
@@ -72,14 +87,17 @@ export function InviteAcceptForm({ token }: { token: string }) {
 						<Alert.Content>
 							<Alert.Title>账户已创建</Alert.Title>
 							<Alert.Description>
-								请使用刚设置的用户名和密码登录。
+								使用刚设置的用户名和密码登录。首次登录需按提示修改初始密码。
 							</Alert.Description>
 						</Alert.Content>
 					</Alert>
-					<Button fullWidth onPress={() => (window.location.href = "/login")}>
+					<Link
+						className="rounded-field bg-accent text-accent-foreground inline-flex h-10 w-full items-center justify-center gap-2 px-4 text-sm font-medium transition-opacity hover:opacity-90"
+						href={href("/login")}
+					>
 						<CheckCircle2 className="size-4" />
 						前往登录
-					</Button>
+					</Link>
 				</div>
 			) : (
 				<form className="flex flex-col gap-4" onSubmit={handleSubmit}>
@@ -92,6 +110,30 @@ export function InviteAcceptForm({ token }: { token: string }) {
 							</Alert.Content>
 						</Alert>
 					) : null}
+					<TextField
+						isRequired
+						name="email"
+						type="email"
+						value={email}
+						onChange={setEmail}
+					>
+						<Label>受邀邮箱</Label>
+						<Input
+							autoComplete="email"
+							fullWidth
+							placeholder="name@example.com"
+						/>
+					</TextField>
+					<TextField isRequired name="code" value={code} onChange={setCode}>
+						<Label>邀请验证码</Label>
+						<Input
+							autoComplete="one-time-code"
+							fullWidth
+							inputMode="numeric"
+							maxLength={6}
+							placeholder="输入 6 位数字验证码"
+						/>
+					</TextField>
 					<TextField name="name" value={name} onChange={setName}>
 						<Label>显示名称（可选）</Label>
 						<Input autoComplete="name" fullWidth placeholder="例如：陈远" />

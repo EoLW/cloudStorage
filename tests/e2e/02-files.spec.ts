@@ -97,7 +97,12 @@ test.describe
 
 			// 批量选择与全选
 			await page.goto("/files");
-			await page.getByLabel("全选当前列表").click({ force: true });
+			await expect(
+				page.getByText("说明-改名.txt", { exact: true }),
+			).toBeVisible();
+			const selectAll = page.getByLabel("全选当前列表");
+			await expect(selectAll).toBeEnabled();
+			await selectAll.check();
 			await expect(page.getByText(/已选 \d+ 项/)).toBeVisible();
 			await page.getByRole("button", { name: "取消选择" }).click();
 			await expect(page.getByText(/已选 \d+ 项/)).toHaveCount(0);

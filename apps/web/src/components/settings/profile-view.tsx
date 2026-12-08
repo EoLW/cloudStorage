@@ -10,6 +10,7 @@ import {
 	TextField,
 } from "@heroui/react";
 import { KeyRound, MailCheck, Save, ShieldCheck } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -17,10 +18,12 @@ import { PasswordField } from "@/components/auth/password-field";
 import { useSession } from "@/components/session-provider";
 import { api, errorMessage } from "@/lib/api";
 import { formatDateTime, initialsOf } from "@/lib/format";
+import { href } from "@/lib/href";
 
 import styles from "./settings.module.css";
 
 export function ProfileView() {
+	const router = useRouter();
 	const { user, refresh } = useSession();
 	const [name, setName] = useState("");
 	const [username, setUsername] = useState("");
@@ -29,6 +32,14 @@ export function ProfileView() {
 	const [profileError, setProfileError] = useState<string | null>(null);
 	const [profileNotice, setProfileNotice] = useState<string | null>(null);
 	const [savingProfile, setSavingProfile] = useState(false);
+
+	const [pendingEmail, setPendingEmail] = useState<string | null>(null);
+	const [pendingPasswordForResend, setPendingPasswordForResend] = useState("");
+	const [verificationCode, setVerificationCode] = useState("");
+	const [verifyingEmail, setVerifyingEmail] = useState(false);
+	const [resendingEmail, setResendingEmail] = useState(false);
+	const [verifyError, setVerifyError] = useState<string | null>(null);
+	const [resendCooldown, setResendCooldown] = useState(0);
 
 	const [oldPassword, setOldPassword] = useState("");
 	const [newPassword, setNewPassword] = useState("");
@@ -44,6 +55,16 @@ export function ProfileView() {
 		}
 	}, [user]);
 
+	useEffect(() => {
+		if (resendCooldown <= 0) {
+			return;
+		}
+		const timer = setInterval(() => {
+			setResendCooldown((current) => (current <= 1 ? 0 : current - 1));
+		}, 1000);
+		return () => clearInterval(timer);
+	}, [resendCooldown]);
+
 	if (!user) {
 		return null;
 	}
@@ -52,31 +73,38 @@ export function ProfileView() {
 		event.preventDefault();
 		setProfileError(null);
 		setProfileNotice(null);
-		const identityChanged =
-			username.trim() !== (user?.username ?? "") ||
-			email.trim() !== user?.email;
+		const trimmedUsername = username.trim();
+		const trimmedEmail = email.trim();
+		const normalizedTargetEmail = trimmedEmail.toLowerCase();
+		const usernameChanged = trimmedUsername !== (user?.username ?? "");
+		const emailChanged =
+			normalizedTargetEmail !== (user?.email ?? "").trim().toLowerCase();
+		const identityChanged = usernameChanged || emailChanged;
 		if (identityChanged && !currentPassword) {
 			setProfileError("修改用户名或邮箱需要输入当前密码");
 			return;
 		}
+		const submittedPassword = currentPassword;
 		setSavingProfile(true);
 		try {
 			const result = await api.auth.updateProfile({
 				name: name.trim() || undefined,
-				username:
-					username.trim() !== (user?.username ?? "")
-						? username.trim()
-						: undefined,
-				email: email.trim() !== user?.email ? email.trim() : undefined,
-				currentPassword: identityChanged ? currentPassword : undefined,
+				username: usernameChanged ? trimmedUsername : undefined,
+				email: emailChanged ? trimmedEmail : undefined,
+				currentPassword: identityChanged ? submittedPassword : undefined,
 			});
 			await refresh();
 			setCurrentPassword("");
 			if (result.emailVerificationRequired) {
+				setPendingEmail(normalizedTargetEmail);
+				setPendingPasswordForResend(submittedPassword);
+				setVerificationCode("");
+				setVerifyError(null);
+				setResendCooldown(60);
 				setProfileNotice(
-					"验证邮件已发送到新邮箱。完成验证后，该邮箱才能用于登录和密码找回。",
+					`6 位验证码已发送到 ${normalizedTargetEmail}，10 分钟内有效。`,
 				);
-				toast.success("资料已保存，请查收验证邮件");
+				toast.success("验证码已发送到新邮箱");
 			} else {
 				setProfileNotice("资料已保存");
 				toast.success("资料已保存");
@@ -86,6 +114,73 @@ export function ProfileView() {
 		} finally {
 			setSavingProfile(false);
 		}
+	}
+
+	async function verifyPendingEmail(event: React.FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		if (!pendingEmail) {
+			return;
+		}
+		const code = verificationCode.trim();
+		if (!/^\d{6}$/.test(code)) {
+			setVerifyError("请输入 6 位数字验证码");
+			return;
+		}
+		setVerifyError(null);
+		setVerifyingEmail(true);
+		try {
+			await api.auth.verifyEmail({
+				email: pendingEmail,
+				code,
+			});
+			setPendingEmail(null);
+			setPendingPasswordForResend("");
+			setVerificationCode("");
+			setResendCooldown(0);
+			setProfileNotice(null);
+			toast.success("邮箱已换绑，请使用新邮箱重新登录");
+			await refresh();
+			router.replace(href("/login"));
+		} catch (error) {
+			setVerifyError(errorMessage(error));
+		} finally {
+			setVerifyingEmail(false);
+		}
+	}
+
+	async function resendVerificationCode() {
+		if (!pendingEmail || resendCooldown > 0) {
+			return;
+		}
+		if (!pendingPasswordForResend) {
+			setVerifyError("缺少当前密码，请取消后重新提交新邮箱");
+			return;
+		}
+		setVerifyError(null);
+		setResendingEmail(true);
+		try {
+			await api.auth.updateProfile({
+				email: pendingEmail,
+				currentPassword: pendingPasswordForResend,
+			});
+			setVerificationCode("");
+			setResendCooldown(60);
+			setProfileNotice(`新验证码已发送到 ${pendingEmail}，10 分钟内有效。`);
+			toast.success("新验证码已发送");
+		} catch (error) {
+			setVerifyError(errorMessage(error));
+		} finally {
+			setResendingEmail(false);
+		}
+	}
+
+	function cancelPendingEmail() {
+		setPendingEmail(null);
+		setPendingPasswordForResend("");
+		setVerificationCode("");
+		setVerifyError(null);
+		setResendCooldown(0);
+		setProfileNotice(null);
 	}
 
 	async function savePassword(event: React.FormEvent<HTMLFormElement>) {
@@ -222,6 +317,70 @@ export function ProfileView() {
 						</Button>
 					</div>
 				</form>
+				{pendingEmail ? (
+					<form
+						className={`${styles.tokenCard} ${styles.form}`}
+						onSubmit={verifyPendingEmail}
+					>
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<strong className="text-sm font-medium">
+								验证新邮箱：{pendingEmail}
+							</strong>
+							<span className={styles.meta}>完成换绑后需重新登录</span>
+						</div>
+						{verifyError ? (
+							<Alert status="danger">
+								<Alert.Indicator />
+								<Alert.Content>
+									<Alert.Title>验证失败</Alert.Title>
+									<Alert.Description>{verifyError}</Alert.Description>
+								</Alert.Content>
+							</Alert>
+						) : null}
+						<TextField
+							isRequired
+							name="verificationCode"
+							value={verificationCode}
+							onChange={setVerificationCode}
+						>
+							<Label>邮箱验证码</Label>
+							<Input
+								autoComplete="one-time-code"
+								fullWidth
+								inputMode="numeric"
+								maxLength={6}
+								placeholder="输入 6 位数字验证码"
+							/>
+						</TextField>
+						<div className={styles.formFooter}>
+							<Button
+								isDisabled={verifyingEmail || resendingEmail}
+								onPress={cancelPendingEmail}
+								variant="ghost"
+							>
+								取消
+							</Button>
+							<Button
+								isDisabled={
+									resendCooldown > 0 ||
+									resendingEmail ||
+									!pendingPasswordForResend
+								}
+								isPending={resendingEmail}
+								onPress={() => void resendVerificationCode()}
+								variant="secondary"
+							>
+								{resendCooldown > 0
+									? `重新发送 (${resendCooldown}s)`
+									: "重新发送"}
+							</Button>
+							<Button isPending={verifyingEmail} type="submit">
+								<MailCheck className="size-4" />
+								{verifyingEmail ? "正在验证…" : "确认换绑"}
+							</Button>
+						</div>
+					</form>
+				) : null}
 			</div>
 
 			<div className={styles.panel}>

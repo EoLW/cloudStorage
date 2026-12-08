@@ -10,6 +10,13 @@ import {
 } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import { resolveApiInternalUrl } from "@/lib/api-proxy";
+import {
+	getApiBaseUrl,
+	getRuntimeApiUrl,
+	normalizeConfiguredApiUrl,
+} from "@/lib/runtime-config";
+
 export function createQueryClient() {
 	return new QueryClient({
 		queryCache: new QueryCache({
@@ -38,12 +45,24 @@ export function getQueryClient() {
 	return browserQueryClient;
 }
 
-const serverUrl = (
-	process.env.NEXT_PUBLIC_SERVER_URL ?? "http://localhost:3000"
-).replace(/\/$/, "");
-
 export const link = new RPCLink({
-	url: `${serverUrl}/rpc`,
+	url: () => {
+		if (typeof window === "undefined") {
+			const configured =
+				getRuntimeApiUrl() ||
+				normalizeConfiguredApiUrl(
+					typeof process !== "undefined" ? process.env.API_URL : "",
+				);
+			if (
+				configured.startsWith("http://") ||
+				configured.startsWith("https://")
+			) {
+				return `${configured}/rpc`;
+			}
+			return `${resolveApiInternalUrl()}/rpc`;
+		}
+		return `${getApiBaseUrl()}/rpc`;
+	},
 	fetch(url, options) {
 		return fetch(url, {
 			...options,

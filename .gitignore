@@ -12,6 +12,9 @@ build
 # Local file space
 storage/
 
+# Installation lock
+install.lock
+
 # Generated files
 apps/web/src/routeTree.gen.ts
 local.db

@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { expect, test } from "@playwright/test";
 
-import { createFolder, ensureLoggedIn, openFolder } from "./helpers";
+import { API_URL, createFolder, ensureLoggedIn, openFolder } from "./helpers";
 
 const FIXTURES = join(process.cwd(), "test-results", "fixtures");
 const BIG_FILE = join(FIXTURES, "big-upload.bin");
@@ -57,7 +57,9 @@ test.describe
 			await expect(panel.getByLabel("整体上传进度")).toBeVisible();
 
 			await panel.getByLabel("暂停全部").click();
-			await expect(panel.getByText(/已暂停|上传中/).first()).toBeVisible();
+			await expect(
+				panel.getByText("已暂停", { exact: true }).first(),
+			).toBeVisible({ timeout: 20_000 });
 
 			await panel.getByLabel("继续全部").click();
 			await expect(panel.getByText("上传完成", { exact: true })).toBeVisible({
@@ -107,7 +109,7 @@ test.describe
 			let thumbnailSize = 0;
 			for (let attempt = 0; attempt < 15; attempt += 1) {
 				const response = await page.request.get(
-					`http://localhost:3000/data/nodes/${nodeId}/thumbnail`,
+					`${API_URL}/data/nodes/${nodeId}/thumbnail`,
 				);
 				if (response.ok()) {
 					thumbnailSize = (await response.body()).byteLength;

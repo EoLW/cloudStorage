@@ -1,47 +1,17 @@
 "use client";
 
-import { Alert, Button, Spinner } from "@heroui/react";
+import { Alert } from "@heroui/react";
 import { ArrowLeft, MailCheck } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
 
 import { AuthShell } from "@/components/auth/auth-shell";
-import { api, errorMessage } from "@/lib/api";
 import { href } from "@/lib/href";
 
-type State =
-	| { status: "loading" }
-	| { status: "success" }
-	| { status: "error"; message: string };
-
-export function VerifyEmailResult({ token }: { token: string }) {
-	const [state, setState] = useState<State>({ status: "loading" });
-	const started = useRef(false);
-
-	useEffect(() => {
-		if (started.current) {
-			return;
-		}
-		started.current = true;
-		if (!token) {
-			setState({
-				status: "error",
-				message: "缺少验证令牌，请重新打开邮件中的链接。",
-			});
-			return;
-		}
-		api.auth
-			.verifyEmail({ token })
-			.then(() => setState({ status: "success" }))
-			.catch((error: unknown) =>
-				setState({ status: "error", message: errorMessage(error) }),
-			);
-	}, [token]);
-
+export function VerifyEmailResult() {
 	return (
 		<AuthShell
 			title="验证邮箱"
-			description="验证成功后，该邮箱可以用于登录和密码找回。"
+			description="邮箱验证已改为在个人资料设置页输入 6 位数字验证码。"
 			footer={
 				<Link
 					className="text-accent inline-flex w-fit items-center gap-1.5 font-medium hover:underline"
@@ -52,36 +22,25 @@ export function VerifyEmailResult({ token }: { token: string }) {
 				</Link>
 			}
 		>
-			{state.status === "loading" ? (
-				<div className="border-border bg-surface-secondary text-muted flex items-center gap-3 rounded-xl border px-4 py-6 text-sm">
-					<Spinner size="sm" />
-					正在验证邮箱…
-				</div>
-			) : state.status === "success" ? (
-				<div className="flex flex-col gap-4">
-					<Alert status="success">
-						<Alert.Indicator />
-						<Alert.Content>
-							<Alert.Title>邮箱已验证</Alert.Title>
-							<Alert.Description>
-								现在可以使用该邮箱登录或接收密码重置邮件。
-							</Alert.Description>
-						</Alert.Content>
-					</Alert>
-					<Button fullWidth onPress={() => (window.location.href = "/login")}>
-						<MailCheck className="size-4" />
-						前往登录
-					</Button>
-				</div>
-			) : (
-				<Alert status="danger">
+			<div className="flex flex-col gap-4">
+				<Alert status="accent">
 					<Alert.Indicator />
 					<Alert.Content>
-						<Alert.Title>验证失败</Alert.Title>
-						<Alert.Description>{state.message}</Alert.Description>
+						<Alert.Title>邮箱验证方式已更新</Alert.Title>
+						<Alert.Description>
+							旧邮箱验证链接已停用。前往个人资料设置页发起换绑并输入 6
+							位数字验证码即可完成验证。
+						</Alert.Description>
 					</Alert.Content>
 				</Alert>
-			)}
+				<Link
+					className="rounded-field bg-accent text-accent-foreground inline-flex h-10 w-full items-center justify-center gap-2 px-4 text-sm font-medium transition-opacity hover:opacity-90"
+					href={href("/settings/profile")}
+				>
+					<MailCheck className="size-4" />
+					前往个人资料设置
+				</Link>
+			</div>
 		</AuthShell>
 	);
 }

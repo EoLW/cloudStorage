@@ -13,7 +13,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 
-import { api, serverBaseUrl } from "@/lib/api";
+import { api, getApiBaseUrl } from "@/lib/api";
 import type { DirectorySelection } from "@/lib/fs-access";
 import {
 	type ConflictPolicy,
@@ -108,9 +108,7 @@ export function UploadProvider({ children }: { children: React.ReactNode }) {
 					toast.info(`已跳过 ${event.count} 个同名文件`);
 					break;
 				case "conflicts":
-					toast.warning(
-						`${event.count} 个同名文件未创建任务，请调整冲突策略`,
-					);
+					toast.warning(`${event.count} 个同名文件未创建任务，请调整冲突策略`);
 					break;
 				case "quota-exceeded":
 					toast.error(event.message);
@@ -141,7 +139,7 @@ export function UploadProvider({ children }: { children: React.ReactNode }) {
 		() =>
 			new UploadController({
 				api,
-				serverBaseUrl,
+				serverBaseUrl: getApiBaseUrl,
 				handleStore: createBrowserHandleStore(),
 				leaseStore: createSessionLeaseStore(),
 				onEvent: (event) => handleEventRef.current(event),

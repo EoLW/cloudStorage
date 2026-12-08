@@ -1,6 +1,6 @@
 "use client";
 
-import { Alert, Button } from "@heroui/react";
+import { Alert, Button, Input, Label, TextField } from "@heroui/react";
 import { ArrowLeft, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
@@ -11,7 +11,13 @@ import { PasswordField } from "@/components/auth/password-field";
 import { api, errorMessage } from "@/lib/api";
 import { href } from "@/lib/href";
 
-export function ResetPasswordForm({ token }: { token: string }) {
+export function ResetPasswordForm({
+	initialEmail = "",
+}: {
+	initialEmail?: string;
+}) {
+	const [email, setEmail] = useState(initialEmail);
+	const [code, setCode] = useState("");
 	const [password, setPassword] = useState("");
 	const [confirmPassword, setConfirmPassword] = useState("");
 	const [error, setError] = useState<string | null>(null);
@@ -21,6 +27,14 @@ export function ResetPasswordForm({ token }: { token: string }) {
 	async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
 		event.preventDefault();
 		setError(null);
+		if (!email.trim()) {
+			setError("请输入管理员邮箱");
+			return;
+		}
+		if (!/^\d{6}$/.test(code.trim())) {
+			setError("请输入 6 位数字验证码");
+			return;
+		}
 		if (password.length < 8) {
 			setError("新密码至少 8 个字符");
 			return;
@@ -31,7 +45,11 @@ export function ResetPasswordForm({ token }: { token: string }) {
 		}
 		setSubmitting(true);
 		try {
-			await api.auth.resetPassword({ token, newPassword: password });
+			await api.auth.resetPassword({
+				email: email.trim(),
+				code: code.trim(),
+				newPassword: password,
+			});
 			setDone(true);
 			toast.success("密码已重置");
 		} catch (submitError) {
@@ -43,41 +61,42 @@ export function ResetPasswordForm({ token }: { token: string }) {
 
 	return (
 		<AuthShell
-			title="设置新密码"
-			description="重置成功后，该账户在其他设备上的所有会话都会失效。"
+			title="重置密码"
+			description="输入邮箱与 6 位数字验证码设置新密码。重置后其他设备会话将失效。"
 			footer={
-				<Link
-					className="text-accent inline-flex w-fit items-center gap-1.5 font-medium hover:underline"
-					href={href("/login")}
-				>
-					<ArrowLeft className="size-3.5" />
-					返回登录
-				</Link>
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<Link
+						className="text-accent inline-flex w-fit items-center gap-1.5 font-medium hover:underline"
+						href={href("/login")}
+					>
+						<ArrowLeft className="size-3.5" />
+						返回登录
+					</Link>
+					<Link
+						className="text-accent font-medium hover:underline"
+						href={href("/forgot-password")}
+					>
+						重新发送验证码
+					</Link>
+				</div>
 			}
 		>
-			{!token ? (
-				<Alert status="danger">
-					<Alert.Indicator />
-					<Alert.Content>
-						<Alert.Title>链接无效</Alert.Title>
-						<Alert.Description>
-							缺少重置令牌，请重新发起找回密码请求。
-						</Alert.Description>
-					</Alert.Content>
-				</Alert>
-			) : done ? (
+			{done ? (
 				<div className="flex flex-col gap-4">
 					<Alert status="success">
 						<Alert.Indicator />
 						<Alert.Content>
 							<Alert.Title>密码已更新</Alert.Title>
-							<Alert.Description>请使用新密码登录管理中心。</Alert.Description>
+							<Alert.Description>使用新密码登录管理中心。</Alert.Description>
 						</Alert.Content>
 					</Alert>
-					<Button fullWidth onPress={() => (window.location.href = "/login")}>
+					<Link
+						className="rounded-field bg-accent text-accent-foreground inline-flex h-10 w-full items-center justify-center gap-2 px-4 text-sm font-medium transition-opacity hover:opacity-90"
+						href={href("/login")}
+					>
 						<ShieldCheck className="size-4" />
 						前往登录
-					</Button>
+					</Link>
 				</div>
 			) : (
 				<form className="flex flex-col gap-4" onSubmit={handleSubmit}>
@@ -90,6 +109,30 @@ export function ResetPasswordForm({ token }: { token: string }) {
 							</Alert.Content>
 						</Alert>
 					) : null}
+					<TextField
+						isRequired
+						name="email"
+						type="email"
+						value={email}
+						onChange={setEmail}
+					>
+						<Label>管理员邮箱</Label>
+						<Input
+							autoComplete="email"
+							fullWidth
+							placeholder="name@example.com"
+						/>
+					</TextField>
+					<TextField isRequired name="code" value={code} onChange={setCode}>
+						<Label>6 位验证码</Label>
+						<Input
+							autoComplete="one-time-code"
+							fullWidth
+							inputMode="numeric"
+							maxLength={6}
+							placeholder="输入 6 位数字验证码"
+						/>
+					</TextField>
 					<PasswordField
 						label="新密码"
 						name="password"

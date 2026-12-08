@@ -25,34 +25,33 @@
 
 ## 环境要求
 
-- Bun 1.4.5、Node.js LTS
-- PostgreSQL（默认数据库 `cloudstorage`）
-- Redis
+- **Bun**：`1.4.5`（最低 `>= 1.3`）
+- **Node.js**：推荐 `>= 22 LTS`（`>= 22.18`，生产运行依赖 `varlock` 与 Worker `import.meta.main`；安装器检查下限为 `>= 20`）
+- **PostgreSQL**（默认数据库 `cloudstorage`）
+- **Redis**
+- **PM2**（生产环境后台进程守护：`npm install -g pm2`）
 
 ## 安装
 
 ```bash
-# 安装依赖并生成环境类型
+# 1. 安装工作区依赖（首次克隆必选，同时触发环境类型生成）
 bun install
 
-# 配置 apps/server/.env（DATABASE_URL、REDIS_URL、BETTER_AUTH_SECRET、STORAGE_ENCRYPTION_KEY 等）
-# 检查环境
-bun run setup -- doctor
-
-# 应用迁移并创建默认本地连接与创始人管理员
+# 2. 执行一次性交互式安装（或使用 ./cli.sh install / .\cli.ps1 install）
+# 如已提前执行 bun install，可加 --skip-install 跳过重复依赖安装
 bun run setup -- install
 
-# 或在 Windows 使用 .\cli.ps1 install
+# 3. 安装完成后执行健康巡检
+bun run setup -- doctor
 ```
 
-安装是幂等的：已有管理员、连接和密钥不会被覆盖。首次安装创建：
+**安装**流程说明：
 
-- 用户名 `endmyworld`
-- 初始密码 `12345678`
-- 邮箱 `cyx.emw@qq.com`
-- 首次登录强制修改密码
+- **统一根配置**：全仓统一读取根目录 `.env`（不再使用 `apps/server/.env`）。安装过程会交互采集 PostgreSQL 与 Redis 连接（掩码输入密码、自动 URL 编码并实时探测连通性），自动生成 48 字节安全密钥与带中文注释的根目录 `.env`。
+- **交互与非交互默认值**：交互式终端（TTY 且未传 `--yes`）会提示输入 **创始人管理员** 凭据；传入 `--yes` 或在 CI / 非 TTY 环境下跳过交互，沿用本地默认连接与默认 **创始人管理员**（用户名 `endmyworld`、初始密码 `12345678`、邮箱 `cyx.emw@qq.com`），两种模式均要求首次登录强制修改密码。
+- **防重装门禁与升级**：全部步骤成功后会在根目录生成只读 `install.lock`（`0444`），后续再次运行 `install` 会被拒绝（不提供 `--force`）。版本升级数据库结构请改用 `bun run setup -- migrate`；确需重新安装时须先手动解除只读并删除 `install.lock`。`doctor`、`migrate` 与 `admin:password` 均不受 `install.lock` 阻断。
 
-重置任意管理员密码（同时撤销其会话）：
+重置任意 **管理员** 密码（同时撤销其活跃会话并写入 **审计日志**）：
 
 ```bash
 bun run setup -- admin:password <username>
@@ -66,6 +65,20 @@ bun run dev:worker   # BullMQ Worker（上传后处理、ZIP、邮件、缩略�
 ```
 
 Web 页面位于 http://localhost:3001，API 与 OpenAPI 页面位于 http://localhost:3000/api-reference，健康检查为 http://localhost:3000/health。
+
+## 生产部署
+
+```bash
+# 构建 Web 与 Server 生产产物
+bun run build
+
+# 使用根目录 ecosystem.config.cjs 启动三个单实例 fork 进程
+pm2 start ecosystem.config.cjs
+```
+
+- 进程包括 `cloudstorage-web`（默认 `WEB_PORT=3001`）、`cloudstorage-server`（默认 `PORT=3000`）与 `cloudstorage-worker`，日志输出至 `logs/`。
+- 修改根目录 `.env` 中的 `API_URL`、`API_INTERNAL_URL`、`CORS_ORIGIN`、`COOKIE_SECURE`、`PORT` 或 `WEB_PORT` 后，只需 `pm2 restart ecosystem.config.cjs` 即可生效，无需重新构建前端。
+- 完整的 PM2 运维命令、无域名直连模式与生产 Nginx 反向代理（`/api/` 去前缀与 `/webdav` 直通）配置请阅读 [docs/deployment.md](./docs/deployment.md)。
 
 ## 验证
 
@@ -84,16 +97,24 @@ E2E 会重置测试数据库中的文件空间与创始人密码（`E2eReset1234
 ```
 cloudstorage/
 ├── apps/
-│   ├── web/        # Next.js 管理中心与公开分享页
-│   └── server/     # Hono API、数据面、WebDAV、Worker、CLI
+│   ├── web/               # Next.js 管理中心与公开分享页
+│   └── server/            # Hono API、数据面、WebDAV、Worker、CLI
 ├── packages/
-│   ├── api/        # oRPC 路由与领域规则
-│   ├── auth/       # Better Auth 配置
-│   ├── db/         # Drizzle schema 与迁移
-│   ├── storage/    # 存储适配器、加密、哈希与对象键
-│   └── ui/         # 主题、设计令牌与共享样式
-├── tests/e2e/      # Playwright 场景
-└── storage/        # 本地存储根目录（git 忽略）
+│   ├── api/               # oRPC 路由与领域规则
+│   ├── auth/              # Better Auth 配置
+│   ├── db/                # Drizzle schema 与迁移
+│   ├── storage/           # 存储适配器、加密、哈希与对象键
+│   └── ui/                # 主题、设计令牌与共享样式
+├── docs/                  # 生产部署指南与架构决策记录（ADR）
+├── tests/e2e/             # Playwright 场景
+├── ecosystem.config.cjs   # PM2 单节点三进程编排配置
+├── cli.sh                 # Linux/macOS CLI 入口
+├── cli.ps1                # Windows PowerShell CLI 入口
+├── .env.schema            # 全仓共享环境变量 Schema
+├── .env                   # 单一根目录环境变量配置（git 忽略，由 install 生成）
+├── install.lock           # 只读安装锁定文件（git 忽略，由 install 生成）
+├── logs/                  # PM2 运行日志目录（git 忽略）
+└── storage/               # 本地存储根目录（git 忽略）
 ```
 
 ## 说明

@@ -725,6 +725,7 @@ export function FileBrowser({
 					<SelectionCheckbox
 						ariaLabel="全选当前列表"
 						checked={allSelected}
+						disabled={items.length === 0}
 						indeterminate={someSelected}
 						onChange={selectAll}
 					/>

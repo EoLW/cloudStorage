@@ -120,14 +120,12 @@ function createMockApi(overrides?: {
 			complete: vi.fn(async (input) => ({
 				node: { name: `completed-${input.id}` },
 			})),
-			presign: vi.fn(
-				async (input: { id: string; partNumbers: number[] }) => ({
-					parts: input.partNumbers.map((partNumber: number) => ({
-						partNumber,
-						url: `https://s3.example.test/${input.id}/part-${partNumber}`,
-					})),
-				}),
-			),
+			presign: vi.fn(async (input: { id: string; partNumbers: number[] }) => ({
+				parts: input.partNumbers.map((partNumber: number) => ({
+					partNumber,
+					url: `https://s3.example.test/${input.id}/part-${partNumber}`,
+				})),
+			})),
 			completeCloud: vi.fn(async (input) => ({
 				node: { name: `cloud-${input.id}` },
 			})),
@@ -184,24 +182,26 @@ describe("UploadController", () => {
 		const chunkOffsets: number[] = [];
 		let failSecondChunkOnce = true;
 
-		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-			const url = new URL(String(input));
-			const offset = Number(url.searchParams.get("offset"));
-			chunkOffsets.push(offset);
-			if (offset === 4 && failSecondChunkOnce) {
-				failSecondChunkOnce = false;
-				return new Response("temporary error", { status: 502 });
-			}
-			const body = init?.body as Blob;
-			const nextOffset = offset + body.size;
-			return new Response(
-				JSON.stringify({
-					uploadedBytes: nextOffset,
-					completed: nextOffset >= file.size,
-				}),
-				{ status: 200, headers: { "Content-Type": "application/json" } },
-			);
-		}) as unknown as typeof globalThis.fetch;
+		const fetchMock = vi.fn(
+			async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = new URL(String(input));
+				const offset = Number(url.searchParams.get("offset"));
+				chunkOffsets.push(offset);
+				if (offset === 4 && failSecondChunkOnce) {
+					failSecondChunkOnce = false;
+					return new Response("temporary error", { status: 502 });
+				}
+				const body = init?.body as Blob;
+				const nextOffset = offset + body.size;
+				return new Response(
+					JSON.stringify({
+						uploadedBytes: nextOffset,
+						completed: nextOffset >= file.size,
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			},
+		) as unknown as typeof globalThis.fetch;
 
 		const handleStore = createMemoryHandleStore();
 		const leaseStore = createMemoryLeaseStore();
@@ -401,31 +401,33 @@ describe("UploadController", () => {
 			},
 		});
 
-		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-			const url = new URL(String(input));
-			const offset = Number(url.searchParams.get("offset"));
-			const body = init?.body as Blob;
+		const fetchMock = vi.fn(
+			async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = new URL(String(input));
+				const offset = Number(url.searchParams.get("offset"));
+				const body = init?.body as Blob;
 
-			if (offset === 4 && pauseFirstChunk) {
-				pauseFirstChunk = false;
-				chunkStarted();
-				await new Promise<void>((resolve, reject) => {
-					resolveChunkGate = resolve;
-					init?.signal?.addEventListener("abort", () => {
-						reject(new DOMException("aborted", "AbortError"));
+				if (offset === 4 && pauseFirstChunk) {
+					pauseFirstChunk = false;
+					chunkStarted();
+					await new Promise<void>((resolve, reject) => {
+						resolveChunkGate = resolve;
+						init?.signal?.addEventListener("abort", () => {
+							reject(new DOMException("aborted", "AbortError"));
+						});
 					});
-				});
-			}
+				}
 
-			uploadedOnServer = offset + body.size;
-			return new Response(
-				JSON.stringify({
-					uploadedBytes: uploadedOnServer,
-					completed: uploadedOnServer >= file.size,
-				}),
-				{ status: 200, headers: { "Content-Type": "application/json" } },
-			);
-		}) as unknown as typeof globalThis.fetch;
+				uploadedOnServer = offset + body.size;
+				return new Response(
+					JSON.stringify({
+						uploadedBytes: uploadedOnServer,
+						completed: uploadedOnServer >= file.size,
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			},
+		) as unknown as typeof globalThis.fetch;
 
 		const handleStore = createMemoryHandleStore();
 		const controller = new UploadController({
@@ -602,7 +604,7 @@ describe("UploadController", () => {
 
 		expect(beaconCalls).toHaveLength(1);
 		expect(beaconCalls[0]?.url).toBe("http://localhost:3000/rpc/uploads/lease");
-		expect(JSON.parse(beaconCalls[0]!.body)).toEqual({
+		expect(JSON.parse(beaconCalls[0]?.body ?? "{}")).toEqual({
 			json: { id: "hb-1", action: "release", leaseId: "lease-hb" },
 		});
 		controllerHb.dispose();
@@ -639,18 +641,20 @@ describe("UploadController", () => {
 			},
 		});
 
-		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-			const url = new URL(String(input));
-			const offset = Number(url.searchParams.get("offset"));
-			const body = init?.body as Blob;
-			return new Response(
-				JSON.stringify({
-					uploadedBytes: offset + body.size,
-					completed: true,
-				}),
-				{ status: 200, headers: { "Content-Type": "application/json" } },
-			);
-		}) as unknown as typeof globalThis.fetch;
+		const fetchMock = vi.fn(
+			async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = new URL(String(input));
+				const offset = Number(url.searchParams.get("offset"));
+				const body = init?.body as Blob;
+				return new Response(
+					JSON.stringify({
+						uploadedBytes: offset + body.size,
+						completed: true,
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			},
+		) as unknown as typeof globalThis.fetch;
 
 		const controller = new UploadController({
 			api,
@@ -694,19 +698,21 @@ describe("UploadController", () => {
 		const resolvers: (() => void)[] = [];
 
 		const api = createMockApi();
-		const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-			inFlight += 1;
-			peakInFlight = Math.max(peakInFlight, inFlight);
-			const body = init?.body as Blob;
-			await new Promise<void>((resolve) => {
-				resolvers.push(resolve);
-			});
-			inFlight -= 1;
-			return new Response(
-				JSON.stringify({ uploadedBytes: body.size, completed: true }),
-				{ status: 200, headers: { "Content-Type": "application/json" } },
-			);
-		}) as unknown as typeof globalThis.fetch;
+		const fetchMock = vi.fn(
+			async (_input: RequestInfo | URL, init?: RequestInit) => {
+				inFlight += 1;
+				peakInFlight = Math.max(peakInFlight, inFlight);
+				const body = init?.body as Blob;
+				await new Promise<void>((resolve) => {
+					resolvers.push(resolve);
+				});
+				inFlight -= 1;
+				return new Response(
+					JSON.stringify({ uploadedBytes: body.size, completed: true }),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			},
+		) as unknown as typeof globalThis.fetch;
 
 		const controller = new UploadController({
 			api,
@@ -737,11 +743,384 @@ describe("UploadController", () => {
 		resolvers.shift()?.();
 		resolvers.shift()?.();
 		await waitFor(() =>
-			controller.getSnapshot().items.every((item) => item.status === "completed"),
+			controller
+				.getSnapshot()
+				.items.every((item) => item.status === "completed"),
 		);
 
 		expect(peakInFlight).toBe(2);
 		expect(controller.getSnapshot().overall.completed).toBe(4);
+		controller.dispose();
+	});
+
+	it("快速连续调用 pauseAll 与 resumeAll 时严格串行化服务端状态迁移，不遗留已暂停任务", async () => {
+		const files = [
+			createTestFile("AAAA1111", "race-1.bin"),
+			createTestFile("BBBB2222", "race-2.bin"),
+			createTestFile("CCCC3333", "race-3.bin"),
+		];
+		const uploadedOnServer = new Map<string, number>();
+		const rpcOrder: string[] = [];
+		const pauseGates = new Map<string, () => void>();
+		const leaseReleaseGates = new Map<string, () => void>();
+		let holdReleaseAndPause = true;
+		let activeFetchCount = 0;
+
+		let twoUploading!: () => void;
+		const twoUploadingPromise = new Promise<void>((resolve) => {
+			twoUploading = resolve;
+		});
+
+		const api = createMockApi({
+			uploads: {
+				lease: vi.fn(async (input) => {
+					if (input.action === "acquire") {
+						return {
+							held: true,
+							leaseId: `lease-${input.id}`,
+							uploadedBytes: uploadedOnServer.get(input.id) ?? 0,
+						};
+					}
+					if (input.action === "release" && holdReleaseAndPause) {
+						await new Promise<void>((resolve) => {
+							leaseReleaseGates.set(input.id, resolve);
+						});
+						rpcOrder.push(`lease-release:${input.id}`);
+					}
+					return { held: true, leaseId: input.leaseId };
+				}),
+				pause: vi.fn(async ({ id }) => {
+					if (holdReleaseAndPause) {
+						await new Promise<void>((resolve) => {
+							pauseGates.set(id, resolve);
+						});
+					}
+					rpcOrder.push(`pause:${id}`);
+					return { ok: true };
+				}),
+				resume: vi.fn(async ({ id }) => {
+					rpcOrder.push(`resume:${id}`);
+					return { ok: true };
+				}),
+			},
+		});
+
+		const fetchMock = vi.fn(
+			async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = new URL(String(input));
+				const taskId = url.pathname.split("/")[3] ?? "unknown";
+				const offset = Number(url.searchParams.get("offset"));
+				const body = init?.body as Blob;
+
+				if (holdReleaseAndPause) {
+					activeFetchCount += 1;
+					if (activeFetchCount === 2) {
+						twoUploading();
+					}
+					await new Promise<void>((_resolve, reject) => {
+						init?.signal?.addEventListener("abort", () => {
+							reject(new DOMException("aborted", "AbortError"));
+						});
+					});
+				}
+
+				const nextOffset = offset + body.size;
+				uploadedOnServer.set(taskId, nextOffset);
+				return new Response(
+					JSON.stringify({
+						uploadedBytes: nextOffset,
+						completed: nextOffset >= 8,
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			},
+		) as unknown as typeof globalThis.fetch;
+
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			serverBaseUrl: "http://localhost:3000",
+			maxConcurrentUploads: 2,
+			pumpDelayMs: 0,
+			retryDelayBaseMs: 0,
+		});
+
+		await controller.enqueueSelection(
+			{
+				files: files.map((file) => ({ file, path: file.name })),
+				folders: [],
+			},
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await twoUploadingPromise;
+		await waitFor(
+			() =>
+				controller.getSnapshot().items.filter((i) => i.status === "uploading")
+					.length === 2,
+		);
+
+		// 立即连续触发 pauseAll() 与 resumeAll()，此时 lease(release) 与 uploads.pause 均处于挂起状态
+		const pauseAllPromise = controller.pauseAll();
+		await waitFor(() => leaseReleaseGates.size === 2 && pauseGates.size === 1);
+		const resumeAllPromise = controller.resumeAll();
+
+		// 放行挂起的 releaseLease 与 uploads.pause，并允许后续分片正常完成
+		holdReleaseAndPause = false;
+		for (const release of leaseReleaseGates.values()) {
+			release();
+		}
+		for (const release of pauseGates.values()) {
+			release();
+		}
+
+		await Promise.all([pauseAllPromise, resumeAllPromise]);
+
+		await waitFor(() =>
+			controller
+				.getSnapshot()
+				.items.every((item) => item.status === "completed"),
+		);
+
+		const snapshot = controller.getSnapshot();
+		expect(snapshot.items.some((item) => item.status === "paused")).toBe(false);
+		expect(snapshot.overall.completed).toBe(3);
+
+		// 验证每个任务的 pause RPC 均先于对应的 resume RPC 完成
+		for (const taskId of ["task-1", "task-2", "task-3"]) {
+			const pauseIndex = rpcOrder.indexOf(`pause:${taskId}`);
+			const resumeIndex = rpcOrder.indexOf(`resume:${taskId}`);
+			expect(pauseIndex).toBeGreaterThanOrEqual(0);
+			expect(resumeIndex).toBeGreaterThan(pauseIndex);
+		}
+		for (const taskId of ["task-1", "task-2"]) {
+			const releaseIndex = rpcOrder.indexOf(`lease-release:${taskId}`);
+			const pauseIndex = rpcOrder.indexOf(`pause:${taskId}`);
+			expect(releaseIndex).toBeGreaterThanOrEqual(0);
+			expect(pauseIndex).toBeGreaterThan(releaseIndex);
+		}
+
+		controller.dispose();
+	});
+
+	it("acquire 租约在 cancel 之后返回时立即释放服务端租约，不写入 leaseStore 且不残留僵尸 runtime", async () => {
+		const file = createTestFile("01234567", "cancel-acquire.bin");
+		const leaseCalls: Array<{ action: string; leaseId?: string }> = [];
+		let fetchCalls = 0;
+
+		let markAcquireStarted!: () => void;
+		const acquireStarted = new Promise<void>((resolve) => {
+			markAcquireStarted = resolve;
+		});
+		let resolveAcquire!: (value: {
+			held: boolean;
+			leaseId?: string;
+			uploadedBytes?: number;
+		}) => void;
+		const acquireGate = new Promise<{
+			held: boolean;
+			leaseId?: string;
+			uploadedBytes?: number;
+		}>((resolve) => {
+			resolveAcquire = resolve;
+		});
+
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "p4",
+						name: "cancel-acquire.bin",
+						size: file.size,
+						chunkSize: 4,
+					}),
+				})),
+				lease: vi.fn(async (input) => {
+					leaseCalls.push({ action: input.action, leaseId: input.leaseId });
+					if (input.action === "acquire") {
+						markAcquireStarted();
+						return acquireGate;
+					}
+					return { held: false, leaseId: input.leaseId };
+				}),
+			},
+		});
+
+		const fetchMock = vi.fn(async () => {
+			fetchCalls += 1;
+			return new Response(null, { status: 200 });
+		}) as unknown as typeof globalThis.fetch;
+
+		const leaseStore = createMemoryLeaseStore();
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			leaseStore,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+		});
+
+		await controller.enqueueSelection(
+			{ files: [{ file, path: "cancel-acquire.bin" }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await acquireStarted;
+		await controller.cancel("p4");
+
+		expect(controller.getSnapshot().items).toHaveLength(0);
+		expect(leaseStore.get("p4")).toBeNull();
+
+		resolveAcquire({
+			held: true,
+			leaseId: "lease-p4-orphan",
+			uploadedBytes: 0,
+		});
+
+		await waitFor(() => leaseCalls.some((call) => call.action === "release"));
+		await new Promise((resolve) => setTimeout(resolve, 20));
+
+		const internals = controller as unknown as {
+			runtimes: Map<string, unknown>;
+		};
+		expect(fetchCalls).toBe(0);
+		expect(leaseCalls).toEqual([
+			{ action: "acquire", leaseId: expect.any(String) },
+			{ action: "release", leaseId: "lease-p4-orphan" },
+		]);
+		expect(leaseStore.get("p4")).toBeNull();
+		expect(internals.runtimes.has("p4")).toBe(false);
+		expect(controller.getSnapshot().items).toHaveLength(0);
+
+		controller.dispose();
+	});
+
+	it("replaceFile 的 resume RPC 在途时调用 pause 仍严格串行化并收敛为 paused", async () => {
+		const oldFile = createTestFile("OLD1", "replace-race.bin");
+		const newFile = createTestFile("NEW2", "replace-race.bin");
+		const rpcLog: string[] = [];
+		let serverStatus = "queued";
+		let holdFirstUpload = true;
+		let uploadedPayload = "";
+
+		let markUploadStarted!: () => void;
+		const uploadStarted = new Promise<void>((resolve) => {
+			markUploadStarted = resolve;
+		});
+
+		let holdResume = true;
+		let markResumeStarted!: () => void;
+		const resumeStarted = new Promise<void>((resolve) => {
+			markResumeStarted = resolve;
+		});
+		let resolveResume!: () => void;
+		const resumeGate = new Promise<void>((resolve) => {
+			resolveResume = resolve;
+		});
+
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "p5b",
+						name: "replace-race.bin",
+						size: oldFile.size,
+						chunkSize: 4,
+					}),
+				})),
+				pause: vi.fn(async () => {
+					rpcLog.push("pause");
+					serverStatus = "paused";
+					return { ok: true };
+				}),
+				resume: vi.fn(async () => {
+					if (holdResume) {
+						markResumeStarted();
+						await resumeGate;
+					}
+					rpcLog.push("resume");
+					serverStatus = "resuming";
+					return { ok: true };
+				}),
+				complete: vi.fn(async () => ({ node: { name: "replace-race.bin" } })),
+			},
+		});
+
+		const fetchMock = vi.fn(
+			async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = new URL(String(input));
+				const offset = Number(url.searchParams.get("offset"));
+				const body = init?.body as Blob;
+
+				if (holdFirstUpload) {
+					holdFirstUpload = false;
+					markUploadStarted();
+					await new Promise<void>((_resolve, reject) => {
+						init?.signal?.addEventListener("abort", () => {
+							reject(new DOMException("aborted", "AbortError"));
+						});
+					});
+				}
+
+				uploadedPayload = await body.text();
+				const nextOffset = offset + body.size;
+				return new Response(
+					JSON.stringify({
+						uploadedBytes: nextOffset,
+						completed: nextOffset >= newFile.size,
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			},
+		) as unknown as typeof globalThis.fetch;
+
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			retryDelayBaseMs: 0,
+		});
+
+		await controller.enqueueSelection(
+			{ files: [{ file: oldFile, path: "replace-race.bin" }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await uploadStarted;
+		await controller.pause("p5b");
+		expect(controller.getSnapshot().items[0]?.status).toBe("paused");
+
+		const replacePromise = controller.replaceFile("p5b", newFile);
+		await resumeStarted;
+
+		const secondPausePromise = controller.pause("p5b");
+		holdResume = false;
+		resolveResume();
+
+		await Promise.all([replacePromise, secondPausePromise]);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+
+		const internals = controller as unknown as {
+			pausePromises: Map<string, Promise<void>>;
+			resumePromises: Map<string, Promise<void>>;
+		};
+		expect(rpcLog).toEqual(["pause", "resume", "pause"]);
+		expect(rpcLog.at(-1)).toBe("pause");
+		expect(serverStatus).toBe("paused");
+		expect(controller.getSnapshot().items[0]?.status).toBe("paused");
+		expect(internals.resumePromises.size).toBe(0);
+		expect(internals.pausePromises.size).toBe(0);
+
+		// 再次恢复应使用替换后的新文件完成上传
+		await controller.resume("p5b");
+		await waitFor(
+			() => controller.getSnapshot().items[0]?.status === "completed",
+		);
+		expect(uploadedPayload).toBe("NEW2");
+
 		controller.dispose();
 	});
 });

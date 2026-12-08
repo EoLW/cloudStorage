@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { resolve } from "node:path";
 
 import type { RedisPort } from "@cloudstorage/api/context";
 import {
@@ -52,7 +52,7 @@ function requireValue<T>(value: T | null | undefined, label = "value"): T {
 
 function resolveDatabaseUrl(): string {
 	if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
-	const envPath = join(process.cwd(), "apps/server/.env");
+	const envPath = resolve(import.meta.dirname, "../../../.env");
 	if (existsSync(envPath)) {
 		const text = readFileSync(envPath, "utf8");
 		for (const line of text.split(/\r?\n/)) {
@@ -193,13 +193,16 @@ describe("WebDAV & Worker FileSpace integration", () => {
 			env: {
 				DATABASE_URL: "",
 				REDIS_URL: "",
-				APP_URL: "http://localhost:3001",
-				CORS_ORIGIN: "http://localhost:3001",
+				CORS_ORIGIN: "*",
+				COOKIE_SECURE: "auto",
 				BETTER_AUTH_SECRET: "test-secret-key-for-webdav-worker",
-				BETTER_AUTH_URL: "http://localhost:3000",
 				STORAGE_ENCRYPTION_KEY: "test-encryption-key-for-webdav-worker",
 				STORAGE_ROOT: storage.rootDir,
 				NODE_ENV: "test",
+				PORT: "3000",
+				WEB_PORT: "3001",
+				API_URL: "",
+				API_INTERNAL_URL: "http://127.0.0.1:3000",
 			},
 			db,
 			auth: {} as Services["auth"],

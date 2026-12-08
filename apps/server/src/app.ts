@@ -1,6 +1,11 @@
 import { stat } from "node:fs/promises";
 
 import { appRouter } from "@cloudstorage/api/routers/index";
+import {
+	applyCookieSecure,
+	resolveAllowedOrigin,
+	resolveCookieSecure,
+} from "@cloudstorage/auth";
 import { sql } from "@cloudstorage/db";
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import { OpenAPIReferencePlugin } from "@orpc/openapi/plugins";
@@ -32,17 +37,8 @@ export function createApp(deps: Services) {
 	});
 
 	const corsOptions = {
-		origin: (origin: string) => {
-			if (!origin) return origin;
-			const allowed = new Set(
-				[
-					deps.env.CORS_ORIGIN,
-					deps.env.APP_URL,
-					deps.env.BETTER_AUTH_URL,
-				].filter(Boolean),
-			);
-			return allowed.has(origin) ? origin : "";
-		},
+		origin: (origin: string) =>
+			resolveAllowedOrigin(origin, deps.env.CORS_ORIGIN) ?? "",
 		allowMethods: [
 			"GET",
 			"POST",
@@ -88,12 +84,7 @@ export function createApp(deps: Services) {
 
 	app.use("/rpc/*", cors(corsOptions));
 	app.use("/api-reference/*", cors(corsOptions));
-	app.use("/api/auth/*", cors(corsOptions));
 	app.use("/data/*", cors(corsOptions));
-
-	app.on(["POST", "GET"], "/api/auth/*", async (c) =>
-		deps.auth.handler(c.req.raw),
-	);
 
 	registerDataPlane(app, deps);
 
@@ -153,13 +144,17 @@ export function createApp(deps: Services) {
 	app.use("/*", async (c, next) => {
 		const cookies: string[] = [];
 		const context = await createContext({ deps, context: c, cookies });
+		const secureCookies = resolveCookieSecure(
+			c.req.raw,
+			deps.env.COOKIE_SECURE,
+		);
 
 		const rpcResult = await rpcHandler.handle(c.req.raw, {
 			prefix: "/rpc",
 			context,
 		});
 		if (rpcResult.matched) {
-			return withCookies(rpcResult.response, cookies);
+			return withCookies(rpcResult.response, cookies, secureCookies);
 		}
 
 		const openApiResult = await openApiHandler.handle(c.req.raw, {
@@ -167,7 +162,7 @@ export function createApp(deps: Services) {
 			context,
 		});
 		if (openApiResult.matched) {
-			return withCookies(openApiResult.response, cookies);
+			return withCookies(openApiResult.response, cookies, secureCookies);
 		}
 
 		await next();
@@ -195,10 +190,17 @@ export function createApp(deps: Services) {
 	return app;
 }
 
-function withCookies(response: Response, cookies: string[]): Response {
+function withCookies(
+	response: Response,
+	cookies: string[],
+	secure: boolean,
+): Response {
 	if (!cookies.length) return response;
 	const headers = new Headers(response.headers);
-	for (const cookie of cookies) headers.append("set-cookie", cookie);
+	for (const cookie of cookies) {
+		const normalized = applyCookieSecure(cookie, secure);
+		if (normalized) headers.append("set-cookie", normalized);
+	}
 	return new Response(response.body, {
 		status: response.status,
 		statusText: response.statusText,

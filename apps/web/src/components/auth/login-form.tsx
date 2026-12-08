@@ -70,15 +70,26 @@ export function LoginForm({ nextPath }: { nextPath: string }) {
 				description="使用管理员用户名或已验证邮箱登录。仅限受邀请的管理员使用。"
 				footer={
 					<>
-						<span>
-							忘记密码？{" "}
-							<Link
-								className="text-accent font-medium hover:underline"
-								href={href("/forgot-password")}
-							>
-								通过邮箱重置
-							</Link>
-						</span>
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<span>
+								忘记密码？{" "}
+								<Link
+									className="text-accent font-medium hover:underline"
+									href={href("/forgot-password")}
+								>
+									通过邮箱重置
+								</Link>
+							</span>
+							<span>
+								收到邀请？{" "}
+								<Link
+									className="text-accent font-medium hover:underline"
+									href={href("/invite")}
+								>
+									激活账户
+								</Link>
+							</span>
+						</div>
 						<span>无法收到邮件时，请联系维护人员使用 CLI 重置密码。</span>
 					</>
 				}

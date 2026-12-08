@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { ensureLoggedIn } from "./helpers";
+import { API_URL, ensureLoggedIn } from "./helpers";
 
 test.describe
 	.serial("存储、账户与治理", () => {
@@ -129,12 +129,19 @@ test.describe
 				page.getByRole("button", { name: "发送邀请" }).click(),
 			]);
 			const invitePayload = (await inviteResponse.json()) as {
-				json: { temporaryPassword?: string; link?: string };
+				json: {
+					inviteId?: string;
+					temporaryPassword?: string;
+					mode?: string;
+				};
 			};
 			await expect(page.getByText("邀请已创建")).toBeVisible();
 			await expect(page.getByText("临时密码", { exact: true })).toBeVisible();
 			const tempPassword = invitePayload.json.temporaryPassword;
 			expect(tempPassword).toBeTruthy();
+			if (!tempPassword) {
+				throw new Error("未配置 SMTP 时应返回临时密码");
+			}
 			await page.getByRole("button", { name: "完成" }).click();
 			await expect(
 				page.getByRole("row", { name: /e2e-admin@example\.com/ }),
@@ -162,15 +169,16 @@ test.describe
 			await expect(nav.getByRole("link", { name: "成员管理" })).toHaveCount(0);
 			await expect(nav.getByRole("link", { name: "审计日志" })).toHaveCount(0);
 
-			const forbiddenStatus = await adminPage.evaluate(async () => {
-				const response = await fetch("http://localhost:3000/rpc/admin/list", {
+			const adminListUrl = `${API_URL}/rpc/admin/list`;
+			const forbiddenStatus = await adminPage.evaluate(async (url) => {
+				const response = await fetch(url, {
 					method: "POST",
 					credentials: "include",
 					headers: { "Content-Type": "application/json" },
 					body: JSON.stringify({ json: {} }),
 				});
 				return response.status;
-			});
+			}, adminListUrl);
 			expect(forbiddenStatus).toBe(403);
 
 			// 创始人删除该管理员，会话立即失效

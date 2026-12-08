@@ -358,7 +358,10 @@ export const passwordResetTokens = pgTable(
 		userId: text("user_id")
 			.notNull()
 			.references(() => user.id, { onDelete: "cascade" }),
+		email: text("email").notNull(),
 		tokenHash: text("token_hash").notNull(),
+		failedAttempts: integer("failed_attempts").default(0).notNull(),
+		invalidatedAt: timestamp("invalidated_at", { withTimezone: true }),
 		expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 		usedAt: timestamp("used_at", { withTimezone: true }),
 		createdAt: timestamp("created_at", { withTimezone: true })
@@ -366,7 +369,7 @@ export const passwordResetTokens = pgTable(
 			.notNull(),
 	},
 	(table) => [
-		uniqueIndex("password_reset_tokens_hash_idx").on(table.tokenHash),
+		index("password_reset_tokens_email_idx").on(table.email),
 		index("password_reset_tokens_user_idx").on(table.userId),
 	],
 );
@@ -381,6 +384,8 @@ export const emailVerificationTokens = pgTable(
 		email: text("email").notNull(),
 		tokenHash: text("token_hash").notNull(),
 		purpose: text("purpose").default("verify").notNull(),
+		failedAttempts: integer("failed_attempts").default(0).notNull(),
+		invalidatedAt: timestamp("invalidated_at", { withTimezone: true }),
 		expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 		usedAt: timestamp("used_at", { withTimezone: true }),
 		createdAt: timestamp("created_at", { withTimezone: true })
@@ -388,7 +393,10 @@ export const emailVerificationTokens = pgTable(
 			.notNull(),
 	},
 	(table) => [
-		uniqueIndex("email_verification_tokens_hash_idx").on(table.tokenHash),
+		index("email_verification_tokens_email_purpose_idx").on(
+			table.email,
+			table.purpose,
+		),
 		index("email_verification_tokens_user_idx").on(table.userId),
 	],
 );
@@ -400,6 +408,7 @@ export const adminInvites = pgTable(
 		email: text("email").notNull(),
 		name: text("name"),
 		tokenHash: text("token_hash").notNull(),
+		failedAttempts: integer("failed_attempts").default(0).notNull(),
 		acceptedAt: timestamp("accepted_at", { withTimezone: true }),
 		revokedAt: timestamp("revoked_at", { withTimezone: true }),
 		expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
@@ -408,10 +417,7 @@ export const adminInvites = pgTable(
 			.defaultNow()
 			.notNull(),
 	},
-	(table) => [
-		uniqueIndex("admin_invites_token_idx").on(table.tokenHash),
-		index("admin_invites_email_idx").on(table.email),
-	],
+	(table) => [index("admin_invites_email_idx").on(table.email)],
 );
 
 export const archiveTasks = pgTable(

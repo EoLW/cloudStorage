@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-function parseEnvFile(path: string): Record<string, string> {
+export const ROOT_ENV_PATH = resolve(import.meta.dirname, "../../../.env");
+
+export function parseEnvFile(path: string): Record<string, string> {
 	const result: Record<string, string> = {};
 	let content: string;
 	try {
@@ -28,15 +30,24 @@ function parseEnvFile(path: string): Record<string, string> {
 	return result;
 }
 
-const candidates = [
-	resolve(import.meta.dirname, "../.env"),
-	resolve(import.meta.dirname, "../../../.env"),
-];
-
-for (const path of candidates) {
-	if (!existsSync(path)) continue;
-	const values = parseEnvFile(path);
+export function loadEnvFile(
+	envPath: string,
+	targetEnv: Record<string, string | undefined> = process.env,
+): boolean {
+	if (!existsSync(envPath)) return false;
+	const values = parseEnvFile(envPath);
 	for (const [key, value] of Object.entries(values)) {
-		if (process.env[key] === undefined) process.env[key] = value;
+		if (targetEnv[key] === undefined) targetEnv[key] = value;
 	}
+	return true;
 }
+
+export function loadRootEnv(
+	rootDir?: string,
+	targetEnv: Record<string, string | undefined> = process.env,
+): boolean {
+	const envPath = rootDir ? resolve(rootDir, ".env") : ROOT_ENV_PATH;
+	return loadEnvFile(envPath, targetEnv);
+}
+
+loadEnvFile(ROOT_ENV_PATH);

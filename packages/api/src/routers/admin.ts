@@ -17,6 +17,14 @@ import type { Context } from "../context";
 import { founderProcedure } from "../index";
 import { newId, writeAudit } from "../lib/audit";
 import { badRequest, conflict, notFound } from "../lib/errors";
+import {
+	enforceOtpCooldown,
+	generateNumericOtp,
+	hashOtp,
+	invalidatePendingOtps,
+	normalizeOtpEmail,
+	OTP_TTL_MS,
+} from "../lib/otp";
 import { toAdminUser } from "../lib/serialize";
 import { getSmtpSettings, resolveSmtpPassword } from "../lib/settings";
 
@@ -82,7 +90,7 @@ export const adminRouter = {
 			}),
 		)
 		.handler(async ({ input, context }) => {
-			const email = input.email.toLowerCase();
+			const email = normalizeOtpEmail(input.email);
 			const existing = await context.db
 				.select({ id: user.id })
 				.from(user)
@@ -92,67 +100,78 @@ export const adminRouter = {
 
 			const smtp = await getSmtpSettings(context.db);
 			const smtpReady = Boolean(smtp?.host && smtp.fromEmail);
-			const inviteId = newId("invite");
-			const now = new Date();
+			const now = context.now();
 
-			if (smtpReady) {
-				const token = randomToken(32);
-				await context.db.insert(adminInvites).values({
-					id: inviteId,
+			if (smtpReady && smtp) {
+				await enforceOtpCooldown(context.db, {
+					purpose: "admin_invite",
 					email,
-					name: input.name ?? null,
-					tokenHash: sha256Hex(token),
-					expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000),
-					createdById: context.user.id,
-					createdAt: now,
+					now,
 				});
-				const link = `${context.env.APP_URL}/invite/${encodeURIComponent(token)}`;
+				const inviteId = newId("invite");
+				const code = generateNumericOtp();
+				const tokenHash = hashOtp({
+					secret: context.env.BETTER_AUTH_SECRET,
+					purpose: "admin_invite",
+					email,
+					recordId: inviteId,
+					code,
+				});
+				const expiresAt = new Date(now.getTime() + OTP_TTL_MS.admin_invite);
+
 				try {
-					await context.queue.enqueue("mail.send", {
-						to: email,
-						subject: "邀请你加入私人云盘管理",
-						text: `你被邀请成为私人云盘管理员，请在 7 天内打开链接设置账号：${link}`,
-						html: `<p>你被邀请成为私人云盘管理员，请在 7 天内打开链接设置账号：</p><p><a href="${link}">${link}</a></p>`,
-					});
+					await context.mailer.send(
+						{
+							to: email,
+							subject: "邀请你加入私人云盘管理",
+							text: `你被邀请成为私人云盘管理员，请前往 /invite 页面使用当前邮箱和 6 位数字验证码 ${code} 完成账号激活，验证码 24 小时内有效。`,
+							html: `<p>你被邀请成为私人云盘管理员，请前往 <code>/invite</code> 页面使用当前邮箱和以下 6 位数字验证码完成账号激活（24 小时内有效）：</p><p><strong style="font-size:24px;letter-spacing:4px;">${code}</strong></p>`,
+						},
+						{
+							host: smtp.host,
+							port: smtp.port,
+							secure: smtp.secure,
+							user: smtp.user,
+							password: resolveSmtpPassword(
+								smtp,
+								context.env.STORAGE_ENCRYPTION_KEY,
+							),
+							fromEmail: smtp.fromEmail,
+							fromName: smtp.fromName,
+						},
+					);
 				} catch {
-					try {
-						await context.mailer.send(
-							{
-								to: email,
-								subject: "邀请你加入私人云盘管理",
-								text: `请在 7 天内打开链接设置账号：${link}`,
-								html: `<p>请在 7 天内打开链接设置账号：</p><p><a href="${link}">${link}</a></p>`,
-							},
-							{
-								host: smtp?.host ?? "",
-								port: smtp?.port ?? 587,
-								secure: smtp?.secure ?? false,
-								user: smtp?.user ?? "",
-								password: smtp
-									? resolveSmtpPassword(
-											smtp,
-											context.env.STORAGE_ENCRYPTION_KEY,
-										)
-									: "",
-								fromEmail: smtp?.fromEmail ?? "",
-								fromName: smtp?.fromName ?? "",
-							},
-						);
-					} catch {
-						// 邮件失败时回退到临时密码。
-						return issueTemporaryAdmin(context, input, inviteId);
-					}
+					// 邮件失败时回退到临时密码。
+					return issueTemporaryAdmin(context, input, newId("invite"));
 				}
+
+				await context.db.transaction(async (tx) => {
+					await invalidatePendingOtps(tx, {
+						purpose: "admin_invite",
+						email,
+						now,
+					});
+					await tx.insert(adminInvites).values({
+						id: inviteId,
+						email,
+						name: input.name?.trim() || null,
+						tokenHash,
+						expiresAt,
+						createdById: context.user.id,
+						createdAt: now,
+					});
+				});
+
 				await writeAudit(context, {
 					action: "admin.invite",
 					resourceType: "invite",
 					resourceId: inviteId,
 					metadata: { email, mode: "email" },
 				});
-				return { inviteId, link };
+				return { inviteId, mode: "email" as const };
 			}
 
-			return issueTemporaryAdmin(context, input, inviteId);
+			return issueTemporaryAdmin(context, input, newId("invite"));
 		}),
 
 	revokeInvite: founderProcedure
@@ -278,16 +297,21 @@ async function issueTemporaryAdmin(
 	input: { email: string; name?: string },
 	inviteId: string,
 ) {
-	const email = input.email.toLowerCase();
+	const email = normalizeOtpEmail(input.email);
 	const temporaryPassword = randomToken(12);
 	const username = await generateUsername(context, email);
 	const userId = newId("usr");
 	const passwordHash = await hashAuthPassword(temporaryPassword);
-	const now = new Date();
+	const now = context.now();
 	await context.db.transaction(async (tx) => {
+		await invalidatePendingOtps(tx, {
+			purpose: "admin_invite",
+			email,
+			now,
+		});
 		await tx.insert(user).values({
 			id: userId,
-			name: input.name ?? username,
+			name: input.name?.trim() || username,
 			email,
 			emailVerified: true,
 			username,
@@ -310,7 +334,7 @@ async function issueTemporaryAdmin(
 		await tx.insert(adminInvites).values({
 			id: inviteId,
 			email,
-			name: input.name ?? null,
+			name: input.name?.trim() || null,
 			tokenHash: sha256Hex(`temporary:${inviteId}`),
 			acceptedAt: now,
 			expiresAt: now,
@@ -324,7 +348,11 @@ async function issueTemporaryAdmin(
 		resourceId: userId,
 		metadata: { email, mode: "temporary_password", username },
 	});
-	return { inviteId, temporaryPassword, link: context.env.APP_URL };
+	return {
+		inviteId,
+		mode: "temporary_password" as const,
+		temporaryPassword,
+	};
 }
 
 export { and, ne };
