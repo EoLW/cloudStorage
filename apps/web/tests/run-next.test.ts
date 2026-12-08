@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -8,6 +9,7 @@ import {
 	buildChildEnv,
 	buildNextLaunchConfig,
 	hasPositionalDirectoryArg,
+	isDirectCliInvocation,
 	resolveApiInternalUrlForChild,
 	resolveApiPort,
 	resolveWebPort,
@@ -194,5 +196,46 @@ describe("run-next launcher env & port resolution", () => {
 		expect(
 			hasPositionalDirectoryArg(["--hostname", "0.0.0.0", "apps/web"]),
 		).toBe(true);
+	});
+
+	it("recognizes direct execution and PM2 ProcessContainerFork dynamic import via pm_exec_path", () => {
+		const scriptPath = resolve(webAppDir, "scripts/run-next.mjs");
+		const scriptUrl = pathToFileURL(scriptPath).href;
+
+		expect(
+			isDirectCliInvocation({
+				isMain: true,
+				metaUrl: scriptUrl,
+				argv1: "/usr/lib/node_modules/pm2/lib/ProcessContainerFork.js",
+				pmExecPath: undefined,
+			}),
+		).toBe(true);
+
+		expect(
+			isDirectCliInvocation({
+				isMain: false,
+				metaUrl: scriptUrl,
+				argv1: scriptPath,
+				pmExecPath: undefined,
+			}),
+		).toBe(true);
+
+		expect(
+			isDirectCliInvocation({
+				isMain: false,
+				metaUrl: scriptUrl,
+				argv1: "/usr/lib/node_modules/pm2/lib/ProcessContainerFork.js",
+				pmExecPath: scriptPath,
+			}),
+		).toBe(true);
+
+		expect(
+			isDirectCliInvocation({
+				isMain: false,
+				metaUrl: scriptUrl,
+				argv1: "/path/to/vitest/worker.js",
+				pmExecPath: undefined,
+			}),
+		).toBe(false);
 	});
 });

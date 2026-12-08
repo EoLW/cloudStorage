@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { Readable } from "node:stream";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { Context as ApiContext } from "@cloudstorage/api/context";
 import { createFileSpace } from "@cloudstorage/api/file-space";
@@ -781,6 +782,48 @@ async function main(): Promise<void> {
 	process.on("SIGTERM", shutdown);
 }
 
-if (import.meta.main) {
+function toComparableFileUrl(targetPath: string): string {
+	let resolvedPath = resolve(targetPath);
+	try {
+		resolvedPath = realpathSync(resolvedPath);
+	} catch {
+		// 测试或未落盘路径回退使用 resolve 结果
+	}
+	const href = pathToFileURL(resolvedPath).href;
+	return process.platform === "win32" ? href.toLowerCase() : href;
+}
+
+/**
+ * 判断当前模块是否作为进程入口执行（兼容直接运行与 PM2 fork 容器动态 import）
+ */
+export function isWorkerEntrypoint({
+	isMain = import.meta.main,
+	metaUrl = import.meta.url,
+	argv1 = process.argv[1],
+	pmExecPath = process.env.pm_exec_path,
+}: {
+	isMain?: boolean;
+	metaUrl?: string;
+	argv1?: string;
+	pmExecPath?: string;
+} = {}): boolean {
+	if (isMain) {
+		return true;
+	}
+	const modulePath = metaUrl.startsWith("file://")
+		? fileURLToPath(metaUrl)
+		: resolve(metaUrl);
+	const targetUrl = toComparableFileUrl(modulePath);
+	if (argv1 && toComparableFileUrl(argv1) === targetUrl) {
+		return true;
+	}
+	// PM2 fork 模式通过 ProcessContainerFork.js 动态 import() 目标脚本，argv[1] 为 PM2 容器而非脚本本身
+	if (pmExecPath && toComparableFileUrl(pmExecPath) === targetUrl) {
+		return true;
+	}
+	return false;
+}
+
+if (isWorkerEntrypoint()) {
 	void main();
 }

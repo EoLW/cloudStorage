@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -214,18 +214,50 @@ export function buildNextLaunchConfig({
 	};
 }
 
-function isDirectCliInvocation() {
-	if (!process.argv[1]) {
-		return false;
+/**
+ * @param {string} targetPath
+ */
+function toComparableFileUrl(targetPath) {
+	let resolvedPath = resolve(targetPath);
+	try {
+		resolvedPath = realpathSync(resolvedPath);
+	} catch {
+		// 测试或未落盘路径回退使用 resolve 结果
 	}
-	const entryHref = pathToFileURL(resolve(process.argv[1])).href;
-	if (entryHref === import.meta.url) {
+	const href = pathToFileURL(resolvedPath).href;
+	return process.platform === "win32" ? href.toLowerCase() : href;
+}
+
+/**
+ * 判断是否作为 CLI 入口或 PM2 fork 容器主脚本执行
+ * @param {{
+ *   isMain?: boolean;
+ *   metaUrl?: string;
+ *   argv1?: string;
+ *   pmExecPath?: string;
+ * }} [options]
+ */
+export function isDirectCliInvocation({
+	isMain = import.meta.main,
+	metaUrl = import.meta.url,
+	argv1 = process.argv[1],
+	pmExecPath = process.env.pm_exec_path,
+} = {}) {
+	if (isMain) {
 		return true;
 	}
-	return (
-		process.platform === "win32" &&
-		entryHref.toLowerCase() === import.meta.url.toLowerCase()
-	);
+	const modulePath = metaUrl.startsWith("file://")
+		? fileURLToPath(metaUrl)
+		: resolve(metaUrl);
+	const targetUrl = toComparableFileUrl(modulePath);
+	if (argv1 && toComparableFileUrl(argv1) === targetUrl) {
+		return true;
+	}
+	// PM2 fork 模式通过 ProcessContainerFork.js 动态 import() 目标脚本，argv[1] 为 PM2 容器而非脚本本身
+	if (pmExecPath && toComparableFileUrl(pmExecPath) === targetUrl) {
+		return true;
+	}
+	return false;
 }
 
 if (isDirectCliInvocation()) {

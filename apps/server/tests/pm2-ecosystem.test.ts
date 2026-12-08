@@ -2,8 +2,11 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
+
+import { isWorkerEntrypoint } from "../src/worker";
 
 interface Pm2AppConfig {
 	name: string;
@@ -199,5 +202,37 @@ describe("PM2 ecosystem.config.cjs contract", () => {
 		expect(verboseResult.stdout).toContain("install.lock");
 		expect(verboseResult.stdout).toContain("logs/");
 		expect(verboseResult.stdout).toContain("logs/cloudstorage-server-out.log");
+	});
+
+	it("starts worker entrypoint under direct run or PM2 ProcessContainerFork dynamic import", () => {
+		const workerScript = resolve(REPO_ROOT, "apps/server/dist/worker.mjs");
+		const workerUrl = pathToFileURL(workerScript).href;
+
+		expect(
+			isWorkerEntrypoint({
+				isMain: true,
+				metaUrl: workerUrl,
+				argv1: "/usr/lib/node_modules/pm2/lib/ProcessContainerFork.js",
+				pmExecPath: undefined,
+			}),
+		).toBe(true);
+
+		expect(
+			isWorkerEntrypoint({
+				isMain: false,
+				metaUrl: workerUrl,
+				argv1: "/usr/lib/node_modules/pm2/lib/ProcessContainerFork.js",
+				pmExecPath: workerScript,
+			}),
+		).toBe(true);
+
+		expect(
+			isWorkerEntrypoint({
+				isMain: false,
+				metaUrl: workerUrl,
+				argv1: "/path/to/vitest/worker.js",
+				pmExecPath: undefined,
+			}),
+		).toBe(false);
 	});
 });
