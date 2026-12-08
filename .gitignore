@@ -10,7 +10,8 @@ build
 *.tsbuildinfo
 
 # Local file space
-storage/
+/storage/
+/apps/server/storage/
 
 # Installation lock
 install.lock
