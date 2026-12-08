@@ -386,10 +386,16 @@ test.describe
 				page.getByRole("heading", { name: "WebDAV 凭据" }),
 			).toBeVisible();
 			if (!process.env.E2E_API_URL) {
-				await expect(page.getByText(`${WEB_URL}/api/webdav`)).toBeVisible();
+				await expect(page.getByText(`${WEB_URL}/webdav`)).toBeVisible();
 			}
 
-			// /api/webdav 匿名请求返回 401
+			// /webdav 与 /api/webdav 匿名请求均返回 401
+			const davDirectUnauth = await request.fetch(`${WEB_URL}/webdav/`, {
+				method: "PROPFIND",
+				headers: { Depth: "0" },
+			});
+			expect(davDirectUnauth.status()).toBe(401);
+
 			const davUnauth = await request.fetch(`${API_URL}/webdav/`, {
 				method: "PROPFIND",
 				headers: { Depth: "0" },

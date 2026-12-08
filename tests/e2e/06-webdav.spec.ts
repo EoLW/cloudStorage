@@ -20,7 +20,7 @@ test.describe
 				page.getByRole("heading", { name: "WebDAV 凭据" }),
 			).toBeVisible();
 			if (!process.env.E2E_API_URL) {
-				await expect(page.getByText(`${WEB_URL}/api/webdav`)).toBeVisible();
+				await expect(page.getByText(`${WEB_URL}/webdav`)).toBeVisible();
 			}
 
 			await page.getByRole("button", { name: "新建凭据" }).click();
