@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+	parseUploadErrorBody,
 	parseUploadErrorCode,
 	readUploadErrorCode,
 	UploadRequestError,
@@ -52,6 +53,48 @@ describe("parseUploadErrorCode", () => {
 		expect(parseUploadErrorCode("[]")).toBeNull();
 		expect(parseUploadErrorCode('"lease_lost"')).toBeNull();
 		expect(parseUploadErrorCode("null")).toBeNull();
+	});
+});
+
+describe("parseUploadErrorBody", () => {
+	it("同时取出稳定错误码与可读 message", () => {
+		expect(
+			parseUploadErrorBody(
+				JSON.stringify({
+					error: "read_only",
+					message: "文件空间正在同步，暂时处于只读状态",
+				}),
+			),
+		).toEqual({
+			code: "read_only",
+			message: "文件空间正在同步，暂时处于只读状态",
+		});
+	});
+
+	it("message 缺失、非字符串或空白时只保留错误码", () => {
+		expect(
+			parseUploadErrorBody(JSON.stringify({ error: "lease_lost" })),
+		).toEqual({ code: "lease_lost", message: null });
+		expect(
+			parseUploadErrorBody(
+				JSON.stringify({ error: "lease_lost", message: "   " }),
+			),
+		).toEqual({ code: "lease_lost", message: null });
+		expect(
+			parseUploadErrorBody(
+				JSON.stringify({ error: "lease_lost", message: 42 }),
+			),
+		).toEqual({ code: "lease_lost", message: null });
+	});
+
+	it("非 JSON、结构不符或码未知时返回 null，调用方退回原文", () => {
+		expect(parseUploadErrorBody("服务器临时分片已丢失")).toBeNull();
+		expect(parseUploadErrorBody("[]")).toBeNull();
+		expect(
+			parseUploadErrorBody(
+				JSON.stringify({ error: "CONFLICT", message: "偏移量不一致" }),
+			),
+		).toBeNull();
 	});
 });
 

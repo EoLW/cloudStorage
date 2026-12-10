@@ -10,7 +10,7 @@ import {
 	saveUploadHandle,
 } from "./upload-idb";
 import {
-	parseUploadErrorCode,
+	parseUploadErrorBody,
 	readUploadErrorCode,
 	UPLOAD_LEASE_HEADER,
 	type UploadErrorCode,
@@ -624,11 +624,12 @@ export class UploadController {
 					},
 				);
 				if (!response.ok) {
-					// 只取错误码供上层分支；提示文案保持响应原文，与改造前一致。
+					// 已知码带上服务端给的可读原因；非 JSON、结构不符或码未知时退回响应原文。
 					const raw = await response.text().catch(() => "");
+					const body = parseUploadErrorBody(raw);
 					throw new UploadRequestError(
-						parseUploadErrorCode(raw),
-						raw || `分片上传失败（${response.status}）`,
+						body?.code ?? null,
+						body?.message ?? (raw || `分片上传失败（${response.status}）`),
 					);
 				}
 				const payload = (await response.json()) as {

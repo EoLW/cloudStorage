@@ -1577,7 +1577,7 @@ describe("UploadController", () => {
 		controller.dispose();
 	});
 
-	it("没有恢复路径的已知错误码只解析类别，提示仍是响应原文且重试次数不变", async () => {
+	it("错误体带 message 时展示可读文案，不再落原始 JSON，重试次数不变", async () => {
 		const rawBody = JSON.stringify({
 			error: "read_only",
 			message: "文件空间正在同步，暂时处于只读状态",
@@ -1600,13 +1600,41 @@ describe("UploadController", () => {
 
 		await waitFor(() => controller.getSnapshot().items[0]?.status === "failed");
 
-		expect(controller.getSnapshot().items[0]?.error).toBe(rawBody);
+		expect(controller.getSnapshot().items[0]?.error).toBe(
+			"文件空间正在同步，暂时处于只读状态",
+		);
 		expect(events).toContainEqual({
 			type: "failed",
 			taskId: "read-only-1",
 			name: "read-only.bin",
-			message: rawBody,
+			message: "文件空间正在同步，暂时处于只读状态",
 		});
+		expect(fetchMock).toHaveBeenCalledTimes(3);
+		controller.dispose();
+	});
+
+	it("错误码未知的 JSON 错误体退回响应原文", async () => {
+		const rawBody = JSON.stringify({
+			error: "CONFLICT",
+			message: "上传偏移量与服务器记录不一致",
+		});
+		const fetchMock = vi.fn(
+			async () =>
+				new Response(rawBody, {
+					status: 409,
+					headers: { "Content-Type": "application/json" },
+				}),
+		) as unknown as typeof globalThis.fetch;
+		const { controller } = await startChunkedUpload({
+			taskId: "unknown-code-1",
+			name: "unknown-code.bin",
+			content: "01234567",
+			fetch: fetchMock,
+		});
+
+		await waitFor(() => controller.getSnapshot().items[0]?.status === "failed");
+
+		expect(controller.getSnapshot().items[0]?.error).toBe(rawBody);
 		expect(fetchMock).toHaveBeenCalledTimes(3);
 		controller.dispose();
 	});
