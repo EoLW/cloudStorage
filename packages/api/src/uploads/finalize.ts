@@ -3,10 +3,12 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 
 import {
+	and,
 	asc,
 	type Database,
 	type DriveNodeRow,
 	eq,
+	isNull,
 	storageConnections,
 	uploadParts,
 	uploadTasks,
@@ -17,10 +19,11 @@ import type { StorageService } from "../context";
 import type { CommitConflictPolicy, createFileSpace } from "../file-space";
 import { extensionOf, guessMimeType } from "../lib/names";
 import { evaluateUploadQuota } from "../lib/nodes";
+import { isWriteBlocked } from "../lib/objects";
 import { removeTempUpload, sha256File, tempUploadPath } from "../lib/uploads";
 import { UploadError } from "./errors";
 import { assertUploadLease } from "./lease";
-import { assertNotTerminal, assertWritableStatus } from "./state";
+import { assertWritableStatus } from "./state";
 
 export type CloudUploadPart = { partNumber: number; etag: string };
 
@@ -120,9 +123,11 @@ export function createUploadFinalizer(
 					: "该上传任务不支持云端直传",
 			);
 		}
-		assertNotTerminal(task.status);
 		assertWritableStatus(task.status);
 		assertUploadLease(task, input.leaseId ?? null, now());
+		if (await isWriteBlocked(db)) {
+			throw new UploadError("read_only", "文件空间正在同步，暂时处于只读状态");
+		}
 
 		const connection = await connectionForTask(task);
 		const node =
@@ -174,6 +179,11 @@ export function createUploadFinalizer(
 		const info = await stat(path).catch(() => null);
 		const tempPresent = info?.isFile() ?? false;
 		if (!tempPresent && declaredSize > 0) {
+			await resetLocalProgress(
+				task.id,
+				input.leaseId ?? null,
+				Number(task.uploadedBytes),
+			);
 			throw new UploadError(
 				"temp_missing",
 				"服务器临时分片已丢失，请重新开始上传",
@@ -292,17 +302,22 @@ export function createUploadFinalizer(
 				actorName: input.actorName ?? null,
 			});
 			node = committed.skipped ? committed.existing : committed.node;
-		} catch (error) {
+		} catch {
 			if (multipartCompleted) {
 				// 合并已发生：删除已写入对象；commitFile 也可能删过一次，删除必须幂等。
 				await adapter.deleteObject(objectKey).catch(() => undefined);
 			} else {
-				// 合并失败：中止分段会话，保留任务以便重新上传。
+				// 合并失败：旧分段会话已经不可用，先中止再换新会话。
 				await adapter
 					.abortMultipart(objectKey, storageUploadId)
 					.catch(() => undefined);
 			}
-			throw error;
+			// 会话已失效：换新会话并把进度归零，下一次重传才能真的前进。
+			await resetCloudUpload(task.id, adapter, objectKey, task.mimeType);
+			throw new UploadError(
+				"temp_missing",
+				"云端上传已失效，已重置，请重新上传",
+			);
 		}
 
 		await markCompleted(task.id, { actualSize, checksum, objectKey });
@@ -381,27 +396,82 @@ export function createUploadFinalizer(
 		}
 	}
 
+	/**
+	 * 本地临时数据丢失：条件更新把进度与账本一起归零，下一次从 0 重传才能前进。
+	 * 条件落空说明租约或进度已被别的写入者改动，此时不动账本，照旧按缺失拒绝。
+	 */
+	async function resetLocalProgress(
+		taskId: string,
+		leaseId: string | null,
+		expectedBytes: number,
+	): Promise<void> {
+		const reset = await db
+			.update(uploadTasks)
+			.set({ uploadedBytes: 0, updatedAt: now() })
+			.where(
+				and(
+					eq(uploadTasks.id, taskId),
+					eq(uploadTasks.status, "uploading"),
+					leaseId === null
+						? isNull(uploadTasks.leaseId)
+						: eq(uploadTasks.leaseId, leaseId),
+					eq(uploadTasks.uploadedBytes, expectedBytes),
+				),
+			)
+			.returning({ id: uploadTasks.id });
+		if (reset.length === 0) return;
+		await db.delete(uploadParts).where(eq(uploadParts.taskId, taskId));
+	}
+
+	/**
+	 * 云端会话失效：新建分段会话并把任务退回可重传状态（进度归零）。
+	 * 新会话创建失败时置空，让下一次完成明确按不支持云端直传拒绝。
+	 */
+	async function resetCloudUpload(
+		taskId: string,
+		adapter: ReturnType<StorageService["adapterFor"]>,
+		objectKey: string,
+		mimeType: string | null,
+	): Promise<void> {
+		const multipart = await adapter
+			.createMultipart(objectKey, mimeType)
+			.catch(() => null);
+		await db
+			.update(uploadTasks)
+			.set({
+				uploadedBytes: 0,
+				storageUploadId: multipart?.uploadId ?? null,
+				status: "uploading",
+				error: null,
+				updatedAt: now(),
+			})
+			.where(eq(uploadTasks.id, taskId));
+	}
+
 	/** 提交成功之后才标记完成；这一步失败不删除已经提交的物理对象。 */
 	async function markCompleted(
 		taskId: string,
 		input: { actualSize: number; checksum: string; objectKey: string },
 	) {
 		const timestamp = now();
-		await db
-			.update(uploadTasks)
-			.set({
-				status: "completed",
-				uploadedBytes: input.actualSize,
-				checksum: input.checksum,
-				objectKey: input.objectKey,
-				completedAt: timestamp,
-				leaseId: null,
-				leaseExpiresAt: null,
-				error: null,
-				updatedAt: timestamp,
-			})
-			.where(eq(uploadTasks.id, taskId));
-		await db.delete(uploadParts).where(eq(uploadParts.taskId, taskId));
+		// 任务状态与分片账本必须一起生效：完成之后账本不能再残留。
+		await db.transaction(async (tx) => {
+			await tx
+				.update(uploadTasks)
+				.set({
+					status: "completed",
+					uploadedBytes: input.actualSize,
+					checksum: input.checksum,
+					objectKey: input.objectKey,
+					completedAt: timestamp,
+					leaseId: null,
+					leaseExpiresAt: null,
+					error: null,
+					updatedAt: timestamp,
+				})
+				.where(eq(uploadTasks.id, taskId));
+			await tx.delete(uploadParts).where(eq(uploadParts.taskId, taskId));
+		});
 	}
 
 	return { finalize };

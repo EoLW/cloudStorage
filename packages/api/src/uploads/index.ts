@@ -4,12 +4,9 @@ export type {
 } from "./cleanup";
 export {
 	isUploadError,
-	readUploadErrorCode,
-	UPLOAD_CODE_FIELD,
 	UPLOAD_ERROR_CODES,
 	type UploadError,
 	type UploadErrorCode,
-	type UploadErrorData,
 	uploadErrorData,
 } from "./errors";
 export {

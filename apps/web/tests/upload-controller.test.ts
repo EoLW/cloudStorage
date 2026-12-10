@@ -1510,6 +1510,73 @@ describe("UploadController", () => {
 		controller.dispose();
 	});
 
+	it("云端完成返回 temp_missing 时进度与分片清单一并归零，resume 从 0 重传", async () => {
+		const file = createTestFile("01234567", "cloud-reset.bin");
+		let completeCloudCalls = 0;
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "cloud-reset-1",
+						name: file.name,
+						size: file.size,
+						chunkSize: 4,
+						mode: "cloud",
+					}),
+				})),
+				completeCloud: vi.fn(async () => {
+					completeCloudCalls += 1;
+					if (completeCloudCalls === 1) {
+						throw Object.assign(
+							new Error("云端上传已失效，已重置，请重新上传"),
+							{ data: { uploadCode: "temp_missing" } },
+						);
+					}
+					return { node: { name: "cloud-reset.bin" } };
+				}),
+			},
+		});
+
+		const partNumbers: number[] = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = new URL(String(input));
+			const partNumber = Number(url.pathname.split("/part-")[1] ?? 0);
+			partNumbers.push(partNumber);
+			return new Response(null, {
+				status: 200,
+				headers: { ETag: `"etag-${partNumber}"` },
+			});
+		}) as unknown as typeof globalThis.fetch;
+
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			retryDelayBaseMs: 0,
+		});
+		await controller.enqueueSelection(
+			{ files: [{ file, path: file.name }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await waitFor(() => controller.getSnapshot().items[0]?.status === "failed");
+		expect(controller.getSnapshot().items[0]?.uploadedBytes).toBe(0);
+		expect(partNumbers).toEqual([1, 2]);
+
+		await controller.resume("cloud-reset-1");
+		await waitFor(
+			() => controller.getSnapshot().items[0]?.status === "completed",
+		);
+
+		// 重置后从第 1 片重新开始，而不是沿用第一次的分片清单。
+		expect(partNumbers).toEqual([1, 2, 1, 2]);
+		expect(controller.getSnapshot().items[0]?.uploadedBytes).toBe(file.size);
+		expect(api.uploads.completeCloud).toHaveBeenCalledTimes(2);
+		controller.dispose();
+	});
+
 	it("没有恢复路径的已知错误码只解析类别，提示仍是响应原文且重试次数不变", async () => {
 		const rawBody = JSON.stringify({
 			error: "read_only",

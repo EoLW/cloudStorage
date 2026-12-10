@@ -773,16 +773,30 @@ describe("uploadsRouter overwrite transaction integration", () => {
 			});
 			trackedTaskIds.add(taskId);
 
-			// 模拟 commitFile 成功后，后置 db.update(uploadTasks) 抛出异常
+			// 模拟 commitFile 成功后，markCompleted 事务里更新 uploadTasks 抛出异常。
+			// 只拦事务回调的 tx.update：commitFile 自身的事务仍要正常提交。
 			const failingPostDb = new Proxy(db, {
 				get(target, prop, receiver) {
-					if (prop === "update") {
-						return (table: unknown) => {
-							if (table === uploadTasks) {
-								throw new Error("simulated post-commit uploadTasks failure");
-							}
-							return target.update(table as never);
-						};
+					if (prop === "transaction") {
+						return (callback: (tx: unknown) => Promise<unknown>) =>
+							target.transaction((tx) => {
+								const failingTx = new Proxy(tx, {
+									get(txTarget, txProp, txReceiver) {
+										if (txProp === "update") {
+											return (table: unknown) => {
+												if (table === uploadTasks) {
+													throw new Error(
+														"simulated post-commit uploadTasks failure",
+													);
+												}
+												return txTarget.update(table as never);
+											};
+										}
+										return Reflect.get(txTarget, txProp, txReceiver);
+									},
+								});
+								return callback(failingTx);
+							});
 					}
 					return Reflect.get(target, prop, receiver);
 				},

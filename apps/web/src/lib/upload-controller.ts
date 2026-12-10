@@ -1030,12 +1030,19 @@ export class UploadController {
 				return;
 			}
 			const message = formatError(error);
+			const code = readUploadErrorCode(error);
+			if (code === "temp_missing") {
+				// 服务端已把进度归零（云端还会换新会话）：本地进度与云端分片清单一并作废，
+				// 下一次 resume 从 0 重传，不再拿死会话重试。
+				this.cloudParts.delete(id);
+			}
 			this.patchItem(id, {
 				status: "failed",
 				error: message,
 				speed: 0,
+				...(code === "temp_missing" ? { uploadedBytes: 0 } : {}),
 			});
-			if (readUploadErrorCode(error) === "quota_exceeded") {
+			if (code === "quota_exceeded") {
 				// 配额超限不是普通失败：用量已变化，交给 provider 刷新用量并提示。
 				this.emit({ type: "quota-exceeded", message });
 			} else {

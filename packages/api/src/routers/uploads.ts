@@ -343,7 +343,6 @@ export const uploadsRouter = {
 				metadata: {
 					name: node.name,
 					size: Number(node.size),
-					checksum: node.checksum,
 					mode: "cloud",
 				},
 			});

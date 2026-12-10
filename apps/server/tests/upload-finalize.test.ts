@@ -22,6 +22,7 @@ import {
 	objectPlacements,
 	type StorageConnectionRow,
 	storageConnections,
+	syncTasks,
 	uploadParts,
 	uploadTasks,
 	user,
@@ -633,7 +634,41 @@ describe("upload finalize", () => {
 		).rejects.toMatchObject({ code: "temp_missing" });
 		const row = await taskRow(task.id);
 		expect(row.status).toBe("uploading");
-		expect(await partRows(task.id)).toHaveLength(1);
+		expect(Number(row.uploadedBytes)).toBe(0);
+		expect(await partRows(task.id)).toHaveLength(0);
+	});
+
+	it("同步运行时的只读窗口内拒绝完成，任务、临时文件与账本都保留", async () => {
+		const { task, leaseId } = await uploadingTask(10, "read-only.txt");
+		await append(task.id, leaseId, 0, Buffer.from("0123456789"));
+		const syncTaskId = `sync_readonly_${randomUUID().replace(/-/g, "")}`;
+		await db.insert(syncTasks).values({
+			id: syncTaskId,
+			sourceConnectionId: defaultConnection.id,
+			targetConnectionId: defaultConnection.id,
+			status: "running",
+		});
+		try {
+			await expect(
+				module.finalize({
+					taskId: task.id,
+					userId: testUserId,
+					mode: "local",
+					leaseId,
+				}),
+			).rejects.toMatchObject({ code: "read_only" });
+
+			const row = await taskRow(task.id);
+			expect(row.status).toBe("uploading");
+			expect(Number(row.uploadedBytes)).toBe(10);
+			expect(existsSync(tempPath(task.id))).toBe(true);
+			expect(await partRows(task.id)).toHaveLength(1);
+			expect(
+				storage.hasObject(defaultConnection.id, task.objectKey ?? ""),
+			).toBe(false);
+		} finally {
+			await db.delete(syncTasks).where(eq(syncTasks.id, syncTaskId));
+		}
 	});
 
 	it("完成时按实际大小复核配额，超限保留临时数据且扩容后可续传", async () => {
@@ -824,10 +859,13 @@ describe("upload finalize", () => {
 				leaseId,
 				cloudParts: [{ partNumber: 1, etag: "etag-1" }],
 			}),
-		).rejects.toMatchObject({ code: "invalid_part" });
+		).rejects.toMatchObject({ code: "temp_missing" });
 
-		expect((await taskRow(taskId)).status).toBe("uploading");
 		expect(storage.hasObject(connection.id, objectKey)).toBe(false);
+		const row = await taskRow(taskId);
+		expect(row.status).toBe("uploading");
+		expect(Number(row.uploadedBytes)).toBe(0);
+		expect(row.storageUploadId).not.toBe(`upload-session-${taskId}`);
 	});
 
 	it("云端 completeMultipart 失败时中止分段上传，任务保持可重试", async () => {
@@ -855,10 +893,92 @@ describe("upload finalize", () => {
 				leaseId,
 				cloudParts: [{ partNumber: 1, etag: "etag-1" }],
 			}),
-		).rejects.toThrow("multipart boom");
+		).rejects.toMatchObject({
+			code: "temp_missing",
+			message: "云端上传已失效，已重置，请重新上传",
+		});
 
 		expect(aborted).toEqual([`upload-session-${taskId}`]);
-		expect((await taskRow(taskId)).status).toBe("uploading");
+		const row = await taskRow(taskId);
+		expect(row.status).toBe("uploading");
+		expect(Number(row.uploadedBytes)).toBe(0);
+		expect(row.storageUploadId).toMatch(/^mem-upload-/);
+		expect(row.storageUploadId).not.toBe(`upload-session-${taskId}`);
+	});
+
+	it("云端 commitFile 失败时删除对象并重置会话，重试后可以完成", async () => {
+		const connection = await createCloudConnection();
+		const cloudBytes = Buffer.from("cloud-retry");
+		const { taskId, objectKey, leaseId } = await createCloudTask(
+			connection,
+			cloudBytes.length,
+		);
+		const cloudStorage = cloudStorageWith(connection.id, async (inner, key) => {
+			await inner.putObject(key, cloudBytes, {
+				contentType: "text/plain",
+				contentLength: cloudBytes.length,
+			});
+		});
+
+		// 让 commitFile 的落库事务失败一次；markCompleted 的事务仍可正常运行。
+		let transactions = 0;
+		const failingOnceDb = new Proxy(db, {
+			get(target, prop, receiver) {
+				if (prop === "transaction") {
+					return (callback: (tx: never) => Promise<unknown>) => {
+						transactions += 1;
+						if (transactions === 1) {
+							return Promise.reject(new Error("simulated commitFile failure"));
+						}
+						return target.transaction(callback as never);
+					};
+				}
+				return Reflect.get(target, prop, receiver);
+			},
+		});
+		const failingModule = createUploadTaskModule({
+			db: failingOnceDb,
+			storage: cloudStorage,
+			queue,
+			now: clock.now,
+		});
+
+		await expect(
+			failingModule.finalize({
+				taskId,
+				userId: testUserId,
+				mode: "cloud",
+				leaseId,
+				cloudParts: [{ partNumber: 1, etag: "etag-1" }],
+			}),
+		).rejects.toMatchObject({ code: "temp_missing" });
+
+		expect(storage.hasObject(connection.id, objectKey)).toBe(false);
+		const failed = await taskRow(taskId);
+		expect(failed.status).toBe("uploading");
+		expect(Number(failed.uploadedBytes)).toBe(0);
+		expect(failed.storageUploadId).not.toBe(`upload-session-${taskId}`);
+
+		const retryModule = createUploadTaskModule({
+			db,
+			storage: cloudStorage,
+			queue,
+			now: clock.now,
+		});
+		const node = await retryModule.finalize({
+			taskId,
+			userId: testUserId,
+			mode: "cloud",
+			leaseId,
+			cloudParts: [{ partNumber: 1, etag: "etag-1" }],
+		});
+		trackedNodeIds.add(node.id);
+
+		expect(node).toMatchObject({ name: "cloud.txt", size: cloudBytes.length });
+		expect(storage.readObject(connection.id, objectKey)?.toString()).toBe(
+			"cloud-retry",
+		);
+		expect((await taskRow(taskId)).status).toBe("completed");
 	});
 
 	it("路由 complete 成功响应仍是 { node }，形状不变", async () => {
