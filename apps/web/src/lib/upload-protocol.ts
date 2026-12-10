@@ -69,14 +69,6 @@ export function parseUploadErrorBody(raw: string): UploadErrorBody | null {
 	};
 }
 
-/**
- * 从数据面错误体里取出错误码。只认 `{ error, message }` 形状；
- * 不是 JSON、结构不符或码未知时返回 null，调用方按响应原文兜底。
- */
-export function parseUploadErrorCode(raw: string): UploadErrorCode | null {
-	return parseUploadErrorBody(raw)?.code ?? null;
-}
-
 /** 分片请求的失败；`code` 是服务端给出的类别，供上层决定重取租约、对齐游标还是从头重传。 */
 export class UploadRequestError extends Error {
 	readonly code: UploadErrorCode | null;

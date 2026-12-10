@@ -2,12 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import {
 	parseUploadErrorBody,
-	parseUploadErrorCode,
 	readUploadErrorCode,
 	UploadRequestError,
 } from "../src/lib/upload-protocol";
 
-describe("parseUploadErrorCode", () => {
+describe("parseUploadErrorBody 的错误码识别", () => {
 	it("识别上传模块的稳定错误码", () => {
 		const codes = [
 			"task_not_found",
@@ -22,22 +21,22 @@ describe("parseUploadErrorCode", () => {
 		];
 		for (const code of codes) {
 			expect(
-				parseUploadErrorCode(
+				parseUploadErrorBody(
 					JSON.stringify({ error: code, message: "可读的失败原因" }),
-				),
+				)?.code,
 			).toBe(code);
 		}
 	});
 
 	it("不是 JSON 时返回 null，调用方退回原文", () => {
-		expect(parseUploadErrorCode("服务器临时分片已丢失")).toBeNull();
-		expect(parseUploadErrorCode("<html>gateway error</html>")).toBeNull();
-		expect(parseUploadErrorCode("")).toBeNull();
+		expect(parseUploadErrorBody("服务器临时分片已丢失")).toBeNull();
+		expect(parseUploadErrorBody("<html>gateway error</html>")).toBeNull();
+		expect(parseUploadErrorBody("")).toBeNull();
 	});
 
 	it("错误码未知时返回 null，不把框架错误当成上传错误", () => {
 		expect(
-			parseUploadErrorCode(
+			parseUploadErrorBody(
 				JSON.stringify({
 					error: "CONFLICT",
 					message: "上传偏移量与服务器记录不一致",
@@ -45,14 +44,14 @@ describe("parseUploadErrorCode", () => {
 			),
 		).toBeNull();
 		expect(
-			parseUploadErrorCode(JSON.stringify({ message: "只有消息没有错误码" })),
+			parseUploadErrorBody(JSON.stringify({ message: "只有消息没有错误码" })),
 		).toBeNull();
 	});
 
 	it("结构不符时返回 null：数组、字符串与空值都不算错误体", () => {
-		expect(parseUploadErrorCode("[]")).toBeNull();
-		expect(parseUploadErrorCode('"lease_lost"')).toBeNull();
-		expect(parseUploadErrorCode("null")).toBeNull();
+		expect(parseUploadErrorBody("[]")).toBeNull();
+		expect(parseUploadErrorBody('"lease_lost"')).toBeNull();
+		expect(parseUploadErrorBody("null")).toBeNull();
 	});
 });
 
