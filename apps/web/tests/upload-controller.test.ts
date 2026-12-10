@@ -1123,4 +1123,207 @@ describe("UploadController", () => {
 
 		controller.dispose();
 	});
+
+	it("分片请求携带租约标识，失败重试沿用同一租约", async () => {
+		const file = createTestFile("0123456789", "lease-header.bin");
+		const chunkHeaders: Array<Headers | undefined> = [];
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "lease-header-1",
+						name: "lease-header.bin",
+						size: file.size,
+						chunkSize: 4,
+					}),
+				})),
+				complete: vi.fn(async () => ({ node: { name: "lease-header.bin" } })),
+			},
+		});
+
+		let failOnce = true;
+		const fetchMock = vi.fn(
+			async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = new URL(String(input));
+				const offset = Number(url.searchParams.get("offset"));
+				chunkHeaders.push(new Headers(init?.headers));
+				if (offset === 4 && failOnce) {
+					failOnce = false;
+					return new Response("temporary error", { status: 502 });
+				}
+				const body = init?.body as Blob;
+				const nextOffset = offset + body.size;
+				return new Response(
+					JSON.stringify({
+						uploadedBytes: nextOffset,
+						completed: nextOffset >= file.size,
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			},
+		) as unknown as typeof globalThis.fetch;
+
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			retryDelayBaseMs: 0,
+		});
+
+		await controller.enqueueSelection(
+			{ files: [{ file, path: "lease-header.bin" }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await waitFor(
+			() => controller.getSnapshot().items[0]?.status === "completed",
+		);
+
+		// 分片 0、4（失败后重试）、8，共 4 次请求，全部携带同一租约标识
+		expect(chunkHeaders).toHaveLength(4);
+		for (const headers of chunkHeaders) {
+			expect(headers?.get("x-upload-lease")).toBe("lease-lease-header-1");
+		}
+		controller.dispose();
+	});
+
+	it("分片错误体按错误码解析，已知码展示可读消息而不是原始 JSON", async () => {
+		const file = createTestFile("01234567", "lease-lost.bin");
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "lease-lost-1",
+						name: "lease-lost.bin",
+						size: file.size,
+						chunkSize: 4,
+					}),
+				})),
+			},
+		});
+		const fetchMock = vi.fn(
+			async () =>
+				new Response(
+					JSON.stringify({
+						error: "lease_lost",
+						message: "租约已失效，请重新获取",
+					}),
+					{ status: 403, headers: { "Content-Type": "application/json" } },
+				),
+		) as unknown as typeof globalThis.fetch;
+		const events: UploadControllerEvent[] = [];
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			retryDelayBaseMs: 0,
+			onEvent: (event) => events.push(event),
+		});
+
+		await controller.enqueueSelection(
+			{ files: [{ file, path: "lease-lost.bin" }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await waitFor(() => controller.getSnapshot().items[0]?.status === "failed");
+
+		const item = controller.getSnapshot().items[0];
+		expect(item?.error).toBe("租约已失效，请重新获取");
+		expect(events).toContainEqual({
+			type: "failed",
+			taskId: "lease-lost-1",
+			name: "lease-lost.bin",
+			message: "租约已失效，请重新获取",
+		});
+		controller.dispose();
+	});
+
+	it("错误体无法解析时退回原文，未知错误码按原逻辑退避重试", async () => {
+		const file = createTestFile("01234567", "legacy-error.bin");
+		const rawBody = JSON.stringify({
+			error: "CONFLICT",
+			message: "上传偏移量与服务器记录不一致",
+		});
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "legacy-error-1",
+						name: "legacy-error.bin",
+						size: file.size,
+						chunkSize: 4,
+					}),
+				})),
+			},
+		});
+		const fetchMock = vi.fn(
+			async () =>
+				new Response(rawBody, {
+					status: 409,
+					headers: { "Content-Type": "application/json" },
+				}),
+		) as unknown as typeof globalThis.fetch;
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			retryDelayBaseMs: 0,
+		});
+
+		await controller.enqueueSelection(
+			{ files: [{ file, path: "legacy-error.bin" }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await waitFor(() => controller.getSnapshot().items[0]?.status === "failed");
+
+		// 离线缆词汇未知的响应体保持原文展示，重试次数与改造前一致。
+		expect(controller.getSnapshot().items[0]?.error).toBe(rawBody);
+		expect(fetchMock).toHaveBeenCalledTimes(3);
+		controller.dispose();
+	});
+
+	it("网络错误仍按原逻辑退避重试，超过次数后落到失败状态", async () => {
+		const file = createTestFile("01234567", "network-error.bin");
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "network-error-1",
+						name: "network-error.bin",
+						size: file.size,
+						chunkSize: 4,
+					}),
+				})),
+			},
+		});
+		const fetchMock = vi.fn(async () => {
+			throw new Error("network down");
+		}) as unknown as typeof globalThis.fetch;
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			retryDelayBaseMs: 0,
+		});
+
+		await controller.enqueueSelection(
+			{ files: [{ file, path: "network-error.bin" }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await waitFor(() => controller.getSnapshot().items[0]?.status === "failed");
+
+		expect(controller.getSnapshot().items[0]?.error).toBe("network down");
+		expect(fetchMock).toHaveBeenCalledTimes(3);
+		controller.dispose();
+	});
 });

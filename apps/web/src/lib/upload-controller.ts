@@ -9,6 +9,11 @@ import {
 	removeUploadHandle,
 	saveUploadHandle,
 } from "./upload-idb";
+import {
+	parseUploadErrorBody,
+	UPLOAD_LEASE_HEADER,
+	UploadRequestError,
+} from "./upload-protocol";
 
 export type UploadItemStatus = UploadTask["status"] | "needs-file" | "waiting";
 
@@ -543,11 +548,23 @@ export class UploadController {
 		return `${this.resolveServerBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
 	}
 
+	/** 把数据面错误体解析成可读类别；解析不了就退回原文，提示与改造前一致。 */
+	private async chunkRequestError(response: Response): Promise<Error> {
+		const raw = await response.text().catch(() => "");
+		const parsed = parseUploadErrorBody(raw);
+		return new UploadRequestError(
+			response.status,
+			parsed?.code ?? null,
+			parsed?.message || raw || `分片上传失败（${response.status}）`,
+		);
+	}
+
 	private async uploadLocalChunks({
 		id,
 		file,
 		chunkSize,
 		offset,
+		leaseId,
 		signal,
 		onProgress,
 	}: {
@@ -555,6 +572,7 @@ export class UploadController {
 		file: File;
 		chunkSize: number;
 		offset: number;
+		leaseId: string | null;
 		signal: AbortSignal;
 		onProgress: (uploadedBytes: number) => void;
 	}): Promise<number> {
@@ -575,14 +593,13 @@ export class UploadController {
 						credentials: "include",
 						headers: {
 							"Content-Type": "application/octet-stream",
+							...(leaseId ? { [UPLOAD_LEASE_HEADER]: leaseId } : {}),
 						},
 						signal,
 					},
 				);
 				if (!response.ok) {
-					throw new Error(
-						(await response.text()) || `分片上传失败（${response.status}）`,
-					);
+					throw await this.chunkRequestError(response);
 				}
 				const payload = (await response.json()) as {
 					uploadedBytes: number;
@@ -777,6 +794,7 @@ export class UploadController {
 					file,
 					chunkSize: item.chunkSize,
 					offset,
+					leaseId: runtime.leaseId,
 					signal: abort.signal,
 					onProgress: (uploadedBytes) => {
 						if (abort.signal.aborted || runtime.paused || runtime.cancelled) {
