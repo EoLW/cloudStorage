@@ -133,6 +133,7 @@ async function main(): Promise<void> {
 	step(`分片写入 ${await chunkResponse.text()}`);
 	const completed = await rpc<{ node: { id: string } }>("uploads/complete", {
 		id: upload.task.id,
+		leaseId: lease.leaseId,
 	});
 	step(`完成上传 ${completed.node.id}`);
 

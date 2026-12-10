@@ -240,6 +240,7 @@ async function main(): Promise<void> {
 	if (!uploadResponse.ok) throw new Error("PNG 上传失败");
 	const pngNode = await rpc<{ node: { id: string } }>("uploads/complete", {
 		id: upload.task.id,
+		leaseId: lease.leaseId,
 	});
 	await sleep(1500);
 	const thumbnail = await http(`/data/nodes/${pngNode.node.id}/thumbnail`);
