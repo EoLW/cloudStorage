@@ -313,7 +313,13 @@ export function createUploadFinalizer(
 					.catch(() => undefined);
 			}
 			// 会话已失效：换新会话并把进度归零，下一次重传才能真的前进。
-			await resetCloudUpload(task.id, adapter, objectKey, task.mimeType);
+			await resetCloudUpload(
+				task.id,
+				adapter,
+				objectKey,
+				task.mimeType,
+				input.leaseId ?? null,
+			);
 			throw new UploadError(
 				"temp_missing",
 				"云端上传已失效，已重置，请重新上传",
@@ -432,20 +438,45 @@ export function createUploadFinalizer(
 		adapter: ReturnType<StorageService["adapterFor"]>,
 		objectKey: string,
 		mimeType: string | null,
+		leaseId: string | null,
 	): Promise<void> {
 		const multipart = await adapter
 			.createMultipart(objectKey, mimeType)
 			.catch(() => null);
-		await db
-			.update(uploadTasks)
-			.set({
-				uploadedBytes: 0,
-				storageUploadId: multipart?.uploadId ?? null,
-				status: "uploading",
-				error: null,
-				updatedAt: now(),
-			})
-			.where(eq(uploadTasks.id, taskId));
+		try {
+			// 只重置仍然由当前租约持有的上传中任务：期间若被取消，不能把终态改回上传中。
+			const reset = await db
+				.update(uploadTasks)
+				.set({
+					uploadedBytes: 0,
+					storageUploadId: multipart?.uploadId ?? null,
+					error: null,
+					updatedAt: now(),
+				})
+				.where(
+					and(
+						eq(uploadTasks.id, taskId),
+						eq(uploadTasks.status, "uploading"),
+						leaseId === null
+							? isNull(uploadTasks.leaseId)
+							: eq(uploadTasks.leaseId, leaseId),
+					),
+				)
+				.returning({ id: uploadTasks.id });
+			if (reset.length === 0 && multipart) {
+				// 任务已被别人改动，新会话没有主人，避免留下无引用的分段上传。
+				await adapter
+					.abortMultipart(objectKey, multipart.uploadId)
+					.catch(() => undefined);
+			}
+		} catch (error) {
+			if (multipart) {
+				await adapter
+					.abortMultipart(objectKey, multipart.uploadId)
+					.catch(() => undefined);
+			}
+			throw error;
+		}
 	}
 
 	/** 提交成功之后才标记完成；这一步失败不删除已经提交的物理对象。 */
