@@ -6,12 +6,10 @@ import { join, resolve } from "node:path";
 
 import { newId } from "@cloudstorage/api/lib/audit";
 import {
-	ensureUploadsDir,
-	tempUploadPath,
-} from "@cloudstorage/api/lib/uploads";
-import {
 	type CreateUploadResult,
 	createUploadTaskModule,
+	ensureUploadsDir,
+	tempUploadPath,
 	UPLOAD_LEASE_TTL_MS,
 	type UploadTaskModule,
 } from "@cloudstorage/api/uploads";

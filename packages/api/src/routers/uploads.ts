@@ -5,7 +5,6 @@ import {
 	storageConnections,
 	uploadTasks,
 } from "@cloudstorage/db";
-import { sha256Hex } from "@cloudstorage/storage";
 import { z } from "zod";
 
 import type { Context } from "../context";
@@ -18,7 +17,6 @@ import {
 	notFound,
 } from "../lib/errors";
 import { toFileNode, toUploadTask } from "../lib/serialize";
-import { sha256File, tempUploadPath } from "../lib/uploads";
 import {
 	isUploadError,
 	type UploadError,
@@ -143,7 +141,6 @@ export const uploadsRouter = {
 						"uploading",
 						"paused",
 						"resuming",
-						"processing",
 						"failed",
 					]),
 				),
@@ -349,5 +346,3 @@ export const uploadsRouter = {
 			return { node: toFileNode(node) };
 		}),
 };
-
-export { sha256File, sha256Hex, tempUploadPath };

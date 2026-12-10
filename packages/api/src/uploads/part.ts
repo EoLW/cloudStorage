@@ -16,7 +16,6 @@ import {
 
 import { newId } from "../lib/audit";
 import { isWriteBlocked } from "../lib/objects";
-import { ensureUploadsDir, fileSize, tempUploadPath } from "../lib/uploads";
 import { UploadError } from "./errors";
 import {
 	assertUploadLease,
@@ -24,6 +23,7 @@ import {
 	leaseLostError,
 } from "./lease";
 import { assertWritableStatus, notWritableError } from "./state";
+import { ensureUploadsDir, fileSize, tempUploadPath } from "./temp";
 
 /** 数据面转发的请求体：Web 流或任意可异步迭代的字节块。 */
 export type PartBody = ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>;

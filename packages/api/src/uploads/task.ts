@@ -36,7 +36,6 @@ import {
 	getFolder,
 } from "../lib/nodes";
 import { isWriteBlocked } from "../lib/objects";
-import { ensureUploadsDir } from "../lib/uploads";
 import {
 	cleanupUploads,
 	purgeUploadTemporaryData,
@@ -52,6 +51,7 @@ import {
 	createPartAppender,
 } from "./part";
 import { assertNotTerminal } from "./state";
+import { ensureUploadsDir } from "./temp";
 
 export type UploadTaskModuleDeps = {
 	db: Database;

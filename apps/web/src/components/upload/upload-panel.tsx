@@ -32,7 +32,6 @@ const STATUS_LABEL: Record<UploadItemStatus, string> = {
 	uploading: "上传中",
 	paused: "已暂停",
 	resuming: "正在继续",
-	processing: "处理中",
 	completed: "已完成",
 	failed: "失败",
 	cancelled: "已取消",
@@ -48,8 +47,7 @@ function RowActions({ item }: { item: UploadItem }) {
 	const active =
 		item.status === "uploading" ||
 		item.status === "queued" ||
-		item.status === "resuming" ||
-		item.status === "processing";
+		item.status === "resuming";
 
 	return (
 		<div className={styles.rowActions}>

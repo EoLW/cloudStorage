@@ -193,7 +193,6 @@ const ACTIVE_STATUSES = new Set<UploadItemStatus>([
 	"queued",
 	"uploading",
 	"resuming",
-	"processing",
 ]);
 
 export const EMPTY_UPLOAD_SNAPSHOT: UploadSnapshot = {
@@ -1521,9 +1520,8 @@ export class UploadController {
 	async pauseAll() {
 		const targets = this.items.filter(
 			(item) =>
-				["queued", "uploading", "resuming", "processing"].includes(
-					item.status,
-				) || this.resumePromises.has(item.id),
+				["queued", "uploading", "resuming"].includes(item.status) ||
+				this.resumePromises.has(item.id),
 		);
 		await Promise.all(targets.map((item) => this.pause(item.id)));
 	}

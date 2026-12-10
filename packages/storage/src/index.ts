@@ -3,6 +3,7 @@ import { S3StorageAdapter } from "./s3";
 import type { StorageAdapter, StorageConnectionConfig } from "./types";
 
 export * from "./crypto";
+export * from "./hash-file";
 export * from "./keys";
 export * from "./local";
 export * from "./s3";

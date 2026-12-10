@@ -13,17 +13,17 @@ import {
 	uploadParts,
 	uploadTasks,
 } from "@cloudstorage/db";
-import { generateObjectKey } from "@cloudstorage/storage";
+import { generateObjectKey, sha256File } from "@cloudstorage/storage";
 
 import type { StorageService } from "../context";
 import type { CommitConflictPolicy, createFileSpace } from "../file-space";
 import { extensionOf, guessMimeType } from "../lib/names";
 import { evaluateUploadQuota } from "../lib/nodes";
 import { isWriteBlocked } from "../lib/objects";
-import { removeTempUpload, sha256File, tempUploadPath } from "../lib/uploads";
 import { UploadError } from "./errors";
 import { assertUploadLease } from "./lease";
 import { assertWritableStatus } from "./state";
+import { removeTempUpload, tempUploadPath } from "./temp";
 
 export type CloudUploadPart = { partNumber: number; etag: string };
 
