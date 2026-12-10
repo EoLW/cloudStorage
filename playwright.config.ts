@@ -1,5 +1,9 @@
 import { defineConfig, devices } from "@playwright/test";
 
+import { configureTestTempDir } from "./test-temp";
+
+configureTestTempDir();
+
 const WEB_URL = process.env.E2E_WEB_URL ?? "http://localhost:3001";
 
 export default defineConfig({
