@@ -77,17 +77,36 @@ function json(
 }
 
 /**
- * 错误响应之前把未读完的请求体读完。
+ * 错误响应之前把未读完的请求体读完，但最多读 `maxBytes` 字节。
  * 浏览器经同源代理上传大分片时，服务端不消费请求体就提前回响应，
  * 代理侧连接会被重置，客户端只能看到 `Failed to fetch`，看不到可读的错误体。
+ *
+ * 读取必须有界：未鉴权请求也能走到这里，无限读等于把请求体大小变成服务端开销。
+ * 合法分片（不超过 CHUNK_LIMIT）会被完整读完，错误体照常送达；
+ * 超过上限时不再等待剩余字节，直接取消读取。
  */
-async function drainRequestBody(body: ReadableStream<Uint8Array> | null) {
+export async function drainRequestBody(
+	body: ReadableStream<Uint8Array> | null,
+	maxBytes = CHUNK_LIMIT,
+): Promise<void> {
 	if (!body) return;
+	const reader = body.getReader();
+	let read = 0;
 	try {
-		await body.pipeTo(new WritableStream());
+		while (read < maxBytes) {
+			const { done, value } = await reader.read();
+			if (done) {
+				reader.releaseLock();
+				return;
+			}
+			read += value.byteLength;
+		}
 	} catch {
 		// 请求体已被消费或客户端已断开，无需再处理。
+		return;
 	}
+	// 超出上限：取消读取，避免未鉴权的超大请求让服务端无界消费请求体。
+	await reader.cancel().catch(() => undefined);
 }
 
 /** 鉴权通过的请求上下文：`user` 已收窄为非空，端点内不必再判空。 */

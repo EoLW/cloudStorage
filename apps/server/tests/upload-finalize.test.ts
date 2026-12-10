@@ -12,6 +12,7 @@ import {
 	UPLOAD_LEASE_TTL_MS,
 	type UploadTaskModule,
 } from "@cloudstorage/api/uploads";
+import { UploadError } from "@cloudstorage/api/uploads/errors";
 import {
 	auditLogs,
 	createDb,
@@ -545,7 +546,10 @@ describe("upload finalize", () => {
 				mode: "local",
 				leaseId,
 			}),
-		).rejects.toMatchObject({ code: "invalid_part" });
+		).rejects.toMatchObject({
+			code: "invalid_part",
+			message: "上传数据长度与任务声明大小不一致，请重新上传剩余分片",
+		});
 		await assertNotCompletedButRetryable(task.id);
 		expect(await partRows(task.id)).toHaveLength(1);
 	});
@@ -795,6 +799,86 @@ describe("upload finalize", () => {
 		expect((await taskRow(expired.task.id)).status).toBe("uploading");
 	});
 
+	it("本地写对象前重读租约：入口通过后租约过期则拒绝且不写对象", async () => {
+		const { task, leaseId } = await uploadingTask(10, "lease-toctou.txt", 5);
+		await append(task.id, leaseId, 0, Buffer.from("01234"));
+		await append(task.id, leaseId, 5, Buffer.from("56789"));
+		const objectKey = task.objectKey ?? "";
+
+		// adapterFor 在入口校验之后、putObject 之前被调用：在这里让租约过期，
+		// 模拟入口校验通过后、写对象之前被别的写入者接管或租约自然过期。
+		const racingStorage: MemoryStorageService = {
+			...storage,
+			adapterFor(connection: StorageConnectionRow) {
+				clock.advance(UPLOAD_LEASE_TTL_MS + 1);
+				return storage.adapterFor(connection);
+			},
+		};
+		const racingModule = createUploadTaskModule({
+			db,
+			storage: racingStorage,
+			queue,
+			now: clock.now,
+		});
+
+		await expect(
+			racingModule.finalize({
+				taskId: task.id,
+				userId: testUserId,
+				mode: "local",
+				leaseId,
+			}),
+		).rejects.toMatchObject({ code: "lease_lost" });
+
+		expect(storage.hasObject(defaultConnection.id, objectKey)).toBe(false);
+		const row = await taskRow(task.id);
+		expect(row.status).toBe("uploading");
+		expect(row.leaseId).toBe(leaseId);
+		await assertNotCompletedButRetryable(task.id);
+	});
+
+	it("云端写对象前重读租约：租约过期则不合并分段、不产生对象", async () => {
+		const connection = await createCloudConnection();
+		const { taskId, objectKey, leaseId } = await createCloudTask(connection, 5);
+		let completed = 0;
+		const racingStorage: MemoryStorageService = {
+			...storage,
+			adapterFor(row: StorageConnectionRow) {
+				const inner = storage.adapterFor(row);
+				if (row.id !== connection.id) return inner;
+				// adapterFor 之后、completeMultipart 之前：租约到期或被别的写入者接管。
+				clock.advance(UPLOAD_LEASE_TTL_MS + 1);
+				return Object.assign(Object.create(inner), {
+					async completeMultipart() {
+						completed += 1;
+					},
+				});
+			},
+		};
+		const racingModule = createUploadTaskModule({
+			db,
+			storage: racingStorage,
+			queue,
+			now: clock.now,
+		});
+
+		await expect(
+			racingModule.finalize({
+				taskId,
+				userId: testUserId,
+				mode: "cloud",
+				leaseId,
+				cloudParts: [{ partNumber: 1, etag: "etag-1" }],
+			}),
+		).rejects.toMatchObject({ code: "lease_lost" });
+
+		expect(completed).toBe(0);
+		expect(storage.hasObject(connection.id, objectKey)).toBe(false);
+		const row = await taskRow(taskId);
+		expect(row.status).toBe("uploading");
+		expect(row.storageUploadId).toBe(`upload-session-${taskId}`);
+	});
+
 	it("云端完成成功：完成分段上传、校验实际大小并落位节点", async () => {
 		const connection = await createCloudConnection();
 		const cloudBytes = Buffer.from("cloud-content");
@@ -859,8 +943,62 @@ describe("upload finalize", () => {
 				leaseId,
 				cloudParts: [{ partNumber: 1, etag: "etag-1" }],
 			}),
-		).rejects.toMatchObject({ code: "temp_missing" });
+		).rejects.toMatchObject({
+			code: "invalid_part",
+			message: "云端对象大小与上传任务不一致，请重新上传",
+		});
 
+		expect(storage.hasObject(connection.id, objectKey)).toBe(false);
+		const row = await taskRow(taskId);
+		expect(row.status).toBe("uploading");
+		expect(Number(row.uploadedBytes)).toBe(0);
+		expect(row.storageUploadId).not.toBe(`upload-session-${taskId}`);
+	});
+
+	it("云端写库失败是上传错误时保留原错误码，不被吞成 temp_missing", async () => {
+		const connection = await createCloudConnection();
+		const cloudBytes = Buffer.from("cloud-code");
+		const { taskId, objectKey, leaseId } = await createCloudTask(
+			connection,
+			cloudBytes.length,
+		);
+		const cloudStorage = cloudStorageWith(connection.id, async (inner, key) => {
+			await inner.putObject(key, cloudBytes, {
+				contentType: "text/plain",
+				contentLength: cloudBytes.length,
+			});
+		});
+		// commitFile 抛出的上传类错误（如配额、只读）必须保留原码，客户端才能按码分支。
+		const uploadError = new UploadError(
+			"quota_exceeded",
+			"存储配额不足，请清理空间后重试",
+		);
+		const failingDb = Object.assign(Object.create(db), {
+			transaction: async () => {
+				throw uploadError;
+			},
+		}) as Database;
+		const failingModule = createUploadTaskModule({
+			db: failingDb,
+			storage: cloudStorage,
+			queue,
+			now: clock.now,
+		});
+
+		await expect(
+			failingModule.finalize({
+				taskId,
+				userId: testUserId,
+				mode: "cloud",
+				leaseId,
+				cloudParts: [{ partNumber: 1, etag: "etag-1" }],
+			}),
+		).rejects.toMatchObject({
+			code: "quota_exceeded",
+			message: "存储配额不足，请清理空间后重试",
+		});
+
+		// 清理与重置照旧发生：对象删除、会话换新，客户端可重试。
 		expect(storage.hasObject(connection.id, objectKey)).toBe(false);
 		const row = await taskRow(taskId);
 		expect(row.status).toBe("uploading");

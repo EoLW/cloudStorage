@@ -20,7 +20,7 @@ import type { CommitConflictPolicy, createFileSpace } from "../file-space";
 import { extensionOf, guessMimeType } from "../lib/names";
 import { evaluateUploadQuota } from "../lib/nodes";
 import { isWriteBlocked } from "../lib/objects";
-import { UploadError } from "./errors";
+import { isUploadError, UploadError } from "./errors";
 import { assertUploadLease } from "./lease";
 import { assertWritableStatus } from "./state";
 import { removeTempUpload, tempUploadPath } from "./temp";
@@ -91,15 +91,15 @@ function orderedCloudParts(
 	parts: CloudUploadPart[] | undefined,
 ): CloudUploadPart[] {
 	if (!parts || parts.length === 0) {
-		throw invalidPart("缺少云端分片清单");
+		throw invalidPart("缺少云端分片清单，请重新上传");
 	}
 	const sorted = [...parts].sort((a, b) => a.partNumber - b.partNumber);
 	for (const [index, part] of sorted.entries()) {
 		if (part.partNumber !== index + 1) {
-			throw invalidPart("云端分片序号不连续");
+			throw invalidPart("云端分片序号不连续，请重新上传全部分片");
 		}
 		if (!part.etag) {
-			throw invalidPart("云端分片缺少 ETag");
+			throw invalidPart("云端分片缺少 ETag，请重新上传该分片");
 		}
 	}
 	return sorted;
@@ -165,6 +165,59 @@ export function createUploadFinalizer(
 	}
 
 	/**
+	 * 本地与云端共用的提交动作：物理对象已经就位，只差把节点、落位与冲突策略落库。
+	 * 冲突策略、来源与操作者都来自任务与完成输入，两个分支不再各写一份。
+	 */
+	async function commitUploadedObject(input: {
+		task: typeof uploadTasks.$inferSelect;
+		connectionId: string;
+		objectKey: string;
+		size: number;
+		checksum: string;
+		actorId: string | null;
+		actorName: string | null;
+	}): Promise<DriveNodeRow> {
+		const committed = await fileSpace.commitFile({
+			parentId: input.task.parentId,
+			name: input.task.name,
+			mimeType: input.task.mimeType ?? guessMimeType(input.task.name),
+			conflict: resolveConflictPolicy(input.task.conflictPolicy),
+			source: {
+				kind: "object",
+				connectionId: input.connectionId,
+				objectKey: input.objectKey,
+				size: input.size,
+				checksum: input.checksum,
+			},
+			actorId: input.actorId,
+			actorName: input.actorName,
+		});
+		return committed.skipped ? committed.existing : committed.node;
+	}
+
+	/**
+	 * 写对象前重读任务行：入口校验到真正写对象之间还要读账本、算配额、解析连接，
+	 * 期间租约可能过期或被别的写入者接管、任务可能被取消或暂停。
+	 * 这里用同一套判据再拦一次，租约已失效时一个对象都不写。
+	 */
+	async function reassertWritable(
+		taskId: string,
+		leaseId: string | null,
+	): Promise<void> {
+		const rows = await db
+			.select()
+			.from(uploadTasks)
+			.where(eq(uploadTasks.id, taskId))
+			.limit(1);
+		const current = rows[0];
+		if (!current) {
+			throw new UploadError("task_not_found", "上传任务不存在");
+		}
+		assertWritableStatus(current.status);
+		assertUploadLease(current, leaseId, now());
+	}
+
+	/**
 	 * 本地完成：临时文件总长必须严格等于声明大小，账本必须从 1 连续、
 	 * 偏移逐片衔接、逐片校验和与文件内容一致。0 字节任务允许没有临时文件与账本，
 	 * 按空对象完成（这是唯一不要求分片的边界）。
@@ -191,7 +244,7 @@ export function createUploadFinalizer(
 		}
 		const actualSize = tempPresent && info ? info.size : 0;
 		if (actualSize !== declaredSize) {
-			throw invalidPart("上传数据长度与任务声明大小不一致");
+			throw invalidPart("上传数据长度与任务声明大小不一致，请重新上传剩余分片");
 		}
 		const checksum = await validateLocalLedger(
 			task.id,
@@ -204,6 +257,7 @@ export function createUploadFinalizer(
 		const adapter = storage.adapterFor(connection);
 		const objectKey =
 			task.objectKey ?? generateObjectKey(extensionOf(task.name));
+		await reassertWritable(task.id, input.leaseId ?? null);
 		let objectWritten = false;
 		let node: DriveNodeRow;
 		try {
@@ -213,22 +267,15 @@ export function createUploadFinalizer(
 				{ contentType: task.mimeType, contentLength: actualSize },
 			);
 			objectWritten = true;
-			const committed = await fileSpace.commitFile({
-				parentId: task.parentId,
-				name: task.name,
-				mimeType: task.mimeType ?? guessMimeType(task.name),
-				conflict: resolveConflictPolicy(task.conflictPolicy),
-				source: {
-					kind: "object",
-					connectionId: connection.id,
-					objectKey,
-					size: actualSize,
-					checksum,
-				},
+			node = await commitUploadedObject({
+				task,
+				connectionId: connection.id,
+				objectKey,
+				size: actualSize,
+				checksum,
 				actorId: input.actorId ?? null,
 				actorName: input.actorName ?? null,
 			});
-			node = committed.skipped ? committed.existing : committed.node;
 		} catch (error) {
 			// commitFile 对 source.kind === "object" 自身也会补偿；这里再删一次保证
 			// 「对象已写入但提交失败」不会留下孤儿，deleteObject 必须幂等。
@@ -268,6 +315,7 @@ export function createUploadFinalizer(
 		const adapter = storage.adapterFor(connection);
 		const objectKey =
 			task.objectKey ?? generateObjectKey(extensionOf(task.name));
+		await reassertWritable(task.id, input.leaseId ?? null);
 		let multipartCompleted = false;
 		let node: DriveNodeRow;
 		let actualSize = 0;
@@ -278,7 +326,7 @@ export function createUploadFinalizer(
 			const meta = await adapter.statObject(objectKey);
 			if (!meta) throw invalidPart("云端对象不存在，请重新上传");
 			if (meta.size !== declaredSize) {
-				throw invalidPart("云端对象大小与上传任务不一致");
+				throw invalidPart("云端对象大小与上传任务不一致，请重新上传");
 			}
 			actualSize = meta.size;
 			const object = await adapter.getObject(objectKey);
@@ -286,23 +334,16 @@ export function createUploadFinalizer(
 			for await (const chunk of object.stream) hash.update(chunk as Buffer);
 			checksum = hash.digest("hex");
 
-			const committed = await fileSpace.commitFile({
-				parentId: task.parentId,
-				name: task.name,
-				mimeType: task.mimeType ?? guessMimeType(task.name),
-				conflict: resolveConflictPolicy(task.conflictPolicy),
-				source: {
-					kind: "object",
-					connectionId: connection.id,
-					objectKey,
-					size: actualSize,
-					checksum,
-				},
+			node = await commitUploadedObject({
+				task,
+				connectionId: connection.id,
+				objectKey,
+				size: actualSize,
+				checksum,
 				actorId: input.actorId ?? null,
 				actorName: input.actorName ?? null,
 			});
-			node = committed.skipped ? committed.existing : committed.node;
-		} catch {
+		} catch (error) {
 			if (multipartCompleted) {
 				// 合并已发生：删除已写入对象；commitFile 也可能删过一次，删除必须幂等。
 				await adapter.deleteObject(objectKey).catch(() => undefined);
@@ -320,6 +361,9 @@ export function createUploadFinalizer(
 				task.mimeType,
 				input.leaseId ?? null,
 			);
+			// 清理与重置已经完成；上传类错误保留原码，客户端才能区分只读、配额等可读类别，
+			// 其余（网络、存储驱动、未知异常）仍按「云端上传已失效」处理。
+			if (isUploadError(error)) throw error;
 			throw new UploadError(
 				"temp_missing",
 				"云端上传已失效，已重置，请重新上传",
@@ -343,7 +387,7 @@ export function createUploadFinalizer(
 			.orderBy(asc(uploadParts.partNumber));
 		if (actualSize === 0) {
 			if (parts.length > 0) {
-				throw invalidPart("分片账本与临时文件不一致");
+				throw invalidPart("分片账本与临时文件不一致，请重新开始上传");
 			}
 			return emptySha256();
 		}
@@ -354,29 +398,29 @@ export function createUploadFinalizer(
 			);
 		}
 		if (parts.length === 0) {
-			throw invalidPart("尚未收到上传分片");
+			throw invalidPart("尚未收到上传分片，请重新上传");
 		}
 
 		let expectedOffset = 0;
 		for (const [index, part] of parts.entries()) {
 			if (part.partNumber !== index + 1) {
-				throw invalidPart("分片序号不连续");
+				throw invalidPart("分片序号不连续，请重新上传缺少的分片");
 			}
 			const offset = Number(part.offset);
 			const size = Number(part.size);
 			if (offset !== expectedOffset) {
-				throw invalidPart("分片偏移不连续，存在缺片或乱序");
+				throw invalidPart("分片偏移不连续，存在缺片或乱序，请重新上传缺少或乱序的分片");
 			}
 			if (!Number.isInteger(size) || size <= 0) {
-				throw invalidPart("分片大小不合法");
+				throw invalidPart("分片大小不合法，请重新上传该分片");
 			}
 			if (!part.checksum) {
-				throw invalidPart("分片缺少服务端校验和");
+				throw invalidPart("分片缺少服务端校验和，请重新上传该分片");
 			}
 			expectedOffset += size;
 		}
 		if (expectedOffset !== actualSize) {
-			throw invalidPart("分片总长与临时文件不一致");
+			throw invalidPart("分片总长与临时文件不一致，请重新上传剩余分片");
 		}
 
 		for (const part of parts) {
@@ -386,7 +430,7 @@ export function createUploadFinalizer(
 				Number(part.size),
 			);
 			if (digest !== part.checksum?.toLowerCase()) {
-				throw invalidPart("分片校验和不一致");
+				throw invalidPart("分片校验和不一致，请重新上传该分片");
 			}
 		}
 		return sha256File(path);
