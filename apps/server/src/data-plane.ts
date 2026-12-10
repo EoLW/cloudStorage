@@ -352,6 +352,8 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 				offset: Number(c.req.query("offset")),
 				contentLength: declaredLength > 0 ? declaredLength : null,
 				checksum: c.req.header("x-chunk-checksum") ?? null,
+				// 租约由数据面原样转发；校验与判定都在模块里，端点不做判断。
+				leaseId: c.req.header("x-upload-lease") ?? null,
 				body,
 			});
 			return c.json(result);

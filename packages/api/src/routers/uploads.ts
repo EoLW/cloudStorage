@@ -32,6 +32,7 @@ import {
 } from "../lib/uploads";
 import { isUploadError, type UploadError } from "../uploads/errors";
 import {
+	assertUploadLease,
 	createUploadTaskModule,
 	type UploadTaskModule,
 } from "../uploads/index";
@@ -335,6 +336,11 @@ export const uploadsRouter = {
 			z.object({
 				id: z.string().min(1),
 				partNumbers: z.array(z.number().int().min(1).max(10000)).min(1),
+				/**
+				 * 云端直传的分片不经过数据面，租约校验只能落在签名适配器上；
+				 * 没有有效租约就不签发上传地址，保证同一时刻只有一个写入者。
+				 */
+				leaseId: z.string().min(1),
 			}),
 		)
 		.handler(async ({ input, context }) => {
@@ -342,6 +348,9 @@ export const uploadsRouter = {
 			if (task.mode !== "cloud" || !task.storageUploadId) {
 				throw badRequest("该上传任务不支持云端直传");
 			}
+			await delegateUpload(async () => {
+				assertUploadLease(task, input.leaseId, context.now());
+			});
 			const connection = await connectionForTask(context, task);
 			const adapter = context.storage.adapterFor(connection);
 			const parts = [];

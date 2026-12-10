@@ -81,6 +81,7 @@ describe("upload part appender", () => {
 	let module: UploadTaskModule;
 	const trackedTaskIds = new Set<string>();
 	const trackedSyncTaskIds = new Set<string>();
+	const taskLeases = new Map<string, string>();
 
 	beforeAll(async () => {
 		db = createDb({ DATABASE_URL: resolveDatabaseUrl() });
@@ -151,6 +152,7 @@ describe("upload part appender", () => {
 		});
 		trackedTaskIds.clear();
 		trackedSyncTaskIds.clear();
+		taskLeases.clear();
 
 		rootId = `node_uplchunk_${randomUUID().replace(/-/g, "")}`;
 		const name = `__upl_chunk_${rootId}__`;
@@ -202,8 +204,29 @@ describe("upload part appender", () => {
 
 	async function uploadingTask(size: number, name = "sample.txt") {
 		const task = await createTask(size, name);
-		await module.acquireLease({ taskId: task.id, userId: testUserId });
+		const lease = await module.acquireLease({
+			taskId: task.id,
+			userId: testUserId,
+		});
+		if (!lease.leaseId) throw new Error("租约获取失败");
+		taskLeases.set(task.id, lease.leaseId);
 		return task;
+	}
+
+	/** 分片写入必须带租约：默认取该任务当前持有者的租约标识。 */
+	function appendPart(input: {
+		taskId: string;
+		offset: number;
+		contentLength: number | null;
+		checksum: string | null;
+		body: AsyncIterable<Uint8Array>;
+		leaseId?: string | null;
+	}) {
+		return module.appendPart({
+			userId: testUserId,
+			leaseId: taskLeases.get(input.taskId) ?? null,
+			...input,
+		});
 	}
 
 	async function taskRow(taskId: string) {
@@ -238,9 +261,8 @@ describe("upload part appender", () => {
 		const task = await uploadingTask(11, "append.txt");
 		const payload = Buffer.from("hello world", "utf8");
 
-		const result = await module.appendPart({
+		const result = await appendPart({
 			taskId: task.id,
-			userId: testUserId,
 			offset: 0,
 			contentLength: payload.length,
 			checksum: null,
@@ -266,9 +288,8 @@ describe("upload part appender", () => {
 	it("排队、暂停、失败的任务写分片得到状态错误，状态不会被改回上传中", async () => {
 		const queued = await createTask(4, "queued.txt");
 		await expect(
-			module.appendPart({
+			appendPart({
 				taskId: queued.id,
-				userId: testUserId,
 				offset: 0,
 				contentLength: 4,
 				checksum: null,
@@ -281,9 +302,8 @@ describe("upload part appender", () => {
 		const paused = await uploadingTask(4, "paused.txt");
 		await module.pause({ taskId: paused.id, userId: testUserId });
 		await expect(
-			module.appendPart({
+			appendPart({
 				taskId: paused.id,
-				userId: testUserId,
 				offset: 0,
 				contentLength: 4,
 				checksum: null,
@@ -303,9 +323,8 @@ describe("upload part appender", () => {
 			.set({ status: "failed" })
 			.where(eq(uploadTasks.id, failed.id));
 		await expect(
-			module.appendPart({
+			appendPart({
 				taskId: failed.id,
-				userId: testUserId,
 				offset: 0,
 				contentLength: 4,
 				checksum: null,
@@ -320,9 +339,8 @@ describe("upload part appender", () => {
 		await useReadOnlyWindow();
 
 		await expect(
-			module.appendPart({
+			appendPart({
 				taskId: task.id,
-				userId: testUserId,
 				offset: 0,
 				contentLength: 4,
 				checksum: null,
@@ -337,9 +355,8 @@ describe("upload part appender", () => {
 	it("写入量超过声明大小时拒绝且不落盘", async () => {
 		const declared = await uploadingTask(8, "oversize-declared.txt");
 		await expect(
-			module.appendPart({
+			appendPart({
 				taskId: declared.id,
-				userId: testUserId,
 				offset: 0,
 				contentLength: 12,
 				checksum: null,
@@ -351,9 +368,8 @@ describe("upload part appender", () => {
 		// 没有 Content-Length 时靠流长度兜底：写到一半发现超量，同样回滚到写入前。
 		const streamed = await uploadingTask(8, "oversize-streamed.txt");
 		await expect(
-			module.appendPart({
+			appendPart({
 				taskId: streamed.id,
-				userId: testUserId,
 				offset: 0,
 				contentLength: null,
 				checksum: null,
@@ -366,18 +382,16 @@ describe("upload part appender", () => {
 
 	it("偏移小于已写入字节时幂等返回当前进度", async () => {
 		const task = await uploadingTask(10, "idempotent.txt");
-		await module.appendPart({
+		await appendPart({
 			taskId: task.id,
-			userId: testUserId,
 			offset: 0,
 			contentLength: 5,
 			checksum: null,
 			body: bodyOf("12345"),
 		});
 
-		const replay = await module.appendPart({
+		const replay = await appendPart({
 			taskId: task.id,
-			userId: testUserId,
 			offset: 0,
 			contentLength: 5,
 			checksum: null,
@@ -395,9 +409,8 @@ describe("upload part appender", () => {
 	it("偏移大于已写入字节时返回偏移错位", async () => {
 		const task = await uploadingTask(10, "offset-jump.txt");
 		await expect(
-			module.appendPart({
+			appendPart({
 				taskId: task.id,
-				userId: testUserId,
 				offset: 5,
 				contentLength: 5,
 				checksum: null,
@@ -407,11 +420,10 @@ describe("upload part appender", () => {
 		expect(existsSync(tempPathFor(storage, task.id))).toBe(false);
 	});
 
-	it("临时数据缺失时返回数据缺失并提示重新开始", async () => {
+	it("临时数据缺失时返回数据缺失，把进度与账本归零后可从 0 重传", async () => {
 		const task = await uploadingTask(10, "temp-missing.txt");
-		await module.appendPart({
+		await appendPart({
 			taskId: task.id,
-			userId: testUserId,
 			offset: 0,
 			contentLength: 5,
 			checksum: null,
@@ -420,9 +432,8 @@ describe("upload part appender", () => {
 		await rm(tempPathFor(storage, task.id), { force: true });
 
 		await expect(
-			module.appendPart({
+			appendPart({
 				taskId: task.id,
-				userId: testUserId,
 				offset: 5,
 				contentLength: 5,
 				checksum: null,
@@ -432,15 +443,30 @@ describe("upload part appender", () => {
 			code: "temp_missing",
 			message: expect.stringContaining("重新开始"),
 		});
-		expect(Number((await taskRow(task.id)).uploadedBytes)).toBe(5);
+		// 临时数据没了，进度与分片账本一起归零，否则客户端重传永远停在旧进度上。
+		expect(Number((await taskRow(task.id)).uploadedBytes)).toBe(0);
+		const parts = await db
+			.select()
+			.from(uploadParts)
+			.where(eq(uploadParts.taskId, task.id));
+		expect(parts).toHaveLength(0);
+
+		const restarted = await appendPart({
+			taskId: task.id,
+			offset: 0,
+			contentLength: 5,
+			checksum: null,
+			body: bodyOf("12345"),
+		});
+		expect(restarted).toEqual({ uploadedBytes: 5, completed: false });
+		expect(await readFile(tempPathFor(storage, task.id), "utf8")).toBe("12345");
 	});
 
 	it("空分片被拒绝且不推进进度", async () => {
 		const task = await uploadingTask(10, "empty-chunk.txt");
 		await expect(
-			module.appendPart({
+			appendPart({
 				taskId: task.id,
-				userId: testUserId,
 				offset: 0,
 				contentLength: null,
 				checksum: null,
@@ -454,9 +480,8 @@ describe("upload part appender", () => {
 	it("长度或校验和不符时回滚本次写入", async () => {
 		const short = await uploadingTask(10, "length-mismatch.txt");
 		await expect(
-			module.appendPart({
+			appendPart({
 				taskId: short.id,
-				userId: testUserId,
 				offset: 0,
 				contentLength: 6,
 				checksum: null,
@@ -468,9 +493,8 @@ describe("upload part appender", () => {
 
 		const badChecksum = await uploadingTask(10, "checksum-mismatch.txt");
 		await expect(
-			module.appendPart({
+			appendPart({
 				taskId: badChecksum.id,
-				userId: testUserId,
 				offset: 0,
 				contentLength: 5,
 				checksum: "0".repeat(64),
@@ -478,5 +502,186 @@ describe("upload part appender", () => {
 			}),
 		).rejects.toMatchObject({ code: "invalid_part" });
 		expect(await fileSizeAt(tempPathFor(storage, badChecksum.id))).toBe(0);
+	});
+
+	it("缺少租约标识时写入被拒，临时数据没有增长", async () => {
+		const task = await uploadingTask(4, "no-lease.txt");
+		await expect(
+			appendPart({
+				taskId: task.id,
+				offset: 0,
+				contentLength: 4,
+				checksum: null,
+				leaseId: null,
+				body: bodyOf("abcd"),
+			}),
+		).rejects.toMatchObject({ code: "lease_lost" });
+		expect(existsSync(tempPathFor(storage, task.id))).toBe(false);
+		expect(Number((await taskRow(task.id)).uploadedBytes)).toBe(0);
+	});
+
+	it("租约标识不匹配时写入被拒，任务保持原来的租约", async () => {
+		const task = await uploadingTask(4, "wrong-lease.txt");
+		await expect(
+			appendPart({
+				taskId: task.id,
+				offset: 0,
+				contentLength: 4,
+				checksum: null,
+				leaseId: "lease-another-tab",
+				body: bodyOf("abcd"),
+			}),
+		).rejects.toMatchObject({ code: "lease_lost" });
+		expect(existsSync(tempPathFor(storage, task.id))).toBe(false);
+		const row = await taskRow(task.id);
+		expect(row.leaseId).toBe(taskLeases.get(task.id));
+		expect(Number(row.uploadedBytes)).toBe(0);
+	});
+
+	it("租约过期后写入被拒，进度与临时数据都不变", async () => {
+		const task = await uploadingTask(8, "expired-lease.txt");
+		await appendPart({
+			taskId: task.id,
+			offset: 0,
+			contentLength: 4,
+			checksum: null,
+			body: bodyOf("1234"),
+		});
+		await db
+			.update(uploadTasks)
+			.set({ leaseExpiresAt: new Date(0) })
+			.where(eq(uploadTasks.id, task.id));
+
+		await expect(
+			appendPart({
+				taskId: task.id,
+				offset: 4,
+				contentLength: 4,
+				checksum: null,
+				body: bodyOf("5678"),
+			}),
+		).rejects.toMatchObject({ code: "lease_lost" });
+		expect(await fileSizeAt(tempPathFor(storage, task.id))).toBe(4);
+		expect(Number((await taskRow(task.id)).uploadedBytes)).toBe(4);
+		expect(await readFile(tempPathFor(storage, task.id), "utf8")).toBe("1234");
+	});
+
+	it("同偏移的两个并发请求只有一个写入，另一个得到偏移错位", async () => {
+		const task = await uploadingTask(8, "concurrent.txt");
+		const leaseId = taskLeases.get(task.id);
+		if (!leaseId) throw new Error("缺少租约");
+		let releaseFirst!: () => void;
+		const firstGate = new Promise<void>((resolve) => {
+			releaseFirst = resolve;
+		});
+		let firstWriting!: () => void;
+		const firstStarted = new Promise<void>((resolve) => {
+			firstWriting = resolve;
+		});
+
+		// 数据面每个请求都会新建一次模块，这里也用两个实例模拟真实并发。
+		const secondModule = createUploadTaskModule({
+			db,
+			storage,
+			queue,
+			now: () => new Date("2026-02-03T04:05:06.000Z"),
+		});
+
+		// 第一个请求进入写入区后停住，模拟“分片正在上传”。
+		const first = appendPart({
+			taskId: task.id,
+			offset: 0,
+			contentLength: 4,
+			checksum: null,
+			body: (async function* () {
+				firstWriting();
+				await firstGate;
+				yield Buffer.from("aaaa", "utf8");
+			})(),
+		});
+		await firstStarted;
+		// 第二个请求读到同一个偏移快照后排队，等第一个写完再判断。
+		const second = secondModule.appendPart({
+			taskId: task.id,
+			userId: testUserId,
+			leaseId,
+			offset: 0,
+			contentLength: 4,
+			checksum: null,
+			body: bodyOf("bbbb"),
+		});
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		releaseFirst();
+
+		const results = await Promise.allSettled([first, second]);
+		expect(results[0]?.status).toBe("fulfilled");
+		expect(results[1]?.status).toBe("rejected");
+		expect((results[1] as PromiseRejectedResult).reason).toMatchObject({
+			code: "offset_conflict",
+		});
+
+		const row = await taskRow(task.id);
+		expect(Number(row.uploadedBytes)).toBe(4);
+		expect(await fileSizeAt(tempPathFor(storage, task.id))).toBe(4);
+		expect(await readFile(tempPathFor(storage, task.id), "utf8")).toBe("aaaa");
+		const parts = await db
+			.select()
+			.from(uploadParts)
+			.where(eq(uploadParts.taskId, task.id));
+		expect(parts).toHaveLength(1);
+		expect(Number(parts[0]?.size)).toBe(4);
+	});
+
+	it("租约失效后另一个标签页接管继续，旧标签页不再写入", async () => {
+		const task = await uploadingTask(8, "takeover.txt");
+		const oldLease = taskLeases.get(task.id);
+		if (!oldLease) throw new Error("缺少旧租约");
+		await appendPart({
+			taskId: task.id,
+			offset: 0,
+			contentLength: 4,
+			checksum: null,
+			body: bodyOf("old1"),
+		});
+
+		// 旧租约过期，新标签页拿到租约。
+		await db
+			.update(uploadTasks)
+			.set({ leaseExpiresAt: new Date(0) })
+			.where(eq(uploadTasks.id, task.id));
+		const takeover = await module.acquireLease({
+			taskId: task.id,
+			userId: testUserId,
+			leaseId: "lease-new-tab",
+		});
+		expect(takeover.held).toBe(true);
+		taskLeases.set(task.id, "lease-new-tab");
+
+		// 旧标签页再写：租约失效，不推进进度、不落盘。
+		await expect(
+			appendPart({
+				taskId: task.id,
+				offset: 4,
+				contentLength: 4,
+				checksum: null,
+				leaseId: oldLease,
+				body: bodyOf("old2"),
+			}),
+		).rejects.toMatchObject({ code: "lease_lost" });
+		expect(await readFile(tempPathFor(storage, task.id), "utf8")).toBe("old1");
+		expect(Number((await taskRow(task.id)).uploadedBytes)).toBe(4);
+
+		// 新标签页从真实进度继续，最终文件由新写入者补齐。
+		const done = await appendPart({
+			taskId: task.id,
+			offset: 4,
+			contentLength: 4,
+			checksum: null,
+			body: bodyOf("new2"),
+		});
+		expect(done).toEqual({ uploadedBytes: 8, completed: true });
+		expect(await readFile(tempPathFor(storage, task.id), "utf8")).toBe(
+			"old1new2",
+		);
 	});
 });

@@ -92,6 +92,7 @@ describe("data plane part route", () => {
 	let cookie: string;
 	const trackedTaskIds = new Set<string>();
 	const trackedSyncTaskIds = new Set<string>();
+	const taskLeases = new Map<string, string>();
 
 	function buildServices(): Services {
 		const env = {
@@ -218,6 +219,7 @@ describe("data plane part route", () => {
 		queue = createMemoryQueuePort();
 		trackedTaskIds.clear();
 		trackedSyncTaskIds.clear();
+		taskLeases.clear();
 		app = createApp(buildServices());
 
 		const login = await app.request("http://localhost:3000/rpc/auth/login", {
@@ -287,8 +289,10 @@ describe("data plane part route", () => {
 
 	async function uploadingTask(size: number) {
 		const { module, taskId } = await creatingTask(size);
-		await module.acquireLease({ taskId, userId: testUserId });
-		return { module, taskId };
+		const lease = await module.acquireLease({ taskId, userId: testUserId });
+		if (!lease.leaseId) throw new Error("租约获取失败");
+		taskLeases.set(taskId, lease.leaseId);
+		return { module, taskId, leaseId: lease.leaseId };
 	}
 
 	async function taskRow(taskId: string) {
@@ -312,6 +316,7 @@ describe("data plane part route", () => {
 		body: Uint8Array,
 		headers: Record<string, string> = {},
 	) {
+		const leaseId = taskLeases.get(taskId);
 		return app.request(
 			`http://localhost:3000/data/uploads/${taskId}/chunks?offset=${offset}`,
 			{
@@ -319,6 +324,7 @@ describe("data plane part route", () => {
 				headers: {
 					cookie,
 					"content-type": "application/octet-stream",
+					...(leaseId ? { "x-upload-lease": leaseId } : {}),
 					...headers,
 				},
 				body,
@@ -341,6 +347,49 @@ describe("data plane part route", () => {
 		});
 		expect(await readFile(tempPath(taskId))).toEqual(payload);
 		expect((await taskRow(taskId)).status).toBe("uploading");
+	});
+
+	it("缺少租约标识返回 403 租约失效，且不落盘", async () => {
+		const { taskId } = await uploadingTask(4);
+		const response = await app.request(
+			`http://localhost:3000/data/uploads/${taskId}/chunks?offset=0`,
+			{
+				method: "POST",
+				headers: {
+					cookie,
+					"content-type": "application/octet-stream",
+					"content-length": "4",
+				},
+				body: Buffer.from("abcd", "utf8"),
+			},
+		);
+		expect(response.status).toBe(403);
+		const body = (await response.json()) as { error: string };
+		expect(body.error).toBe("lease_lost");
+		expect(existsSync(tempPath(taskId))).toBe(false);
+		expect(Number((await taskRow(taskId)).uploadedBytes)).toBe(0);
+	});
+
+	it("租约标识不符返回 403 租约失效，正确租约仍可继续写入", async () => {
+		const { taskId } = await uploadingTask(4);
+		const wrong = await chunk(taskId, 0, Buffer.from("abcd", "utf8"), {
+			"content-length": "4",
+			"x-upload-lease": "lease-another-tab",
+		});
+		expect(wrong.status).toBe(403);
+		const body = (await wrong.json()) as { error: string };
+		expect(body.error).toBe("lease_lost");
+		expect(existsSync(tempPath(taskId))).toBe(false);
+		expect(Number((await taskRow(taskId)).uploadedBytes)).toBe(0);
+
+		const ok = await chunk(taskId, 0, Buffer.from("abcd", "utf8"), {
+			"content-length": "4",
+		});
+		expect(ok.status).toBe(200);
+		await expect(ok.json()).resolves.toEqual({
+			uploadedBytes: 4,
+			completed: true,
+		});
 	});
 
 	it("暂停的任务写分片返回 409 状态码与稳定错误码，且状态不变", async () => {

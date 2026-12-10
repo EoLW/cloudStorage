@@ -356,16 +356,19 @@ export function createUploadTaskModule(
 		if (!task || task.userId !== input.userId) {
 			return { held: false, uploadedBytes: 0 };
 		}
+		// 只清除自己名下的租约：没有租约标识就证明不了归属，宁可等它自然过期，
+		// 也不能让关掉旧标签页的动作把接管者的租约一起清掉。
+		if (!input.leaseId) {
+			return { held: false, uploadedBytes: Number(task.uploadedBytes) };
+		}
 		await db
 			.update(uploadTasks)
 			.set({ leaseId: null, leaseExpiresAt: null, updatedAt: now() })
 			.where(
-				input.leaseId
-					? and(
-							eq(uploadTasks.id, task.id),
-							eq(uploadTasks.leaseId, input.leaseId),
-						)
-					: eq(uploadTasks.id, task.id),
+				and(
+					eq(uploadTasks.id, task.id),
+					eq(uploadTasks.leaseId, input.leaseId),
+				),
 			);
 		return { held: false, uploadedBytes: Number(task.uploadedBytes) };
 	}

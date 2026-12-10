@@ -220,7 +220,11 @@ async function main(): Promise<void> {
 		size: PNG_1PX.length,
 		mimeType: "image/png",
 	});
-	await rpc("uploads/lease", { id: upload.task.id, action: "acquire" });
+	const lease = await rpc<{ leaseId?: string | null }>("uploads/lease", {
+		id: upload.task.id,
+		action: "acquire",
+	});
+	if (!lease.leaseId) throw new Error("未取得上传租约");
 	const uploadResponse = await http(
 		`/data/uploads/${upload.task.id}/chunks?offset=0`,
 		{
@@ -228,6 +232,7 @@ async function main(): Promise<void> {
 			headers: {
 				"content-type": "application/octet-stream",
 				"content-length": String(PNG_1PX.length),
+				"x-upload-lease": lease.leaseId,
 			},
 			body: PNG_1PX,
 		},

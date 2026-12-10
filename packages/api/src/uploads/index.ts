@@ -9,8 +9,11 @@ export {
 	type UploadErrorCode,
 } from "./errors";
 export {
+	assertUploadLease,
+	hasValidUploadLease,
 	UPLOAD_LEASE_HEARTBEAT_MS,
 	UPLOAD_LEASE_TTL_MS,
+	type UploadLeaseState,
 } from "./lease";
 export {
 	type AppendPartInput,
@@ -21,6 +24,7 @@ export {
 	assertNotTerminal,
 	assertWritableStatus,
 	isTerminalUploadStatus,
+	notWritableError,
 	TERMINAL_UPLOAD_STATUSES,
 	WRITABLE_UPLOAD_STATUSES,
 } from "./state";

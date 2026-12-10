@@ -19,13 +19,18 @@ const NOT_WRITABLE_MESSAGES: Record<string, string> = {
 	cancelled: "上传任务已取消",
 };
 
-/** 暂停、失败、排队中的任务写分片是状态类错误，且不会把状态改回上传中。 */
-export function assertWritableStatus(status: string): void {
-	if ((WRITABLE_UPLOAD_STATUSES as readonly string[]).includes(status)) return;
-	throw new UploadError(
+/** 不可写入时的错误对象；并发条件更新失败后也要用同一份文案。 */
+export function notWritableError(status: string): UploadError {
+	return new UploadError(
 		"status_not_allowed",
 		NOT_WRITABLE_MESSAGES[status] ?? "上传任务当前不可写入分片",
 	);
+}
+
+/** 暂停、失败、排队中的任务写分片是状态类错误，且不会把状态改回上传中。 */
+export function assertWritableStatus(status: string): void {
+	if ((WRITABLE_UPLOAD_STATUSES as readonly string[]).includes(status)) return;
+	throw notWritableError(status);
 }
 
 /**

@@ -446,6 +446,22 @@ describe("upload task module", () => {
 		expect(row.leaseExpiresAt?.getTime()).toBeLessThan(clock.now().getTime());
 	});
 
+	it("释放租约缺少标识时不动别人的租约", async () => {
+		const task = await createTask("release-no-id.txt");
+		const lease = await module.acquireLease({
+			taskId: task.id,
+			userId: testUserId,
+			leaseId: "lease-owner",
+		});
+		expect(lease.held).toBe(true);
+
+		await expect(
+			module.releaseLease({ taskId: task.id, userId: testUserId }),
+		).resolves.toMatchObject({ held: false });
+		// 旧标签页卸载时只剩 undefined：不能把接管者的租约一起清掉。
+		expect((await taskRow(task.id)).leaseId).toBe("lease-owner");
+	});
+
 	it("任务已删除时释放租约仍然放行", async () => {
 		await expect(
 			module.releaseLease({
