@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { open, stat, truncate } from "node:fs/promises";
+import { open, rm, stat, truncate } from "node:fs/promises";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
@@ -18,7 +18,11 @@ import { newId } from "../lib/audit";
 import { isWriteBlocked } from "../lib/objects";
 import { ensureUploadsDir, fileSize, tempUploadPath } from "../lib/uploads";
 import { UploadError } from "./errors";
-import { assertUploadLease, hasValidUploadLease } from "./lease";
+import {
+	assertUploadLease,
+	hasValidUploadLease,
+	leaseLostError,
+} from "./lease";
 import { assertWritableStatus, notWritableError } from "./state";
 
 /** 数据面转发的请求体：Web 流或任意可异步迭代的字节块。 */
@@ -63,24 +67,23 @@ function toNodeStream(body: PartBody): Readable {
 const writeLocks = new Map<string, Promise<void>>();
 
 async function withTaskLock<T>(
-	locks: Map<string, Promise<void>>,
 	taskId: string,
 	operation: () => Promise<T>,
 ): Promise<T> {
-	const previous = locks.get(taskId) ?? Promise.resolve();
+	const previous = writeLocks.get(taskId) ?? Promise.resolve();
 	let release!: () => void;
 	const current = new Promise<void>((resolve) => {
 		release = resolve;
 	});
 	const tail = previous.then(() => current);
-	locks.set(taskId, tail);
+	writeLocks.set(taskId, tail);
 	await previous;
 	try {
 		return await operation();
 	} finally {
 		release();
-		if (locks.get(taskId) === tail) {
-			locks.delete(taskId);
+		if (writeLocks.get(taskId) === tail) {
+			writeLocks.delete(taskId);
 		}
 	}
 }
@@ -136,7 +139,7 @@ export function createPartAppender(deps: PartAppenderDeps) {
 			throw new UploadError("invalid_part", "分片超过上传任务声明的大小");
 		}
 
-		return withTaskLock(writeLocks, task.id, () =>
+		return withTaskLock(task.id, () =>
 			writeLocked(
 				task.id,
 				offset,
@@ -161,6 +164,7 @@ export function createPartAppender(deps: PartAppenderDeps) {
 		if (!task) {
 			throw new UploadError("task_not_found", "上传任务不存在");
 		}
+		// 等锁期间状态、租约与进度都可能被别的请求改掉，锁内按最新行再判一次。
 		assertWritableStatus(task.status);
 		assertUploadLease(task, leaseId, at);
 		const uploaded = Number(task.uploadedBytes);
@@ -185,7 +189,8 @@ export function createPartAppender(deps: PartAppenderDeps) {
 		if (onDisk < uploaded) {
 			// 临时数据丢了：进度与账本一起归零，下一次从 0 重传才能真的继续。
 			await resetTemporaryProgress(taskId, leaseId, uploaded, at);
-			await truncate(path, 0).catch(() => undefined);
+			// 进度已归零，旧临时分片一并删掉，从 0 重传时不会留下旧尾巴。
+			await rm(path, { force: true });
 			throw new UploadError(
 				"temp_missing",
 				"服务器临时分片已丢失，请重新开始上传",
@@ -281,7 +286,7 @@ export function createPartAppender(deps: PartAppenderDeps) {
 			return new UploadError("task_not_found", "上传任务不存在");
 		}
 		if (!hasValidUploadLease(row, leaseId, at)) {
-			return new UploadError("lease_lost", "上传租约已失效，请重新获取后重试");
+			return leaseLostError();
 		}
 		if (row.status !== "uploading") {
 			return notWritableError(row.status);

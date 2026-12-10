@@ -288,12 +288,19 @@ export const uploadsRouter = {
 		}),
 
 	cancel: protectedProcedure
-		.input(z.object({ id: z.string().min(1) }))
+		.input(
+			z.object({
+				id: z.string().min(1),
+				/** 持有租约时应带上，避免旧标签页把别人正在写入的上传停掉。 */
+				leaseId: z.string().min(1).optional(),
+			}),
+		)
 		.handler(async ({ input, context }) => {
 			await delegateUpload(() =>
 				uploadTaskModule(context).cancel({
 					taskId: input.id,
 					userId: context.user.id,
+					leaseId: input.leaseId,
 				}),
 			);
 			return { ok: true as const };
@@ -339,8 +346,9 @@ export const uploadsRouter = {
 				/**
 				 * 云端直传的分片不经过数据面，租约校验只能落在签名适配器上；
 				 * 没有有效租约就不签发上传地址，保证同一时刻只有一个写入者。
+				 * 字段本身可选，缺失按租约失效拒绝，成功路径的其它字段不变。
 				 */
-				leaseId: z.string().min(1),
+				leaseId: z.string().min(1).optional(),
 			}),
 		)
 		.handler(async ({ input, context }) => {
@@ -349,7 +357,7 @@ export const uploadsRouter = {
 				throw badRequest("该上传任务不支持云端直传");
 			}
 			await delegateUpload(async () => {
-				assertUploadLease(task, input.leaseId, context.now());
+				assertUploadLease(task, input.leaseId ?? null, context.now());
 			});
 			const connection = await connectionForTask(context, task);
 			const adapter = context.storage.adapterFor(connection);

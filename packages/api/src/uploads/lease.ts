@@ -26,12 +26,16 @@ export function hasValidUploadLease(
 	return lease.leaseExpiresAt.getTime() > at.getTime();
 }
 
+/** 租约失效只有一种文案，条件更新落空后也用它构造同一个错误。 */
+export function leaseLostError(): UploadError {
+	return new UploadError("lease_lost", "上传租约已失效，请重新获取后重试");
+}
+
 export function assertUploadLease(
 	lease: UploadLeaseState,
 	leaseId: string | null | undefined,
 	at: Date,
-	message = "上传租约已失效，请重新获取后重试",
 ): void {
 	if (hasValidUploadLease(lease, leaseId, at)) return;
-	throw new UploadError("lease_lost", message);
+	throw leaseLostError();
 }

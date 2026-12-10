@@ -43,7 +43,7 @@ import {
 	type UploadCleanupReport,
 } from "./cleanup";
 import { UploadError } from "./errors";
-import { UPLOAD_LEASE_TTL_MS } from "./lease";
+import { hasValidUploadLease, UPLOAD_LEASE_TTL_MS } from "./lease";
 import {
 	type AppendPartInput,
 	type AppendPartResult,
@@ -108,7 +108,7 @@ export type UploadTaskModule = {
 	releaseLease(input: LeaseRequest): Promise<LeaseResult>;
 	pause(input: UploadTaskActor): Promise<UploadTaskWithConnection>;
 	resume(input: UploadTaskActor): Promise<UploadTaskWithConnection>;
-	cancel(input: UploadTaskActor): Promise<void>;
+	cancel(input: UploadTaskActor & { leaseId?: string }): Promise<void>;
 	appendPart(input: AppendPartRequest): Promise<AppendPartResult>;
 	cleanup(input?: { mode?: UploadCleanupMode }): Promise<UploadCleanupReport>;
 };
@@ -356,9 +356,22 @@ export function createUploadTaskModule(
 		if (!task || task.userId !== input.userId) {
 			return { held: false, uploadedBytes: 0 };
 		}
-		// 只清除自己名下的租约：没有租约标识就证明不了归属，宁可等它自然过期，
-		// 也不能让关掉旧标签页的动作把接管者的租约一起清掉。
+		// 只清除自己名下的租约：没有标识时只能清理已经失效的租约，
+		// 否则关掉旧标签页的动作会把接管者正在用的租约一起清掉。
 		if (!input.leaseId) {
+			const timestamp = now();
+			await db
+				.update(uploadTasks)
+				.set({ leaseId: null, leaseExpiresAt: null, updatedAt: timestamp })
+				.where(
+					and(
+						eq(uploadTasks.id, task.id),
+						or(
+							isNull(uploadTasks.leaseId),
+							lt(uploadTasks.leaseExpiresAt, timestamp),
+						),
+					),
+				);
 			return { held: false, uploadedBytes: Number(task.uploadedBytes) };
 		}
 		await db
@@ -421,14 +434,27 @@ export function createUploadTaskModule(
 		return transition(input, { status: "resuming", error: null });
 	}
 
-	async function cancel(input: UploadTaskActor): Promise<void> {
+	async function cancel(
+		input: UploadTaskActor & { leaseId?: string },
+	): Promise<void> {
 		const task = await ownedTask(input);
 		if (task.status === "completed") {
 			throw new UploadError("status_not_allowed", "上传任务已经完成");
 		}
+		// 任务正被别人持有时，旧标签页取消不能把正在写入的上传停掉；
+		// 没有有效租约（暂停、排队、已过期）时取消照旧放行，所有者总能收尾。
+		const timestamp = now();
+		if (
+			hasValidUploadLease(task, task.leaseId, timestamp) &&
+			!hasValidUploadLease(task, input.leaseId, timestamp)
+		) {
+			throw new UploadError(
+				"lease_lost",
+				"上传租约不在当前页面，请先接管再取消",
+			);
+		}
 		// 取消与过期回收共用同一份删除逻辑，避免两处各删一半。
 		await purgeUploadTemporaryData(deps, task);
-		const timestamp = now();
 		await db
 			.update(uploadTasks)
 			.set({

@@ -346,6 +346,53 @@ describe("upload task module", () => {
 		expect(cancelledRow.leaseId).toBeNull();
 	});
 
+	it("任务被另一个租约持有时取消被拒，持有者仍可取消", async () => {
+		const task = await createTask("cancel-lease.txt");
+		await module.acquireLease({
+			taskId: task.id,
+			userId: testUserId,
+			leaseId: "lease-owner",
+		});
+
+		await expect(
+			module.cancel({
+				taskId: task.id,
+				userId: testUserId,
+				leaseId: "lease-other-tab",
+			}),
+		).rejects.toMatchObject({ code: "lease_lost" });
+		expect((await taskRow(task.id)).status).toBe("uploading");
+
+		await expect(
+			module.cancel({
+				taskId: task.id,
+				userId: testUserId,
+				leaseId: "lease-owner",
+			}),
+		).resolves.toBeUndefined();
+		const cancelled = await taskRow(task.id);
+		expect(cancelled.status).toBe("cancelled");
+		expect(cancelled.leaseId).toBeNull();
+	});
+
+	it("租约过期后取消照旧放行", async () => {
+		const task = await createTask("cancel-expired.txt");
+		await module.acquireLease({
+			taskId: task.id,
+			userId: testUserId,
+			leaseId: "lease-stale",
+		});
+		await db
+			.update(uploadTasks)
+			.set({ leaseExpiresAt: new Date(0) })
+			.where(eq(uploadTasks.id, task.id));
+
+		await expect(
+			module.cancel({ taskId: task.id, userId: testUserId }),
+		).resolves.toBeUndefined();
+		expect((await taskRow(task.id)).status).toBe("cancelled");
+	});
+
 	it("取消后不可续传", async () => {
 		const task = await createTask("no-resume.txt");
 		await module.cancel({ taskId: task.id, userId: testUserId });

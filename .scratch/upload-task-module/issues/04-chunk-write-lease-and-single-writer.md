@@ -34,3 +34,11 @@
   - 用例：模块接缝 `apps/server/tests/upload-part.test.ts` 新增 6 例（缺租约、租约不符、租约过期、同偏移并发、跨标签页接管、临时缺失归零后重传），并改造既有 9 例为带租约调用；数据面 `upload-part-route.test.ts` 新增 2 例（缺头/租约不符均 403 `lease_lost`）并让分片请求带 `x-upload-lease`；模块层补「释放租约缺少标识时不动别人的租约」；客户端 `apps/web/tests/upload-controller.test.ts` 新增 4 例（三条恢复路径各一例、心跳发现被接管后停止写入）。
   - 两条冒烟脚本（`feature-smoke.ts`、`live-smoke.ts`）改为把 `uploads/lease` 返回的租约标识放进 `x-upload-lease` 头，否则会被新的租约校验拒绝。本环境仍无法起真实实例，两支脚本未实跑。
   - 验证：`bun run check-types` 通过；`bun run build` 通过；`bun run test` 全仓 202 例通过（含本次新增 12 例）。
+- 2026-12-10（评审收尾）：
+  - 取消也校验租约（规格「写入、完成、取消都校验租约持有者与有效期」）：任务正被有效租约持有时，别的页面取消会被拒（`lease_lost`）；没有有效租约（暂停、排队、已过期）时取消照旧放行，所有者总能收尾。控制面 `uploads/cancel` 因此多一个可选 `leaseId`，客户端改成「先带租约取消、再释放」，避免旧标签页把正在写入的上传停掉。
+  - `presign` 的 `leaseId` 改为可选：缺字段与租约不符一律按租约失效拒绝，成功路径的其它字段与形状不变，符合「允许新增拒绝语义、不改成功路径」。
+  - 释放租约缺标识时只清理已失效的租约（空或已过期），不碰接管者正在用的那把；「释放永远放行」体现在请求不报错上，而不是无条件清空。
+  - `temp_missing` 归零后把旧临时分片 `rm` 掉（原先是吞掉错误的 `truncate`），从 0 重传不会留下旧尾巴。
+  - 按评审收敛代码：模块索引不再导出无人使用的 `hasValidUploadLease`/`UploadLeaseState`/`notWritableError`（ADR-0015 的「只暴露六个意图方法」）；租约失效文案收敛到 `leaseLostError()`；`withTaskLock` 去掉恒为同一实例的形参；客户端三条恢复路径共用 `PartRecoveryContext`，「被接管 → 清租约 + 置 waiting」收敛为 `markWaiting`。
+  - 完成（`complete` / `completeCloud`）的租约校验仍留给 05：那一步会把两条完成流程合到同一入口，校验放在入口处才不会两处各写一遍。
+  - 复验：`check-types`、`build` 通过，`bun run test` 全仓 204 例通过（新增 14 例）。

@@ -85,7 +85,7 @@ export type UploadApiPort = {
 		}>;
 		pause: (input: { id: string }) => Promise<unknown>;
 		resume: (input: { id: string }) => Promise<unknown>;
-		cancel: (input: { id: string }) => Promise<unknown>;
+		cancel: (input: { id: string; leaseId?: string }) => Promise<unknown>;
 		get: (input: { id: string }) => Promise<{ task: UploadTask }>;
 		complete: (input: { id: string }) => Promise<{ node: { name: string } }>;
 		presign: (input: {
@@ -157,10 +157,21 @@ type Runtime = {
 
 type CloudPart = { partNumber: number; etag: string };
 
+/** 一次上传的运行态：三条分片恢复路径共用同一份入参。 */
+type PartRecoveryContext = {
+	id: string;
+	runtime: Runtime;
+	signal: AbortSignal;
+	onProgress: (uploadedBytes: number) => void;
+};
+
 const LEASE_STORAGE_PREFIX = "cloudstorage:upload-lease:v1:";
 
 /** 同一个任务的按错误码恢复次数上限，避免协议异常时无限重取。 */
 const MAX_PART_RECOVERIES = 3;
+
+/** 租约被别的标签页持有时的统一提示。 */
+const LEASE_WAITING_MESSAGE = "另一个标签页正在上传此文件";
 
 /**
  * 租约被别人接管时停止写入：任务进入 waiting，旧标签页不再发送分片。
@@ -657,20 +668,29 @@ export class UploadController {
 		return current;
 	}
 
-	/** 服务端按错误码拒绝分片后的三条恢复路径；返回对齐后的游标。 */
-	private async recoverPartWrite({
-		id,
-		code,
-		runtime,
-		signal,
-		onProgress,
-	}: {
-		id: string;
-		code: UploadErrorCode;
-		runtime: Runtime;
-		signal: AbortSignal;
-		onProgress: (uploadedBytes: number) => void;
-	}): Promise<number | null> {
+	/** 租约被接管：清掉本地租约并把任务置为等待，不再发送分片。 */
+	private markWaiting(id: string, runtime: Runtime) {
+		runtime.paused = true;
+		runtime.leaseHeld = false;
+		runtime.leaseId = null;
+		this.leaseStore.set(id, null);
+		if (!runtime.cancelled && !this.disposed) {
+			this.patchItem(id, {
+				status: "waiting",
+				error: LEASE_WAITING_MESSAGE,
+				speed: 0,
+			});
+		}
+	}
+
+	/**
+	 * 服务端按错误码拒绝分片后的三条恢复路径；返回对齐后的游标。
+	 * 返回 null 表示这次恢复不了，交给上层按普通失败/退避处理。
+	 */
+	private async recoverPartWrite(
+		input: PartRecoveryContext & { code: UploadErrorCode },
+	): Promise<number | null> {
+		const { id, code, runtime, signal, onProgress } = input;
 		switch (code) {
 			case "lease_lost":
 				return this.reacquireLease({ id, runtime, signal, onProgress });
@@ -691,12 +711,7 @@ export class UploadController {
 		runtime,
 		signal,
 		onProgress,
-	}: {
-		id: string;
-		runtime: Runtime;
-		signal: AbortSignal;
-		onProgress: (uploadedBytes: number) => void;
-	}): Promise<number | null> {
+	}: PartRecoveryContext): Promise<number | null> {
 		const lease = await this.api.uploads.lease({
 			id,
 			action: "acquire",
@@ -704,17 +719,8 @@ export class UploadController {
 		});
 		if (!lease.held || !lease.leaseId) {
 			// 另一个标签页正持有有效租约：停止写入，交给用户决定是否接管。
-			runtime.leaseHeld = false;
-			runtime.leaseId = null;
-			this.leaseStore.set(id, null);
-			if (!runtime.paused && !this.disposed) {
-				this.patchItem(id, {
-					status: "waiting",
-					error: "另一个标签页正在上传此文件",
-					speed: 0,
-				});
-			}
-			throw new UploadWaitingError("另一个标签页正在上传此文件");
+			this.markWaiting(id, runtime);
+			throw new UploadWaitingError(LEASE_WAITING_MESSAGE);
 		}
 		runtime.leaseHeld = true;
 		runtime.leaseId = lease.leaseId;
@@ -738,11 +744,9 @@ export class UploadController {
 		id,
 		signal,
 		onProgress,
-	}: {
-		id: string;
-		signal: AbortSignal;
-		onProgress: (uploadedBytes: number) => void;
-	}): Promise<number | null> {
+	}: Pick<PartRecoveryContext, "id" | "signal" | "onProgress">): Promise<
+		number | null
+	> {
 		const task = await this.fetchTask(id);
 		if (!task || signal.aborted) {
 			return null;
@@ -900,7 +904,7 @@ export class UploadController {
 				this.leaseStore.set(id, null);
 				this.patchItem(id, {
 					status: "waiting",
-					error: "另一个标签页正在上传此文件",
+					error: LEASE_WAITING_MESSAGE,
 				});
 				return;
 			}
@@ -917,18 +921,8 @@ export class UploadController {
 					.then((result) => {
 						if (!result.held) {
 							// 租约已被另一个标签页接管：本标签页立刻停手，不再发送分片。
-							runtime.paused = true;
-							runtime.leaseHeld = false;
-							runtime.leaseId = null;
-							this.leaseStore.set(id, null);
+							this.markWaiting(id, runtime);
 							runtime.abort?.abort();
-							if (!runtime.cancelled && !this.disposed) {
-								this.patchItem(id, {
-									status: "waiting",
-									error: "另一个标签页正在上传此文件",
-									speed: 0,
-								});
-							}
 						}
 					})
 					.catch(() => undefined);
@@ -1486,13 +1480,16 @@ export class UploadController {
 			this.pausePromises.get(id),
 			this.resumePromises.get(id),
 		]);
+		try {
+			// 先带租约取消：服务端拒绝旧标签页停掉别人正在写入的上传。
+			await this.api.uploads.cancel(
+				runtime.leaseId ? { id, leaseId: runtime.leaseId } : { id },
+			);
+		} catch {
+			// 任务可能已结束，或租约已经不在本页面。
+		}
 		await this.releaseLease(id, runtime);
 		this.leaseStore.set(id, null);
-		try {
-			await this.api.uploads.cancel({ id });
-		} catch {
-			// 任务可能已结束。
-		}
 		await this.handleStore.remove(id);
 		this.cloudParts.delete(id);
 		this.setItems((previous) => previous.filter((item) => item.id !== id));

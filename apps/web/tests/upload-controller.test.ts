@@ -513,7 +513,10 @@ describe("UploadController", () => {
 		await controller2.cancel("cancel-1");
 
 		expect(controller2.getSnapshot().items).toHaveLength(0);
-		expect(api.uploads.cancel).toHaveBeenCalledWith({ id: "cancel-1" });
+		expect(api.uploads.cancel).toHaveBeenCalledWith({
+			id: "cancel-1",
+			leaseId: "lease-pause",
+		});
 		expect(handleStore.remove).toHaveBeenCalledWith("cancel-1");
 		expect(cancelEvents).toContainEqual({
 			type: "cancelled",
