@@ -1,3 +1,7 @@
+export type {
+	UploadCleanupMode,
+	UploadCleanupReport,
+} from "./cleanup";
 export {
 	isUploadError,
 	UPLOAD_ERROR_CODES,

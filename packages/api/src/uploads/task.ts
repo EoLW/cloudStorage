@@ -11,7 +11,6 @@ import {
 	type StorageConnectionRow,
 	storageConnections,
 	type UploadTaskRow,
-	uploadParts,
 	uploadTasks,
 } from "@cloudstorage/db";
 import {
@@ -36,7 +35,13 @@ import {
 	getFolder,
 } from "../lib/nodes";
 import { isWriteBlocked } from "../lib/objects";
-import { ensureUploadsDir, removeTempUpload } from "../lib/uploads";
+import { ensureUploadsDir } from "../lib/uploads";
+import {
+	cleanupUploads,
+	purgeUploadTemporaryData,
+	type UploadCleanupMode,
+	type UploadCleanupReport,
+} from "./cleanup";
 import { UploadError } from "./errors";
 import { UPLOAD_LEASE_TTL_MS } from "./lease";
 import {
@@ -105,6 +110,7 @@ export type UploadTaskModule = {
 	resume(input: UploadTaskActor): Promise<UploadTaskWithConnection>;
 	cancel(input: UploadTaskActor): Promise<void>;
 	appendPart(input: AppendPartRequest): Promise<AppendPartResult>;
+	cleanup(input?: { mode?: UploadCleanupMode }): Promise<UploadCleanupReport>;
 };
 
 const CHUNK_SIZE = 4 * 1024 * 1024;
@@ -417,20 +423,8 @@ export function createUploadTaskModule(
 		if (task.status === "completed") {
 			throw new UploadError("status_not_allowed", "上传任务已经完成");
 		}
-		if (task.mode === "cloud" && task.storageUploadId) {
-			try {
-				const connection = await connectionForTask(task);
-				const adapter = storage.adapterFor(connection);
-				await adapter.abortMultipart(
-					task.objectKey ?? "",
-					task.storageUploadId,
-				);
-			} catch {
-				// 中止失败不阻塞本地清理。
-			}
-		}
-		await removeTempUpload(storage.rootDir, task.id);
-		await db.delete(uploadParts).where(eq(uploadParts.taskId, task.id));
+		// 取消与过期回收共用同一份删除逻辑，避免两处各删一半。
+		await purgeUploadTemporaryData(deps, task);
 		const timestamp = now();
 		await db
 			.update(uploadTasks)
@@ -439,6 +433,8 @@ export function createUploadTaskModule(
 				cancelledAt: timestamp,
 				leaseId: null,
 				leaseExpiresAt: null,
+				uploadedBytes: 0,
+				storageUploadId: null,
 				updatedAt: timestamp,
 			})
 			.where(eq(uploadTasks.id, task.id));
@@ -452,6 +448,13 @@ export function createUploadTaskModule(
 		return partAppender.append(task, input);
 	}
 
+	/** 清理只做编排：窗口判定与删除都在清理单元里，后台进程只负责按调度调用。 */
+	async function cleanup(
+		input: { mode?: UploadCleanupMode } = {},
+	): Promise<UploadCleanupReport> {
+		return cleanupUploads(deps, input);
+	}
+
 	return {
 		create,
 		acquireLease,
@@ -461,5 +464,6 @@ export function createUploadTaskModule(
 		resume,
 		cancel,
 		appendPart,
+		cleanup,
 	};
 }

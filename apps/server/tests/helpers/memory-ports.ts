@@ -48,12 +48,12 @@ function computeEtag(data: Buffer): string {
 class MemoryStorageAdapter implements StorageAdapter {
 	readonly type: ConnectionType;
 	readonly basePath: string;
-	private readonly multiparts = new Map<string, MultipartSession>();
 
 	constructor(
 		type: ConnectionType,
 		basePath: string,
 		private readonly objects: Map<string, StoredEntry>,
+		private readonly multiparts: Map<string, MultipartSession>,
 	) {
 		this.type = type;
 		this.basePath = basePath;
@@ -223,6 +223,8 @@ export function createMemoryStorageService(
 	rootDir = "/memory-storage",
 ): MemoryStorageService {
 	const buckets = new Map<string, Map<string, StoredEntry>>();
+	// 分段上传会话与对象一样属于存储服务，不随 adapterFor 每次新建适配器而丢失。
+	const multiparts = new Map<string, MultipartSession>();
 	const removedThumbnails: string[] = [];
 
 	function bucketFor(connectionId: string): Map<string, StoredEntry> {
@@ -242,6 +244,7 @@ export function createMemoryStorageService(
 				connection.type as ConnectionType,
 				connection.basePath,
 				bucketFor(connection.id),
+				multiparts,
 			);
 		},
 		async removeThumbnail(nodeId: string): Promise<void> {
@@ -259,6 +262,7 @@ export function createMemoryStorageService(
 		},
 		clear(): void {
 			buckets.clear();
+			multiparts.clear();
 			removedThumbnails.length = 0;
 		},
 	};
