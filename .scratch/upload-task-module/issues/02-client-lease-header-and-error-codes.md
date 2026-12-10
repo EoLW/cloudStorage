@@ -15,8 +15,10 @@
 
 ## Comments
 
-- 2026-12-10：客户端侧实现完成。
+- 2026-12-10：客户端侧实现完成（首个提交 `cb47b70`，评审收尾提交附后）。
   - 分片请求头为 `x-upload-lease`（`apps/web/src/lib/upload-protocol.ts`），失败重试沿用同一租约；服务端当前不读取该头，分片请求与响应逐字节不变。
-  - 错误体只认既有形状 `{ error, message }` 中来自 `packages/api/src/uploads/errors.ts` 的稳定码；非 JSON、结构不符或码未知一律退回响应原文，提示文案与改造前一致。
-  - 单测覆盖：携带租约标识（含失败重试）、九个已知码解析、解析失败退回原文、网络错误与未知码维持三次退避重试；未改动任何既有断言。
-  - 线缆词汇记录在 `docs/adr/0015-upload-task-lifecycle-module.md` 的「线缆词汇」一节，后续服务端适配器按同一组码映射 HTTP 状态。
+  - 服务端 CORS `allowHeaders` 增加 `X-Upload-Lease`：跨源部署（Web 3001 / API 3000）下分片请求本就因 `Content-Type` 触发预检，不补这一项会拒掉分片请求。`apps/server/tests/auth-cors-cookie.test.ts` 新增预检用例。
+  - 错误体只认既有形状 `{ error, message }` 中、与 `packages/api/src/uploads/errors.ts` 一致的稳定码；解析结果只保留错误码（`UploadRequestError.code`），提示文案仍用响应原文——本步不改用户可见文案，按码分支与可读提示留给 04/05。
+  - 非 JSON、结构不符或码未知一律退回原文；网络错误与未知码维持三次退避重试。
+  - 单测覆盖：携带租约标识（含失败重试）、九个已知码解析、非 JSON 与未知码退回原文、网络错误退避；未改动任何既有断言。
+  - 线缆词汇（请求头、错误体形状、码表权威来源、云端直传不经过数据面）记录在 `docs/adr/0015-upload-task-lifecycle-module.md`。

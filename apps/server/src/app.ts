@@ -59,6 +59,7 @@ export function createApp(deps: Services) {
 			"Authorization",
 			"X-Request-Id",
 			"X-Chunk-Checksum",
+			"X-Upload-Lease",
 			"Range",
 			"If-None-Match",
 			"If-Range",

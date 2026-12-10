@@ -10,7 +10,7 @@ import {
 	saveUploadHandle,
 } from "./upload-idb";
 import {
-	parseUploadErrorBody,
+	parseUploadErrorCode,
 	UPLOAD_LEASE_HEADER,
 	UploadRequestError,
 } from "./upload-protocol";
@@ -548,17 +548,6 @@ export class UploadController {
 		return `${this.resolveServerBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
 	}
 
-	/** 把数据面错误体解析成可读类别；解析不了就退回原文，提示与改造前一致。 */
-	private async chunkRequestError(response: Response): Promise<Error> {
-		const raw = await response.text().catch(() => "");
-		const parsed = parseUploadErrorBody(raw);
-		return new UploadRequestError(
-			response.status,
-			parsed?.code ?? null,
-			parsed?.message || raw || `分片上传失败（${response.status}）`,
-		);
-	}
-
 	private async uploadLocalChunks({
 		id,
 		file,
@@ -599,7 +588,12 @@ export class UploadController {
 					},
 				);
 				if (!response.ok) {
-					throw await this.chunkRequestError(response);
+					// 只取错误码供上层分支；提示文案保持响应原文，与改造前一致。
+					const raw = await response.text().catch(() => "");
+					throw new UploadRequestError(
+						parseUploadErrorCode(raw),
+						raw || `分片上传失败（${response.status}）`,
+					);
 				}
 				const payload = (await response.json()) as {
 					uploadedBytes: number;

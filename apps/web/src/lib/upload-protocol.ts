@@ -7,9 +7,8 @@
 export const UPLOAD_LEASE_HEADER = "x-upload-lease";
 
 /**
- * 客户端认识的稳定错误码，与 `packages/api/src/uploads/errors.ts` 一一对应。
- * 这里保留一份字面量而不是从服务端模块导入：浏览器端不打包服务端代码，
- * 两边是否漂移由 `apps/web/tests/upload-protocol.test.ts` 的契约用例守住。
+ * 客户端认识的稳定错误码，是 `packages/api/src/uploads/errors.ts` 的副本：
+ * 浏览器端不打包服务端代码，服务端新增或改名时这里手工同步。
  */
 export const UPLOAD_ERROR_CODES = [
 	"task_not_found",
@@ -25,18 +24,13 @@ export const UPLOAD_ERROR_CODES = [
 
 export type UploadErrorCode = (typeof UPLOAD_ERROR_CODES)[number];
 
-export type UploadErrorBody = {
-	code: UploadErrorCode;
-	message: string;
-};
-
 const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set(UPLOAD_ERROR_CODES);
 
 /**
- * 解析数据面错误体。只认「已知错误码 + 可读消息」的 JSON；
- * 不是 JSON、结构不符或码未知时返回 null，调用方退回响应原文。
+ * 从数据面错误体里取出错误码。只认 `{ error, message }` 形状；
+ * 不是 JSON、结构不符或码未知时返回 null，调用方按响应原文兜底。
  */
-export function parseUploadErrorBody(raw: string): UploadErrorBody | null {
+export function parseUploadErrorCode(raw: string): UploadErrorCode | null {
 	if (!raw) {
 		return null;
 	}
@@ -49,25 +43,20 @@ export function parseUploadErrorBody(raw: string): UploadErrorBody | null {
 	if (!body || typeof body !== "object" || Array.isArray(body)) {
 		return null;
 	}
-	const { error, message } = body as { error?: unknown; message?: unknown };
+	const { error } = body as { error?: unknown };
 	if (typeof error !== "string" || !KNOWN_ERROR_CODES.has(error)) {
 		return null;
 	}
-	return {
-		code: error as UploadErrorCode,
-		message: typeof message === "string" && message.trim() ? message : raw,
-	};
+	return error as UploadErrorCode;
 }
 
-/** 分片请求的失败，携带环境给出的类别，供上层决定重取租约、对齐游标还是从头重传。 */
+/** 分片请求的失败；`code` 是服务端给出的类别，供上层决定重取租约、对齐游标还是从头重传。 */
 export class UploadRequestError extends Error {
-	readonly status: number;
 	readonly code: UploadErrorCode | null;
 
-	constructor(status: number, code: UploadErrorCode | null, message: string) {
+	constructor(code: UploadErrorCode | null, message: string) {
 		super(message);
 		this.name = "UploadRequestError";
-		this.status = status;
 		this.code = code;
 	}
 }
