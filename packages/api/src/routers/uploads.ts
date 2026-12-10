@@ -53,8 +53,12 @@ function mapUploadError(error: UploadError) {
 		case "read_only":
 			return forbidden(error.message);
 		case "lease_lost":
+		case "offset_conflict":
+		case "temp_missing":
 			return conflictError(error.message);
-		default:
+		case "status_not_allowed":
+		case "quota_exceeded":
+		case "invalid_part":
 			return badRequest(error.message);
 	}
 }

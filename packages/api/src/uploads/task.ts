@@ -2,6 +2,7 @@ import {
 	and,
 	type Database,
 	eq,
+	gt,
 	isNotNull,
 	isNull,
 	lt,
@@ -29,12 +30,12 @@ import {
 	validateNodeName,
 } from "../lib/names";
 import {
-	assertUploadAllowed,
+	evaluateUploadQuota,
 	getChildren,
 	getDefaultConnection,
 	getFolder,
 } from "../lib/nodes";
-import { assertWritable } from "../lib/objects";
+import { isWriteBlocked } from "../lib/objects";
 import { ensureUploadsDir, removeTempUpload } from "../lib/uploads";
 import { UploadError } from "./errors";
 import { UPLOAD_LEASE_TTL_MS } from "./lease";
@@ -75,6 +76,8 @@ export type CreateUploadResult =
 			existingId: string | undefined;
 	  };
 
+export type LeaseRequest = UploadTaskActor & { leaseId?: string };
+
 export type LeaseResult = {
 	held: boolean;
 	leaseId?: string;
@@ -88,15 +91,9 @@ export type UploadTaskWithConnection = {
 
 export type UploadTaskModule = {
 	create(input: CreateUploadInput): Promise<CreateUploadResult>;
-	acquireLease(
-		input: UploadTaskActor & { leaseId?: string },
-	): Promise<LeaseResult>;
-	renewLease(
-		input: UploadTaskActor & { leaseId?: string },
-	): Promise<LeaseResult>;
-	releaseLease(
-		input: UploadTaskActor & { leaseId?: string },
-	): Promise<LeaseResult>;
+	acquireLease(input: LeaseRequest): Promise<LeaseResult>;
+	renewLease(input: LeaseRequest): Promise<LeaseResult>;
+	releaseLease(input: LeaseRequest): Promise<LeaseResult>;
 	pause(input: UploadTaskActor): Promise<UploadTaskWithConnection>;
 	resume(input: UploadTaskActor): Promise<UploadTaskWithConnection>;
 	cancel(input: UploadTaskActor): Promise<void>;
@@ -147,7 +144,9 @@ export function createUploadTaskModule(
 	}
 
 	async function create(input: CreateUploadInput): Promise<CreateUploadResult> {
-		await assertWritable({ db });
+		if (await isWriteBlocked(db)) {
+			throw new UploadError("read_only", "文件空间正在同步，暂时处于只读状态");
+		}
 		const { name, normalized } = validateNodeName(input.name);
 
 		let parentId = input.parentId ?? null;
@@ -174,10 +173,13 @@ export function createUploadTaskModule(
 		if (!connection) {
 			throw new UploadError("task_not_found", "尚未配置默认存储连接");
 		}
-		await assertUploadAllowed(db, {
+		const quota = await evaluateUploadQuota(db, {
 			connectionId: connection.id,
 			size: input.size,
 		});
+		if (!quota.ok) {
+			throw new UploadError("quota_exceeded", quota.message);
+		}
 
 		const policy = input.conflict ?? "keepBoth";
 		const siblings = await getChildren(db, parentId);
@@ -257,9 +259,7 @@ export function createUploadTaskModule(
 		};
 	}
 
-	async function acquireLease(
-		input: UploadTaskActor & { leaseId?: string },
-	): Promise<LeaseResult> {
+	async function acquireLease(input: LeaseRequest): Promise<LeaseResult> {
 		const task = await ownedTask(input);
 		assertNotTerminal(task.status);
 		const timestamp = now();
@@ -294,9 +294,7 @@ export function createUploadTaskModule(
 		};
 	}
 
-	async function renewLease(
-		input: UploadTaskActor & { leaseId?: string },
-	): Promise<LeaseResult> {
+	async function renewLease(input: LeaseRequest): Promise<LeaseResult> {
 		const task = await ownedTask(input);
 		assertNotTerminal(task.status);
 		const timestamp = now();
@@ -313,6 +311,8 @@ export function createUploadTaskModule(
 					ne(uploadTasks.status, "completed"),
 					ne(uploadTasks.status, "cancelled"),
 					isNotNull(uploadTasks.leaseId),
+					isNotNull(uploadTasks.leaseExpiresAt),
+					gt(uploadTasks.leaseExpiresAt, timestamp),
 					input.leaseId ? eq(uploadTasks.leaseId, input.leaseId) : undefined,
 				),
 			)
@@ -325,11 +325,18 @@ export function createUploadTaskModule(
 		};
 	}
 
-	async function releaseLease(
-		input: UploadTaskActor & { leaseId?: string },
-	): Promise<LeaseResult> {
-		// 释放永远放行：客户端关闭页面时不能因为任务已结束或租约已变化而卡住。
-		const task = await ownedTask(input);
+	async function releaseLease(input: LeaseRequest): Promise<LeaseResult> {
+		// 释放永远放行：任务已删除、不属于当前用户或已经结束时都返回成功，
+		// 客户端卸载页面不会因为清理已删行而卡住；只清除自己名下的租约。
+		const rows = await db
+			.select()
+			.from(uploadTasks)
+			.where(eq(uploadTasks.id, input.taskId))
+			.limit(1);
+		const task = rows[0];
+		if (!task || task.userId !== input.userId) {
+			return { held: false, uploadedBytes: 0 };
+		}
 		await db
 			.update(uploadTasks)
 			.set({ leaseId: null, leaseExpiresAt: null, updatedAt: now() })
@@ -344,20 +351,17 @@ export function createUploadTaskModule(
 		return { held: false, uploadedBytes: Number(task.uploadedBytes) };
 	}
 
-	async function pause(
+	/** 暂停与恢复共用的状态迁移：终态拒绝、条件更新避免与取消竞争。 */
+	async function transition(
 		input: UploadTaskActor,
+		patch: Partial<typeof uploadTasks.$inferInsert>,
 	): Promise<UploadTaskWithConnection> {
 		const task = await ownedTask(input);
 		assertNotTerminal(task.status);
 		const timestamp = now();
 		const rows = await db
 			.update(uploadTasks)
-			.set({
-				status: "paused",
-				leaseId: null,
-				leaseExpiresAt: null,
-				updatedAt: timestamp,
-			})
+			.set({ ...patch, updatedAt: timestamp })
 			.where(
 				and(
 					eq(uploadTasks.id, task.id),
@@ -366,51 +370,33 @@ export function createUploadTaskModule(
 				),
 			)
 			.returning();
-		const updated = rows[0];
-		if (!updated) {
-			const latest = await ownedTask(input);
-			assertNotTerminal(latest.status);
-			return {
-				task: latest,
-				connection: await connectionForTask(latest),
-			};
-		}
+		const updated = rows[0] ?? (await activeTask(input));
 		return {
 			task: updated,
 			connection: await connectionForTask(updated),
 		};
 	}
 
+	async function activeTask(input: UploadTaskActor): Promise<UploadTaskRow> {
+		const latest = await ownedTask(input);
+		assertNotTerminal(latest.status);
+		return latest;
+	}
+
+	async function pause(
+		input: UploadTaskActor,
+	): Promise<UploadTaskWithConnection> {
+		return transition(input, {
+			status: "paused",
+			leaseId: null,
+			leaseExpiresAt: null,
+		});
+	}
+
 	async function resume(
 		input: UploadTaskActor,
 	): Promise<UploadTaskWithConnection> {
-		const task = await ownedTask(input);
-		assertNotTerminal(task.status);
-		const timestamp = now();
-		const rows = await db
-			.update(uploadTasks)
-			.set({ status: "resuming", error: null, updatedAt: timestamp })
-			.where(
-				and(
-					eq(uploadTasks.id, task.id),
-					ne(uploadTasks.status, "completed"),
-					ne(uploadTasks.status, "cancelled"),
-				),
-			)
-			.returning();
-		const updated = rows[0];
-		if (!updated) {
-			const latest = await ownedTask(input);
-			assertNotTerminal(latest.status);
-			return {
-				task: latest,
-				connection: await connectionForTask(latest),
-			};
-		}
-		return {
-			task: updated,
-			connection: await connectionForTask(updated),
-		};
+		return transition(input, { status: "resuming", error: null });
 	}
 
 	async function cancel(input: UploadTaskActor): Promise<void> {

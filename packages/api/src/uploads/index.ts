@@ -12,13 +12,12 @@ export {
 	assertNotTerminal,
 	isTerminalUploadStatus,
 	TERMINAL_UPLOAD_STATUSES,
-	UPLOAD_STATUSES,
-	type UploadStatus,
 } from "./state";
 export {
 	type CreateUploadInput,
 	type CreateUploadResult,
 	createUploadTaskModule,
+	type LeaseRequest,
 	type LeaseResult,
 	type UploadTaskActor,
 	type UploadTaskModule,

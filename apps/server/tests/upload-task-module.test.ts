@@ -423,6 +423,39 @@ describe("upload task module", () => {
 		expect((await taskRow(task.id)).status).toBe("cancelled");
 	});
 
+	it("过期租约不能被心跳续期", async () => {
+		const task = await createTask("expired-heartbeat.txt");
+		const lease = await module.acquireLease({
+			taskId: task.id,
+			userId: testUserId,
+			leaseId: "lease-expired",
+		});
+		expect(lease.held).toBe(true);
+
+		clock.advance(UPLOAD_LEASE_TTL_MS + 1);
+
+		const renewed = await module.renewLease({
+			taskId: task.id,
+			userId: testUserId,
+			leaseId: "lease-expired",
+		});
+		expect(renewed.held).toBe(false);
+
+		const row = await taskRow(task.id);
+		expect(row.leaseId).toBe("lease-expired");
+		expect(row.leaseExpiresAt?.getTime()).toBeLessThan(clock.now().getTime());
+	});
+
+	it("任务已删除时释放租约仍然放行", async () => {
+		await expect(
+			module.releaseLease({
+				taskId: "upl_missing",
+				userId: testUserId,
+				leaseId: "lease-missing",
+			}),
+		).resolves.toEqual({ held: false, uploadedBytes: 0 });
+	});
+
 	it("租约过期后另一个写入者可以接管", async () => {
 		const task = await createTask("takeover.txt");
 		const first = await module.acquireLease({
