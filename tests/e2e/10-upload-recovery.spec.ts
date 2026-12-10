@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { expect, type Page, type Route, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 import {
 	createFolder,
@@ -100,66 +100,35 @@ async function stopFailedUpload(page: Page) {
 }
 
 type ChunkFailure = "lease-lost" | "offset-conflict";
-type ErrorResponse = { status: number; contentType: string; body: string };
 
 /**
- * 让真实服务端给出分片错误体，再交给页面。
- *
- * 不用 route.continue 直接转发被拒请求：分片体是 4MB，服务端在读完请求体之前就返回
- * 403/409，浏览器侧会变成 net::ERR_CONNECTION_RESET（"Failed to fetch"），客户端的
- * 可读错误解析永远看不到响应体。这里先用一个小请求让真实服务端生成错误体（不带租约 /
- * 偏移 +1），再 fulfill 回页面；客户端执行的仍是真实的按码恢复逻辑。
+ * 在真实分片请求上注入失败：请求体原样转发，浏览器拿到的是服务端真实生成的错误体。
+ * - lease-lost：丢弃 x-upload-lease 头，服务端按租约失效拒绝；
+ * - offset-conflict：把 offset 改大 1，服务端按偏移错位拒绝。
+ * always=false 只让第一个分片失败，always=true 让所有分片都失败。
  */
-async function captureChunkFailure(
-	page: Page,
-	route: Route,
-	failure: ChunkFailure,
-): Promise<ErrorResponse> {
-	const request = route.request();
-	const target = new URL(request.url());
-	const headers: Record<string, string> = {
-		"Content-Type": "application/octet-stream",
-	};
-	if (failure === "offset-conflict") {
-		const offset = Number(target.searchParams.get("offset") ?? "0");
-		target.searchParams.set("offset", String(offset + 1));
-		const leaseId = request.headers()[LEASE_HEADER];
-		if (leaseId) {
-			headers[LEASE_HEADER] = leaseId;
-		}
-	}
-	// 探针请求只带很少的字节：服务端在读取请求体之前就会拒绝，足够生成真实的错误体。
-	const probe = await page.request.post(target.toString(), {
-		headers,
-		data: Buffer.from("chunk-probe"),
-	});
-	return {
-		status: probe.status(),
-		contentType: probe.headers()["content-type"] ?? "application/json",
-		body: await probe.text(),
-	};
-}
-
-/** 注入分片失败：always=false 只让第一个分片失败，always=true 让所有分片失败。 */
 async function injectChunkFailure(
 	page: Page,
 	failure: ChunkFailure,
 	options: { always: boolean },
 ) {
 	let injected = false;
-	let cached: ErrorResponse | null = null;
 	await page.route(CHUNK_ROUTE, async (route) => {
 		if (injected && !options.always) {
 			await route.continue();
 			return;
 		}
 		injected = true;
-		cached ??= await captureChunkFailure(page, route, failure);
-		await route.fulfill({
-			status: cached.status,
-			headers: { "content-type": cached.contentType },
-			body: cached.body,
-		});
+		if (failure === "lease-lost") {
+			const headers = { ...route.request().headers() };
+			delete headers[LEASE_HEADER];
+			await route.continue({ headers });
+			return;
+		}
+		const url = new URL(route.request().url());
+		const offset = Number(url.searchParams.get("offset") ?? "0");
+		url.searchParams.set("offset", String(offset + 1));
+		await route.continue({ url: url.toString() });
 	});
 	return {
 		get injected() {
