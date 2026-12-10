@@ -43,6 +43,7 @@ export function joinObjectKey(basePath: string, key: string): string {
 
 export function generateObjectKey(
 	extension: string | null | undefined,
+	timestamp: number = Date.now(),
 ): string {
 	const safeExtension = (extension ?? "")
 		.replace(/^\./, "")
@@ -50,8 +51,8 @@ export function generateObjectKey(
 		.slice(0, 16)
 		.toLowerCase();
 	const random = randomBytes(8).toString("hex");
-	if (!safeExtension) return `${Date.now()}-${random}`;
-	return `${Date.now()}-${random}.${safeExtension}`;
+	if (!safeExtension) return `${timestamp}-${random}`;
+	return `${timestamp}-${random}.${safeExtension}`;
 }
 
 export function extractExtension(name: string): string | null {

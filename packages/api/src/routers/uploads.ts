@@ -5,50 +5,69 @@ import {
 	and,
 	eq,
 	inArray,
-	isNotNull,
-	isNull,
-	lt,
-	or,
 	storageConnections,
 	uploadParts,
 	uploadTasks,
 } from "@cloudstorage/db";
-import {
-	generateObjectKey,
-	isCloudType,
-	randomToken,
-	sha256Hex,
-} from "@cloudstorage/storage";
+import { generateObjectKey, sha256Hex } from "@cloudstorage/storage";
 import { z } from "zod";
 
 import type { Context } from "../context";
 import { type CommitConflictPolicy, createFileSpace } from "../file-space";
 import { protectedProcedure } from "../index";
-import { newId, writeAudit } from "../lib/audit";
-import { badRequest, forbidden, notFound } from "../lib/errors";
+import { writeAudit } from "../lib/audit";
 import {
-	appendUniqueSuffix,
-	extensionOf,
-	guessMimeType,
-	validateNodeName,
-} from "../lib/names";
-import {
-	assertUploadAllowed,
-	getChildren,
-	getDefaultConnection,
-	getFolder,
-} from "../lib/nodes";
-import { assertWritable } from "../lib/objects";
+	badRequest,
+	conflict as conflictError,
+	forbidden,
+	notFound,
+} from "../lib/errors";
+import { extensionOf, guessMimeType } from "../lib/names";
 import { toFileNode, toUploadTask } from "../lib/serialize";
 import {
-	ensureUploadsDir,
 	fileSize,
 	removeTempUpload,
 	sha256File,
 	tempUploadPath,
 } from "../lib/uploads";
+import { isUploadError, type UploadError } from "../uploads/errors";
+import {
+	createUploadTaskModule,
+	type UploadTaskModule,
+} from "../uploads/index";
 
-const LEASE_MS = 2 * 60 * 1000;
+function uploadTaskModule(context: Context): UploadTaskModule {
+	return createUploadTaskModule({
+		db: context.db,
+		storage: context.storage,
+		queue: context.queue,
+		now: context.now,
+	});
+}
+
+function mapUploadError(error: UploadError) {
+	switch (error.code) {
+		case "task_not_found":
+			return notFound(error.message);
+		case "forbidden":
+		case "read_only":
+			return forbidden(error.message);
+		case "lease_lost":
+			return conflictError(error.message);
+		default:
+			return badRequest(error.message);
+	}
+}
+
+/** 模块错误在此一处映射为控制面错误，其余错误原样上抛。 */
+async function delegateUpload<T>(operation: () => Promise<T>): Promise<T> {
+	try {
+		return await operation();
+	} catch (error) {
+		if (isUploadError(error)) throw mapUploadError(error);
+		throw error;
+	}
+}
 
 function fileSpaceFor(context: Context) {
 	return createFileSpace({
@@ -176,102 +195,26 @@ export const uploadsRouter = {
 			}),
 		)
 		.handler(async ({ input, context }) => {
-			await assertWritable(context);
-			const { name, normalized } = validateNodeName(input.name);
-			let parentId = input.parentId ?? null;
-			if (parentId) await getFolder(context.db, parentId);
-			if (input.relativePath) {
-				const segments = input.relativePath
-					.replace(/\\/g, "/")
-					.split("/")
-					.map((segment) => segment.trim())
-					.filter(Boolean);
-				const directories = segments.slice(0, -1);
-				if (directories.length > 0) {
-					const ensured = await fileSpaceFor(context).ensureFolderPath({
-						parentId,
-						segments: directories,
-						actorId: context.user.id,
-						actorName: context.user.name,
-					});
-					parentId = ensured.folderId;
-				}
-			}
-			const connection = await getDefaultConnection(context.db);
-			if (!connection) throw notFound("尚未配置默认存储连接");
-			await assertUploadAllowed(context.db, {
-				connectionId: connection.id,
-				size: input.size,
-			});
-
-			const policy = input.conflict ?? "keepBoth";
-			const siblings = await getChildren(context.db, parentId);
-			const existing =
-				siblings.find((row) => row.nameNormalized === normalized) ?? null;
-			if (existing && policy === "skip") {
-				return { skipped: true as const };
-			}
-			let finalName = name;
-			let finalNormalized = normalized;
-			if (existing && policy === "keepBoth") {
-				finalName = appendUniqueSuffix(
-					name,
-					new Set(siblings.map((row) => row.nameNormalized)),
-				);
-				finalNormalized = validateNodeName(finalName).normalized;
-			}
-
-			const mode = isCloudType(connection.type) ? "cloud" : "local";
-			const chunkSize = 4 * 1024 * 1024;
-			const taskId = newId("upl");
-			const objectKey = generateObjectKey(extensionOf(finalName));
-			let storageUploadId: string | null = null;
-			if (mode === "cloud") {
-				const adapter = context.storage.adapterFor(connection);
-				const multipart = await adapter.createMultipart(
-					objectKey,
-					input.mimeType ?? null,
-				);
-				storageUploadId = multipart.uploadId;
-			} else {
-				await ensureUploadsDir(context.storage.rootDir);
-			}
-
-			const now = new Date();
-			await context.db.insert(uploadTasks).values({
-				id: taskId,
-				userId: context.user.id,
-				parentId,
-				connectionId: connection.id,
-				name: finalName,
-				nameNormalized: finalNormalized,
-				relativePath: input.relativePath ?? null,
-				size: input.size,
-				uploadedBytes: 0,
-				status: "queued",
-				mimeType: input.mimeType ?? guessMimeType(finalName),
-				mode,
-				chunkSize,
-				objectKey,
-				storageUploadId,
-				conflictPolicy: policy,
-				createdAt: now,
-				updatedAt: now,
-			});
-			const created = await context.db
-				.select()
-				.from(uploadTasks)
-				.where(eq(uploadTasks.id, taskId))
-				.limit(1);
-			const row = created[0];
-			if (!row) throw notFound("上传任务创建失败");
+			const result = await delegateUpload(() =>
+				uploadTaskModule(context).create({
+					userId: context.user.id,
+					actorName: context.user.name,
+					parentId: input.parentId ?? null,
+					name: input.name,
+					size: input.size,
+					mimeType: input.mimeType ?? null,
+					relativePath: input.relativePath ?? null,
+					conflict: input.conflict,
+				}),
+			);
+			if (result.skipped) return { skipped: true as const };
 			return {
-				task: toUploadTask(row, connection.type),
-				mode: mode as "local" | "cloud",
-				chunkSize,
+				task: toUploadTask(result.task, result.connection.type),
+				mode: result.mode,
+				chunkSize: result.chunkSize,
 				skipped: false as const,
-				conflict: Boolean(existing),
-				existingId: existing?.id,
+				conflict: result.conflict,
+				existingId: result.existingId,
 			};
 		}),
 
@@ -318,67 +261,36 @@ export const uploadsRouter = {
 	pause: protectedProcedure
 		.input(z.object({ id: z.string().min(1) }))
 		.handler(async ({ input, context }) => {
-			const task = await ownedTask(context, input.id);
-			if (task.status === "completed") throw badRequest("上传任务已经完成");
-			const rows = await context.db
-				.update(uploadTasks)
-				.set({
-					status: "paused",
-					leaseId: null,
-					leaseExpiresAt: null,
-					updatedAt: new Date(),
-				})
-				.where(eq(uploadTasks.id, task.id))
-				.returning();
-			const connection = await connectionForTask(context, task);
-			const updated = rows[0] ?? { ...task, status: "paused" };
-			return { task: toUploadTask(updated, connection.type) };
+			const { task, connection } = await delegateUpload(() =>
+				uploadTaskModule(context).pause({
+					taskId: input.id,
+					userId: context.user.id,
+				}),
+			);
+			return { task: toUploadTask(task, connection.type) };
 		}),
 
 	resume: protectedProcedure
 		.input(z.object({ id: z.string().min(1) }))
 		.handler(async ({ input, context }) => {
-			const task = await ownedTask(context, input.id);
-			if (task.status === "completed") throw badRequest("上传任务已经完成");
-			if (task.status === "cancelled") throw badRequest("上传任务已取消");
-			const rows = await context.db
-				.update(uploadTasks)
-				.set({ status: "resuming", error: null, updatedAt: new Date() })
-				.where(eq(uploadTasks.id, task.id))
-				.returning();
-			const connection = await connectionForTask(context, task);
-			const updated = rows[0] ?? { ...task, status: "resuming" };
-			return { task: toUploadTask(updated, connection.type) };
+			const { task, connection } = await delegateUpload(() =>
+				uploadTaskModule(context).resume({
+					taskId: input.id,
+					userId: context.user.id,
+				}),
+			);
+			return { task: toUploadTask(task, connection.type) };
 		}),
 
 	cancel: protectedProcedure
 		.input(z.object({ id: z.string().min(1) }))
 		.handler(async ({ input, context }) => {
-			const task = await ownedTask(context, input.id);
-			if (task.mode === "cloud" && task.storageUploadId) {
-				try {
-					const connection = await connectionForTask(context, task);
-					const adapter = context.storage.adapterFor(connection);
-					await adapter.abortMultipart(
-						task.objectKey ?? "",
-						task.storageUploadId,
-					);
-				} catch {
-					// 中止失败不阻塞本地清理。
-				}
-			}
-			await removeTempUpload(context.storage.rootDir, task.id);
-			await context.db
-				.delete(uploadParts)
-				.where(eq(uploadParts.taskId, task.id));
-			await context.db
-				.update(uploadTasks)
-				.set({
-					status: "cancelled",
-					cancelledAt: new Date(),
-					updatedAt: new Date(),
-				})
-				.where(eq(uploadTasks.id, task.id));
+			await delegateUpload(() =>
+				uploadTaskModule(context).cancel({
+					taskId: input.id,
+					userId: context.user.id,
+				}),
+			);
 			return { ok: true as const };
 		}),
 
@@ -399,74 +311,19 @@ export const uploadsRouter = {
 			}),
 		)
 		.handler(async ({ input, context }) => {
-			const task = await ownedTask(context, input.id);
-			const now = new Date();
+			const module = uploadTaskModule(context);
+			const actor = {
+				taskId: input.id,
+				userId: context.user.id,
+				leaseId: input.leaseId,
+			};
 			if (input.action === "release") {
-				await context.db
-					.update(uploadTasks)
-					.set({ leaseId: null, leaseExpiresAt: null, updatedAt: now })
-					.where(
-						input.leaseId
-							? and(
-									eq(uploadTasks.id, task.id),
-									eq(uploadTasks.leaseId, input.leaseId),
-								)
-							: eq(uploadTasks.id, task.id),
-					);
-				return { held: false, uploadedBytes: Number(task.uploadedBytes) };
+				return delegateUpload(() => module.releaseLease(actor));
 			}
 			if (input.action === "heartbeat") {
-				const rows = await context.db
-					.update(uploadTasks)
-					.set({
-						leaseExpiresAt: new Date(now.getTime() + LEASE_MS),
-						status: "uploading",
-						updatedAt: now,
-					})
-					.where(
-						and(
-							eq(uploadTasks.id, task.id),
-							isNotNull(uploadTasks.leaseId),
-							input.leaseId
-								? eq(uploadTasks.leaseId, input.leaseId)
-								: undefined,
-						),
-					)
-					.returning();
-				return {
-					held: Boolean(rows[0]?.leaseId),
-					leaseId: rows[0]?.leaseId ?? undefined,
-					uploadedBytes: Number(rows[0]?.uploadedBytes ?? task.uploadedBytes),
-				};
+				return delegateUpload(() => module.renewLease(actor));
 			}
-			const rows = await context.db
-				.update(uploadTasks)
-				.set({
-					leaseId: input.leaseId ?? randomToken(16),
-					leaseExpiresAt: new Date(now.getTime() + LEASE_MS),
-					status: "uploading",
-					updatedAt: now,
-				})
-				.where(
-					and(
-						eq(uploadTasks.id, task.id),
-						eq(uploadTasks.userId, context.user.id),
-						or(
-							isNull(uploadTasks.leaseId),
-							lt(uploadTasks.leaseExpiresAt, now),
-							input.leaseId
-								? eq(uploadTasks.leaseId, input.leaseId)
-								: undefined,
-						),
-					),
-				)
-				.returning();
-			const acquired = rows[0];
-			return {
-				held: Boolean(acquired),
-				leaseId: acquired?.leaseId ?? undefined,
-				uploadedBytes: Number(acquired?.uploadedBytes ?? task.uploadedBytes),
-			};
+			return delegateUpload(() => module.acquireLease(actor));
 		}),
 
 	presign: protectedProcedure
