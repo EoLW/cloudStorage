@@ -9,11 +9,19 @@ export {
 	UPLOAD_LEASE_TTL_MS,
 } from "./lease";
 export {
+	type AppendPartInput,
+	type AppendPartResult,
+	createPartAppender,
+} from "./part";
+export {
 	assertNotTerminal,
+	assertWritableStatus,
 	isTerminalUploadStatus,
 	TERMINAL_UPLOAD_STATUSES,
+	WRITABLE_UPLOAD_STATUSES,
 } from "./state";
 export {
+	type AppendPartRequest,
 	type CreateUploadInput,
 	type CreateUploadResult,
 	createUploadTaskModule,

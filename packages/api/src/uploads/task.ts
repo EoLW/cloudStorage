@@ -39,6 +39,11 @@ import { isWriteBlocked } from "../lib/objects";
 import { ensureUploadsDir, removeTempUpload } from "../lib/uploads";
 import { UploadError } from "./errors";
 import { UPLOAD_LEASE_TTL_MS } from "./lease";
+import {
+	type AppendPartInput,
+	type AppendPartResult,
+	createPartAppender,
+} from "./part";
 import { assertNotTerminal } from "./state";
 
 export type UploadTaskModuleDeps = {
@@ -89,6 +94,8 @@ export type UploadTaskWithConnection = {
 	connection: StorageConnectionRow;
 };
 
+export type AppendPartRequest = UploadTaskActor & AppendPartInput;
+
 export type UploadTaskModule = {
 	create(input: CreateUploadInput): Promise<CreateUploadResult>;
 	acquireLease(input: LeaseRequest): Promise<LeaseResult>;
@@ -97,6 +104,7 @@ export type UploadTaskModule = {
 	pause(input: UploadTaskActor): Promise<UploadTaskWithConnection>;
 	resume(input: UploadTaskActor): Promise<UploadTaskWithConnection>;
 	cancel(input: UploadTaskActor): Promise<void>;
+	appendPart(input: AppendPartRequest): Promise<AppendPartResult>;
 };
 
 const CHUNK_SIZE = 4 * 1024 * 1024;
@@ -111,6 +119,11 @@ export function createUploadTaskModule(
 	const { db, storage, queue } = deps;
 	const now = deps.now;
 	const fileSpace = createFileSpace({ db, storage, queue, now });
+	const partAppender = createPartAppender({
+		db,
+		rootDir: storage.rootDir,
+		now,
+	});
 
 	async function ownedTask(input: UploadTaskActor): Promise<UploadTaskRow> {
 		const rows = await db
@@ -431,6 +444,14 @@ export function createUploadTaskModule(
 			.where(eq(uploadTasks.id, task.id));
 	}
 
+	/** 数据面把请求体原样交进来：状态、只读与大小校验都在模块内完成。 */
+	async function appendPart(
+		input: AppendPartRequest,
+	): Promise<AppendPartResult> {
+		const task = await ownedTask(input);
+		return partAppender.append(task, input);
+	}
+
 	return {
 		create,
 		acquireLease,
@@ -439,5 +460,6 @@ export function createUploadTaskModule(
 		pause,
 		resume,
 		cancel,
+		appendPart,
 	};
 }
