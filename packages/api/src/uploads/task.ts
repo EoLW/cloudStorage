@@ -1,6 +1,7 @@
 import {
 	and,
 	type Database,
+	type DriveNodeRow,
 	eq,
 	gt,
 	isNotNull,
@@ -43,6 +44,7 @@ import {
 	type UploadCleanupReport,
 } from "./cleanup";
 import { UploadError } from "./errors";
+import { createUploadFinalizer, type FinalizeUploadInput } from "./finalize";
 import { hasValidUploadLease, UPLOAD_LEASE_TTL_MS } from "./lease";
 import {
 	type AppendPartInput,
@@ -110,6 +112,7 @@ export type UploadTaskModule = {
 	resume(input: UploadTaskActor): Promise<UploadTaskWithConnection>;
 	cancel(input: UploadTaskActor & { leaseId?: string }): Promise<void>;
 	appendPart(input: AppendPartRequest): Promise<AppendPartResult>;
+	finalize(input: FinalizeUploadInput): Promise<DriveNodeRow>;
 	cleanup(input?: { mode?: UploadCleanupMode }): Promise<UploadCleanupReport>;
 };
 
@@ -130,6 +133,7 @@ export function createUploadTaskModule(
 		rootDir: storage.rootDir,
 		now,
 	});
+	const finalizer = createUploadFinalizer({ db, storage, now, fileSpace });
 
 	async function ownedTask(input: UploadTaskActor): Promise<UploadTaskRow> {
 		const rows = await db
@@ -477,6 +481,11 @@ export function createUploadTaskModule(
 		return partAppender.append(task, input);
 	}
 
+	/** 完成流程只有一个入口：本地/云端策略分支在 finalize 单元内。 */
+	async function finalize(input: FinalizeUploadInput): Promise<DriveNodeRow> {
+		return finalizer.finalize(input);
+	}
+
 	/** 清理只做编排：窗口判定与删除都在清理单元里，后台进程只负责按调度调用。 */
 	async function cleanup(
 		input: { mode?: UploadCleanupMode } = {},
@@ -493,6 +502,7 @@ export function createUploadTaskModule(
 		resume,
 		cancel,
 		appendPart,
+		finalize,
 		cleanup,
 	};
 }

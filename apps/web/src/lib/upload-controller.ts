@@ -11,6 +11,7 @@ import {
 } from "./upload-idb";
 import {
 	parseUploadErrorCode,
+	readUploadErrorCode,
 	UPLOAD_LEASE_HEADER,
 	type UploadErrorCode,
 	UploadRequestError,
@@ -87,7 +88,10 @@ export type UploadApiPort = {
 		resume: (input: { id: string }) => Promise<unknown>;
 		cancel: (input: { id: string; leaseId?: string }) => Promise<unknown>;
 		get: (input: { id: string }) => Promise<{ task: UploadTask }>;
-		complete: (input: { id: string }) => Promise<{ node: { name: string } }>;
+		complete: (input: {
+			id: string;
+			leaseId?: string;
+		}) => Promise<{ node: { name: string } }>;
 		presign: (input: {
 			id: string;
 			partNumbers: number[];
@@ -95,6 +99,7 @@ export type UploadApiPort = {
 		}) => Promise<{ parts: { partNumber: number; url: string }[] }>;
 		completeCloud: (input: {
 			id: string;
+			leaseId?: string;
 			parts: { partNumber: number; etag: string }[];
 		}) => Promise<{ node: { name: string } }>;
 	};
@@ -958,7 +963,10 @@ export class UploadController {
 				if (abort.signal.aborted) {
 					return;
 				}
-				const result = await this.api.uploads.complete({ id });
+				const result = await this.api.uploads.complete({
+					id,
+					leaseId: runtime.leaseId ?? undefined,
+				});
 				this.patchItem(id, {
 					status: "completed",
 					uploadedBytes: item.size,
@@ -998,6 +1006,7 @@ export class UploadController {
 				}
 				const result = await this.api.uploads.completeCloud({
 					id,
+					leaseId: runtime.leaseId ?? undefined,
 					parts: this.cloudParts.get(id) ?? [],
 				});
 				this.cloudParts.delete(id);
@@ -1021,17 +1030,29 @@ export class UploadController {
 				return;
 			}
 			const message = formatError(error);
+			const code = readUploadErrorCode(error);
+			if (code === "temp_missing") {
+				// 服务端已把进度归零（云端还会换新会话）：本地进度与云端分片清单一并作废，
+				// 下一次 resume 从 0 重传，不再拿死会话重试。
+				this.cloudParts.delete(id);
+			}
 			this.patchItem(id, {
 				status: "failed",
 				error: message,
 				speed: 0,
+				...(code === "temp_missing" ? { uploadedBytes: 0 } : {}),
 			});
-			this.emit({
-				type: "failed",
-				taskId: id,
-				name: item.name,
-				message,
-			});
+			if (code === "quota_exceeded") {
+				// 配额超限不是普通失败：用量已变化，交给 provider 刷新用量并提示。
+				this.emit({ type: "quota-exceeded", message });
+			} else {
+				this.emit({
+					type: "failed",
+					taskId: id,
+					name: item.name,
+					message,
+				});
+			}
 		} finally {
 			await this.releaseLease(id, runtime);
 			this.finish(id, runtime);
@@ -1283,7 +1304,7 @@ export class UploadController {
 					newItems.push(toItem(result.task, "queued"));
 				} catch (error) {
 					const message = formatError(error);
-					if (message.includes("存储空间不足") || message.includes("配额")) {
+					if (readUploadErrorCode(error) === "quota_exceeded") {
 						this.emit({ type: "quota-exceeded", message });
 						break;
 					}

@@ -7,7 +7,14 @@ export {
 	UPLOAD_ERROR_CODES,
 	type UploadError,
 	type UploadErrorCode,
+	uploadErrorData,
 } from "./errors";
+export {
+	type CloudUploadPart,
+	createUploadFinalizer,
+	type FinalizeUploadInput,
+	type UploadFinalizer,
+} from "./finalize";
 export {
 	assertUploadLease,
 	UPLOAD_LEASE_HEARTBEAT_MS,
