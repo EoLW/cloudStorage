@@ -76,6 +76,20 @@ function json(
 	return c.json({ error: code, message }, status);
 }
 
+/**
+ * 错误响应之前把未读完的请求体读完。
+ * 浏览器经同源代理上传大分片时，服务端不消费请求体就提前回响应，
+ * 代理侧连接会被重置，客户端只能看到 `Failed to fetch`，看不到可读的错误体。
+ */
+async function drainRequestBody(body: ReadableStream<Uint8Array> | null) {
+	if (!body) return;
+	try {
+		await body.pipeTo(new WritableStream());
+	} catch {
+		// 请求体已被消费或客户端已断开，无需再处理。
+	}
+}
+
 /** 鉴权通过的请求上下文：`user` 已收窄为非空，端点内不必再判空。 */
 type AuthenticatedContext = ApiContext & {
 	user: NonNullable<ApiContext["user"]>;
@@ -331,17 +345,21 @@ function shareErrorResponse(
 
 export function registerDataPlane(app: Hono, deps: Services): void {
 	app.post("/data/uploads/:id/chunks", async (c) => {
+		const body = c.req.raw.body;
 		const auth = await adminContext(deps, c);
-		if ("error" in auth) return auth.error;
+		if ("error" in auth) {
+			await drainRequestBody(body);
+			return auth.error;
+		}
 		const { context } = auth;
 		const userId = context.user.id;
-		const body = c.req.raw.body;
 		if (!body) {
 			return json(c, 400, "invalid_part", "缺少分片内容");
 		}
 		// 只留在传输层必要的护栏；分片是否合法由模块判断。
 		const declaredLength = Number(c.req.header("content-length") ?? 0);
 		if (declaredLength > CHUNK_LIMIT) {
+			await drainRequestBody(body);
 			return json(c, 400, "invalid_part", "分片过大");
 		}
 		try {
@@ -358,6 +376,8 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 			});
 			return c.json(result);
 		} catch (error) {
+			// 校验类错误在落盘之前抛出时请求体还没被读完；先读完再回错误，客户端才收得到可读原因。
+			await drainRequestBody(body);
 			return uploadPartErrorResponse(c, error);
 		}
 	});
