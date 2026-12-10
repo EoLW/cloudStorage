@@ -23,3 +23,12 @@
   - **冒烟脚本回归修复**：05 起 `uploads/complete` 校验租约，`live-smoke.ts`/`feature-smoke.ts` 未携带 `leaseId` 会 409；已补租约并实跑通过（live-smoke 14 步、feature-smoke 14 步，含创建→分片→完成、Range、分享、缩略图、WebDAV、ZIP、审计）。工单 03 的最后一项冒烟验收因此关闭。
   - **验证**：`bun run check-types` 7/7；`bun run test` 25 文件 232 例全绿；`bun run build` 全绿；`bun run test:e2e` 41 例全绿。
   - 运行提示：本机 Playwright 与 worker 需 `TMP/TEMP=D:\tmp`（沙箱不允许写用户 Temp），否则 transform cache 与 `mkdtemp` 会 EPERM；不影响产物。
+- 2026-12-10（两轴 code review 收尾）：按 /implement-spec 对集成分支（固定点 `main`）跑 Standards / Spec 两轴评审，逐条处置。
+  - 修复（提交 `6a7aa5f`、`22038a9`、`bef952b` 与 merge `99877ec`）：
+    1. 数据面 `drainRequestBody` 改为有界读取（最多 `CHUNK_LIMIT` 字节，超限 cancel），去掉未鉴权请求的无界读取面；新增 `apps/server/tests/upload-drain.test.ts` 3 例（4MB 合法分片的错误体仍可达、超限取消、null/已关闭请求体不抛错）。
+    2. 完成流程在写对象前重读任务行并重校验状态与租约（本地 `putObject` 前、云端 `completeMultipart` 前），失败不产生任何对象写入；新增本地/云端 2 例（假时钟推进租约过期 → `lease_lost` 且对象存储无新对象）。
+    3. `finalizeCloud` 清理/重置后，若错误是 `UploadError` 则按原码重抛（`read_only`/`quota_exceeded` 等不再被吞成 `temp_missing`）；本地与云端重复的 `commitFile` 调用收敛为 `commitUploadedObject`；用户可见校验文案按 UI 文案规范补「下一步」。
+    4. 删除生产代码已无调用方的 `parseUploadErrorCode`，测试迁移到 `parseUploadErrorBody`（覆盖等价）。
+    5. `ADR-0015` 修正「六个意图方法」描述与实际方法面，并记录完成流程/云端会话的已知限制；工单 `01` 状态收口为 `resolved`。
+  - 评审提出、登记为后续工单（本次不改）：云端完成失败后 `createMultipart` 再失败会把 `storageUploadId` 置空导致云端任务无法自愈；`finalize` 的「对象已提交」与「任务行标记完成」仍是两段写，极端并发只由条件更新兜底；配额超限「保留 24 小时」未单独实现（由 7 天失败回收窗口覆盖，见工单 05）；浏览器 E2E 只覆盖创建期配额拒绝，完成时按实际大小复核由模块单测覆盖。
+  - 复验（集成 HEAD）：`bun run check-types` 7/7；`bun run test` 26 文件 238 例；`bun run build` 全绿；`bun run test:e2e` 41 passed / 0 failed。
