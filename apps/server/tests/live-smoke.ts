@@ -105,7 +105,11 @@ async function main(): Promise<void> {
 	});
 	if (!upload.task) throw new Error("未创建上传任务");
 	step(`创建上传任务 mode=${upload.mode}`);
-	await rpc("uploads/lease", { id: upload.task.id, action: "acquire" });
+	const lease = await rpc<{ leaseId?: string | null }>("uploads/lease", {
+		id: upload.task.id,
+		action: "acquire",
+	});
+	if (!lease.leaseId) throw new Error("未取得上传租约");
 	const checksum = createHash("sha256").update(content).digest("hex");
 	const chunkResponse = await fetch(
 		`${BASE}/data/uploads/${upload.task.id}/chunks?offset=0`,
@@ -116,6 +120,7 @@ async function main(): Promise<void> {
 				"content-type": "application/octet-stream",
 				"content-length": String(content.length),
 				"x-chunk-checksum": checksum,
+				"x-upload-lease": lease.leaseId,
 			},
 			body: content,
 		},
@@ -128,6 +133,7 @@ async function main(): Promise<void> {
 	step(`分片写入 ${await chunkResponse.text()}`);
 	const completed = await rpc<{ node: { id: string } }>("uploads/complete", {
 		id: upload.task.id,
+		leaseId: lease.leaseId,
 	});
 	step(`完成上传 ${completed.node.id}`);
 

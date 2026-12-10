@@ -212,7 +212,6 @@ export function toUploadTask(row: UploadTaskRow, connectionType: string) {
 			| "uploading"
 			| "paused"
 			| "resuming"
-			| "processing"
 			| "completed"
 			| "failed"
 			| "cancelled",

@@ -220,7 +220,11 @@ async function main(): Promise<void> {
 		size: PNG_1PX.length,
 		mimeType: "image/png",
 	});
-	await rpc("uploads/lease", { id: upload.task.id, action: "acquire" });
+	const lease = await rpc<{ leaseId?: string | null }>("uploads/lease", {
+		id: upload.task.id,
+		action: "acquire",
+	});
+	if (!lease.leaseId) throw new Error("未取得上传租约");
 	const uploadResponse = await http(
 		`/data/uploads/${upload.task.id}/chunks?offset=0`,
 		{
@@ -228,6 +232,7 @@ async function main(): Promise<void> {
 			headers: {
 				"content-type": "application/octet-stream",
 				"content-length": String(PNG_1PX.length),
+				"x-upload-lease": lease.leaseId,
 			},
 			body: PNG_1PX,
 		},
@@ -235,6 +240,7 @@ async function main(): Promise<void> {
 	if (!uploadResponse.ok) throw new Error("PNG 上传失败");
 	const pngNode = await rpc<{ node: { id: string } }>("uploads/complete", {
 		id: upload.task.id,
+		leaseId: lease.leaseId,
 	});
 	await sleep(1500);
 	const thumbnail = await http(`/data/nodes/${pngNode.node.id}/thumbnail`);

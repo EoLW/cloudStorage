@@ -1,10 +1,7 @@
-import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { open, stat } from "node:fs/promises";
-import { Readable, Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import { Readable } from "node:stream";
 import type { Context as ApiContext } from "@cloudstorage/api/context";
-import { newId } from "@cloudstorage/api/lib/audit";
 import { extensionOf, guessMimeType } from "@cloudstorage/api/lib/names";
 import {
 	collectSubtreeIds,
@@ -12,20 +9,18 @@ import {
 	getChildren,
 	getNodeById,
 } from "@cloudstorage/api/lib/nodes";
-import {
-	ensureUploadsDir,
-	fileSize,
-	tempUploadPath,
-} from "@cloudstorage/api/lib/uploads";
 import { createShareAccess } from "@cloudstorage/api/share-access";
+import {
+	createUploadTaskModule,
+	isUploadError,
+	type UploadErrorCode,
+} from "@cloudstorage/api/uploads";
 import { normalizeCookieSecure } from "@cloudstorage/auth";
 import {
 	and,
 	eq,
 	objectPlacements,
 	storageConnections,
-	uploadParts,
-	uploadTasks,
 } from "@cloudstorage/db";
 import { sha256Hex } from "@cloudstorage/storage";
 import { ORPCError } from "@orpc/server";
@@ -37,6 +32,41 @@ import type { Services } from "./services";
 
 const CHUNK_LIMIT = 64 * 1024 * 1024;
 
+/** 模块错误码到数据面状态码；错误体沿用 `{ error, message }`，error 用稳定码。 */
+const UPLOAD_ERROR_STATUS: Record<UploadErrorCode, number> = {
+	task_not_found: 404,
+	// 数据面对他人的任务回 404，保持与改造前一致，不泄露任务是否存在。
+	forbidden: 404,
+	read_only: 403,
+	lease_lost: 403,
+	status_not_allowed: 409,
+	offset_conflict: 409,
+	temp_missing: 409,
+	quota_exceeded: 400,
+	invalid_part: 400,
+};
+
+function uploadTaskModule(context: ApiContext) {
+	return createUploadTaskModule({
+		db: context.db,
+		storage: context.storage,
+		queue: context.queue,
+		now: context.now,
+	});
+}
+
+/**
+ * 数据面只把模块错误映射成 HTTP：状态码由适配器决定，`error` 只用稳定码。
+ * 非模块错误原样上抛，交给应用级 onError 统一返回 INTERNAL_SERVER_ERROR。
+ */
+function uploadPartErrorResponse(
+	c: { json: (body: unknown, status?: number) => Response },
+	error: unknown,
+): Response {
+	if (!isUploadError(error)) throw error;
+	return json(c, UPLOAD_ERROR_STATUS[error.code], error.code, error.message);
+}
+
 function json(
 	c: { json: (body: unknown, status?: number) => Response },
 	status: number,
@@ -45,6 +75,44 @@ function json(
 ): Response {
 	return c.json({ error: code, message }, status);
 }
+
+/**
+ * 错误响应之前把未读完的请求体读完，但最多读 `maxBytes` 字节。
+ * 浏览器经同源代理上传大分片时，服务端不消费请求体就提前回响应，
+ * 代理侧连接会被重置，客户端只能看到 `Failed to fetch`，看不到可读的错误体。
+ *
+ * 读取必须有界：未鉴权请求也能走到这里，无限读等于把请求体大小变成服务端开销。
+ * 合法分片（不超过 CHUNK_LIMIT）会被完整读完，错误体照常送达；
+ * 超过上限时不再等待剩余字节，直接取消读取。
+ */
+export async function drainRequestBody(
+	body: ReadableStream<Uint8Array> | null,
+	maxBytes = CHUNK_LIMIT,
+): Promise<void> {
+	if (!body) return;
+	const reader = body.getReader();
+	let read = 0;
+	try {
+		while (read < maxBytes) {
+			const { done, value } = await reader.read();
+			if (done) {
+				reader.releaseLock();
+				return;
+			}
+			read += value.byteLength;
+		}
+	} catch {
+		// 请求体已被消费或客户端已断开，无需再处理。
+		return;
+	}
+	// 超出上限：取消读取，避免未鉴权的超大请求让服务端无界消费请求体。
+	await reader.cancel().catch(() => undefined);
+}
+
+/** 鉴权通过的请求上下文：`user` 已收窄为非空，端点内不必再判空。 */
+type AuthenticatedContext = ApiContext & {
+	user: NonNullable<ApiContext["user"]>;
+};
 
 async function adminContext(
 	deps: Services,
@@ -61,7 +129,7 @@ async function adminContext(
 	if (context.user.mustChangePassword) {
 		return { error: json(c, 403, "FORBIDDEN", "请先修改初始密码") };
 	}
-	return { context };
+	return { context: context as AuthenticatedContext };
 }
 
 async function filePlacement(context: ApiContext, nodeId: string) {
@@ -296,118 +364,41 @@ function shareErrorResponse(
 
 export function registerDataPlane(app: Hono, deps: Services): void {
 	app.post("/data/uploads/:id/chunks", async (c) => {
+		const body = c.req.raw.body;
 		const auth = await adminContext(deps, c);
-		if ("error" in auth) return auth.error;
+		if ("error" in auth) {
+			await drainRequestBody(body);
+			return auth.error;
+		}
 		const { context } = auth;
-		const taskId = c.req.param("id");
-		const rows = await context.db
-			.select()
-			.from(uploadTasks)
-			.where(eq(uploadTasks.id, taskId))
-			.limit(1);
-		const task = rows[0];
-		if (!task || task.userId !== context.user?.id) {
-			return json(c, 404, "NOT_FOUND", "上传任务不存在");
+		const userId = context.user.id;
+		if (!body) {
+			return json(c, 400, "invalid_part", "缺少分片内容");
 		}
-		if (task.mode !== "local")
-			return json(c, 400, "BAD_REQUEST", "该任务不支持本地上传分片");
-		if (task.status === "cancelled" || task.status === "completed") {
-			return json(c, 409, "CONFLICT", "上传任务已结束");
+		// 只留在传输层必要的护栏；分片是否合法由模块判断。
+		const declaredLength = Number(c.req.header("content-length") ?? 0);
+		if (declaredLength > CHUNK_LIMIT) {
+			await drainRequestBody(body);
+			return json(c, 400, "invalid_part", "分片过大");
 		}
-		const offset = Number(c.req.query("offset"));
-		if (!Number.isInteger(offset) || offset < 0) {
-			return json(c, 400, "BAD_REQUEST", "上传偏移量不合法");
-		}
-		const current = Number(task.uploadedBytes);
-		if (offset < current) {
-			return c.json({
-				uploadedBytes: current,
-				completed: current >= Number(task.size),
-			});
-		}
-		if (offset > current) {
-			return json(c, 409, "CONFLICT", "上传偏移量与服务器记录不一致");
-		}
-		if (!c.req.raw.body) return json(c, 400, "BAD_REQUEST", "缺少分片内容");
-		const contentLength = Number(c.req.header("content-length") ?? 0);
-		if (contentLength > CHUNK_LIMIT)
-			return json(c, 400, "BAD_REQUEST", "分片过大");
-
-		await ensureUploadsDir(context.storage.rootDir);
-		const path = tempUploadPath(context.storage.rootDir, task.id);
-		const exists = await stat(path)
-			.then((value) => value.isFile())
-			.catch(() => false);
-		if (!exists && current > 0) {
-			return json(c, 409, "CONFLICT", "服务器临时分片已丢失，请重新开始上传");
-		}
-		if (!exists) {
-			const handle = await open(path, "w");
-			await handle.close();
-		}
-		const actualSize = await fileSize(path);
-		if (actualSize < current) {
-			return json(c, 409, "CONFLICT", "服务器临时分片不完整，请重新开始上传");
-		}
-
-		const checksumHeader = c.req.header("x-chunk-checksum");
-		const hash = createHash("sha256");
-		let written = 0;
-		const meter = new Transform({
-			transform(chunk: Buffer, _encoding, callback) {
-				written += chunk.length;
-				hash.update(chunk);
-				callback(null, chunk);
-			},
-		});
-		const source = Readable.fromWeb(c.req.raw.body as never);
-		const target = createWriteStream(path, { flags: "r+", start: offset });
 		try {
-			await pipeline(source, meter, target);
-		} catch (error) {
-			return json(
-				c,
-				500,
-				"UPLOAD_FAILED",
-				`写入分片失败：${(error as Error).message}`,
-			);
-		}
-		if (contentLength > 0 && written !== contentLength) {
-			return json(c, 400, "BAD_REQUEST", "分片长度与 Content-Length 不一致");
-		}
-		if (checksumHeader && hash.digest("hex") !== checksumHeader.toLowerCase()) {
-			return json(c, 400, "CHECKSUM_MISMATCH", "分片校验失败，请重试");
-		}
-		const uploadedBytes = offset + written;
-		const partNumber = Math.floor(offset / Math.max(1, task.chunkSize)) + 1;
-		await context.db
-			.update(uploadTasks)
-			.set({ uploadedBytes, status: "uploading", updatedAt: new Date() })
-			.where(eq(uploadTasks.id, task.id));
-		await context.db
-			.insert(uploadParts)
-			.values({
-				id: newId("part"),
-				taskId: task.id,
-				partNumber,
-				offset,
-				size: written,
-				checksum: checksumHeader ?? null,
-				completedAt: new Date(),
-			})
-			.onConflictDoUpdate({
-				target: [uploadParts.taskId, uploadParts.partNumber],
-				set: {
-					offset,
-					size: written,
-					checksum: checksumHeader ?? null,
-					completedAt: new Date(),
-				},
+			// 鉴权、读请求流都在这里；偏移、状态、只读与大小校验由模块在落盘前完成。
+			const result = await uploadTaskModule(context).appendPart({
+				taskId: c.req.param("id"),
+				userId,
+				offset: Number(c.req.query("offset")),
+				contentLength: declaredLength > 0 ? declaredLength : null,
+				checksum: c.req.header("x-chunk-checksum") ?? null,
+				// 租约由数据面原样转发；校验与判定都在模块里，端点不做判断。
+				leaseId: c.req.header("x-upload-lease") ?? null,
+				body,
 			});
-		return c.json({
-			uploadedBytes,
-			completed: uploadedBytes >= Number(task.size),
-		});
+			return c.json(result);
+		} catch (error) {
+			// 校验类错误在落盘之前抛出时请求体还没被读完；先读完再回错误，客户端才收得到可读原因。
+			await drainRequestBody(body);
+			return uploadPartErrorResponse(c, error);
+		}
 	});
 
 	app.get("/data/nodes/:id/content", async (c) => {

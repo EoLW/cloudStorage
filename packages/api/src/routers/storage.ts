@@ -310,7 +310,6 @@ export const storageRouter = {
 							"uploading",
 							"paused",
 							"resuming",
-							"processing",
 							"failed",
 						]),
 					),

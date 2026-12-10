@@ -679,6 +679,28 @@ describe.skipIf(!databaseUrl)(
 			expect(blockedPost.headers.get("access-control-allow-origin")).toBeNull();
 		});
 
+		it("分片请求的租约头在 CORS 预检中被放行", async () => {
+			const deps = buildTestServices(db, { CORS_ORIGIN: "*" });
+			const app = createApp(deps);
+
+			const preflight = await app.request(
+				"/data/uploads/upl_probe/chunks?offset=0",
+				{
+					method: "OPTIONS",
+					headers: {
+						Origin: "http://192.168.1.5:3001",
+						"Access-Control-Request-Method": "POST",
+						"Access-Control-Request-Headers":
+							"content-type,x-chunk-checksum,x-upload-lease",
+					},
+				},
+			);
+			expect(preflight.status).toBe(204);
+			expect(
+				preflight.headers.get("access-control-allow-headers")?.toLowerCase(),
+			).toContain("x-upload-lease");
+		});
+
 		it("COOKIE_SECURE=auto 在 NODE_ENV=production 明文 HTTP 下不生成 __Secure- 前缀并完整跑通 login -> session -> changePassword -> logout", async () => {
 			await withProdProcessEnv(async () => {
 				const deps = buildTestServices(db, {

@@ -91,6 +91,9 @@ function createMockApi(overrides?: {
 	return {
 		uploads: {
 			list: vi.fn(async () => ({ items: [] })),
+			get: vi.fn(async (input: { id: string }) => ({
+				task: createTask({ id: input.id, status: "uploading" }),
+			})),
 			create: vi.fn(async (input) => {
 				seq += 1;
 				return {
@@ -156,6 +159,20 @@ async function waitFor(
 		}
 		await new Promise((resolve) => setTimeout(resolve, 10));
 	}
+}
+
+function chunkOk(uploadedBytes: number, completed: boolean): Response {
+	return new Response(JSON.stringify({ uploadedBytes, completed }), {
+		status: 200,
+		headers: { "Content-Type": "application/json" },
+	});
+}
+
+function chunkError(code: string, message: string, status: number): Response {
+	return new Response(JSON.stringify({ error: code, message }), {
+		status,
+		headers: { "Content-Type": "application/json" },
+	});
 }
 
 describe("UploadController", () => {
@@ -247,7 +264,10 @@ describe("UploadController", () => {
 		expect(progressHistory).toContain(4);
 		expect(progressHistory).toContain(8);
 		expect(progressHistory).toContain(10);
-		expect(api.uploads.complete).toHaveBeenCalledWith({ id: "local-1" });
+		expect(api.uploads.complete).toHaveBeenCalledWith({
+			id: "local-1",
+			leaseId: "lease-local-1",
+		});
 		expect(api.uploads.lease).toHaveBeenCalledWith(
 			expect.objectContaining({ id: "local-1", action: "acquire" }),
 		);
@@ -340,6 +360,7 @@ describe("UploadController", () => {
 
 		expect(a.completeCloud).toHaveBeenCalledWith({
 			id: "shared-cloud-id",
+			leaseId: "lease-shared-cloud-id",
 			parts: [
 				{ partNumber: 1, etag: "A-etag-1" },
 				{ partNumber: 2, etag: "A-etag-2" },
@@ -347,6 +368,7 @@ describe("UploadController", () => {
 		});
 		expect(b.completeCloud).toHaveBeenCalledWith({
 			id: "shared-cloud-id",
+			leaseId: "lease-shared-cloud-id",
 			parts: [
 				{ partNumber: 1, etag: "B-etag-1" },
 				{ partNumber: 2, etag: "B-etag-2" },
@@ -496,7 +518,10 @@ describe("UploadController", () => {
 		await controller2.cancel("cancel-1");
 
 		expect(controller2.getSnapshot().items).toHaveLength(0);
-		expect(api.uploads.cancel).toHaveBeenCalledWith({ id: "cancel-1" });
+		expect(api.uploads.cancel).toHaveBeenCalledWith({
+			id: "cancel-1",
+			leaseId: "lease-pause",
+		});
 		expect(handleStore.remove).toHaveBeenCalledWith("cancel-1");
 		expect(cancelEvents).toContainEqual({
 			type: "cancelled",
@@ -1121,6 +1146,655 @@ describe("UploadController", () => {
 		);
 		expect(uploadedPayload).toBe("NEW2");
 
+		controller.dispose();
+	});
+
+	async function startChunkedUpload(options: {
+		taskId: string;
+		name: string;
+		content: string;
+		fetch: typeof globalThis.fetch;
+		onEvent?: (event: UploadControllerEvent) => void;
+	}): Promise<{ controller: UploadController; file: File }> {
+		const file = createTestFile(options.content, options.name);
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: options.taskId,
+						name: options.name,
+						size: file.size,
+						chunkSize: 4,
+					}),
+				})),
+			},
+		});
+		const controller = new UploadController({
+			api,
+			fetch: options.fetch,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			retryDelayBaseMs: 0,
+			onEvent: options.onEvent,
+		});
+		await controller.enqueueSelection(
+			{ files: [{ file, path: options.name }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+		return { controller, file };
+	}
+
+	it("分片请求携带租约标识，失败重试沿用同一租约", async () => {
+		const chunkHeaders: Array<Headers | undefined> = [];
+		let failOnce = true;
+		const fetchMock = vi.fn(
+			async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = new URL(String(input));
+				const offset = Number(url.searchParams.get("offset"));
+				chunkHeaders.push(new Headers(init?.headers));
+				if (offset === 4 && failOnce) {
+					failOnce = false;
+					return new Response("temporary error", { status: 502 });
+				}
+				const body = init?.body as Blob;
+				const nextOffset = offset + body.size;
+				return new Response(
+					JSON.stringify({
+						uploadedBytes: nextOffset,
+						completed: nextOffset >= 10,
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			},
+		) as unknown as typeof globalThis.fetch;
+
+		const { controller } = await startChunkedUpload({
+			taskId: "lease-header-1",
+			name: "lease-header.bin",
+			content: "0123456789",
+			fetch: fetchMock,
+		});
+
+		await waitFor(
+			() => controller.getSnapshot().items[0]?.status === "completed",
+		);
+
+		// 分片 0、4（失败后重试）、8，共 4 次请求，全部携带同一租约标识
+		expect(chunkHeaders).toHaveLength(4);
+		for (const headers of chunkHeaders) {
+			expect(headers?.get("x-upload-lease")).toBe("lease-lease-header-1");
+		}
+		controller.dispose();
+	});
+
+	it("租约失效后重新取租约、对齐进度再重发", async () => {
+		const file = createTestFile("01234567", "lease-retry.bin");
+		let acquireCalls = 0;
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "lease-retry-1",
+						name: file.name,
+						size: file.size,
+						chunkSize: 4,
+					}),
+				})),
+				lease: vi.fn(async (input) => {
+					if (input.action !== "acquire") {
+						return { held: true, leaseId: input.leaseId };
+					}
+					acquireCalls += 1;
+					// 第一次取到 0，被接管后重取时服务端已有 4 字节。
+					return {
+						held: true,
+						leaseId: "lease-retry",
+						uploadedBytes: acquireCalls === 1 ? 0 : 4,
+					};
+				}),
+				get: vi.fn(async () => ({
+					task: createTask({
+						id: "lease-retry-1",
+						name: file.name,
+						size: file.size,
+						uploadedBytes: 4,
+						status: "uploading",
+						chunkSize: 4,
+					}),
+				})),
+			},
+		});
+
+		const offsets: number[] = [];
+		let rejectedOnce = false;
+		const fetchMock = vi.fn(
+			async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = new URL(String(input));
+				const offset = Number(url.searchParams.get("offset"));
+				offsets.push(offset);
+				if (!rejectedOnce) {
+					rejectedOnce = true;
+					return chunkError(
+						"lease_lost",
+						"上传租约已失效，请重新获取后重试",
+						403,
+					);
+				}
+				const body = init?.body as Blob;
+				const next = offset + body.size;
+				return chunkOk(next, next >= file.size);
+			},
+		) as unknown as typeof globalThis.fetch;
+
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			retryDelayBaseMs: 0,
+		});
+		await controller.enqueueSelection(
+			{ files: [{ file, path: file.name }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await waitFor(
+			() => controller.getSnapshot().items[0]?.status === "completed",
+		);
+
+		// 失败的那片（0）之后，客户端重取租约、对齐到服务端的 4，再从 4 继续。
+		expect(offsets).toEqual([0, 4]);
+		expect(acquireCalls).toBe(2);
+		expect(api.uploads.get).toHaveBeenCalledWith({ id: "lease-retry-1" });
+		expect(controller.getSnapshot().items[0]?.uploadedBytes).toBe(file.size);
+		controller.dispose();
+	});
+
+	it("租约被另一个标签页接管时停止写入并进入等待", async () => {
+		const file = createTestFile("0123456789AB", "taken-over.bin");
+		let heartbeats = 0;
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "taken-over-1",
+						name: file.name,
+						size: file.size,
+						chunkSize: 4,
+					}),
+				})),
+				lease: vi.fn(async (input) => {
+					if (input.action === "acquire") {
+						return { held: true, leaseId: "lease-old-tab", uploadedBytes: 0 };
+					}
+					if (input.action === "heartbeat") {
+						heartbeats += 1;
+						return { held: false };
+					}
+					return { held: false };
+				}),
+			},
+		});
+
+		let chunkCalls = 0;
+		const fetchMock = vi.fn(
+			async (_input: RequestInfo | URL, init?: RequestInit) => {
+				chunkCalls += 1;
+				return new Promise<Response>((_resolve, reject) => {
+					init?.signal?.addEventListener("abort", () => {
+						reject(new DOMException("aborted", "AbortError"));
+					});
+				});
+			},
+		) as unknown as typeof globalThis.fetch;
+
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			heartbeatIntervalMs: 15,
+		});
+		await controller.enqueueSelection(
+			{ files: [{ file, path: file.name }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await waitFor(
+			() => controller.getSnapshot().items[0]?.status === "waiting",
+		);
+		const callsWhenStopped = chunkCalls;
+		await new Promise((resolve) => setTimeout(resolve, 60));
+
+		expect(heartbeats).toBeGreaterThanOrEqual(1);
+		expect(chunkCalls).toBe(callsWhenStopped);
+		expect(chunkCalls).toBe(1);
+		expect(controller.getSnapshot().items[0]?.error).toBe(
+			"另一个标签页正在上传此文件",
+		);
+		controller.dispose();
+	});
+
+	it("偏移错位后拉取任务对齐游标，从服务端进度继续", async () => {
+		const file = createTestFile("01234567", "offset-align.bin");
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "offset-align-1",
+						name: file.name,
+						size: file.size,
+						chunkSize: 4,
+					}),
+				})),
+				get: vi.fn(async () => ({
+					task: createTask({
+						id: "offset-align-1",
+						name: file.name,
+						size: file.size,
+						uploadedBytes: 4,
+						status: "uploading",
+						chunkSize: 4,
+					}),
+				})),
+			},
+		});
+
+		const offsets: number[] = [];
+		let conflictedOnce = false;
+		const fetchMock = vi.fn(
+			async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = new URL(String(input));
+				const offset = Number(url.searchParams.get("offset"));
+				offsets.push(offset);
+				if (!conflictedOnce) {
+					conflictedOnce = true;
+					return chunkError(
+						"offset_conflict",
+						"上传进度已被其他写入者推进，请重新对齐后继续",
+						409,
+					);
+				}
+				const body = init?.body as Blob;
+				const next = offset + body.size;
+				return chunkOk(next, next >= file.size);
+			},
+		) as unknown as typeof globalThis.fetch;
+
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			retryDelayBaseMs: 0,
+		});
+		await controller.enqueueSelection(
+			{ files: [{ file, path: file.name }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await waitFor(
+			() => controller.getSnapshot().items[0]?.status === "completed",
+		);
+
+		expect(offsets).toEqual([0, 4]);
+		expect(api.uploads.get).toHaveBeenCalledWith({ id: "offset-align-1" });
+		controller.dispose();
+	});
+
+	it("临时数据缺失后游标归零，从 0 重新发送", async () => {
+		const file = createTestFile("01234567", "temp-reset.bin");
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "temp-reset-1",
+						name: file.name,
+						size: file.size,
+						chunkSize: 4,
+					}),
+				})),
+				lease: vi.fn(async () => ({
+					held: true,
+					leaseId: "lease-temp-reset",
+					uploadedBytes: 4,
+				})),
+			},
+		});
+
+		const offsets: number[] = [];
+		let missingOnce = false;
+		const fetchMock = vi.fn(
+			async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = new URL(String(input));
+				const offset = Number(url.searchParams.get("offset"));
+				offsets.push(offset);
+				if (!missingOnce) {
+					missingOnce = true;
+					return chunkError(
+						"temp_missing",
+						"服务器临时分片已丢失，请重新开始上传",
+						409,
+					);
+				}
+				const body = init?.body as Blob;
+				const next = offset + body.size;
+				return chunkOk(next, next >= file.size);
+			},
+		) as unknown as typeof globalThis.fetch;
+
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			retryDelayBaseMs: 0,
+		});
+		await controller.enqueueSelection(
+			{ files: [{ file, path: file.name }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await waitFor(
+			() => controller.getSnapshot().items[0]?.status === "completed",
+		);
+
+		// 服务端进度是 4，临时数据缺失后归零，从 0 重传（0、4）。
+		expect(offsets).toEqual([4, 0, 4]);
+		expect(controller.getSnapshot().items[0]?.uploadedBytes).toBe(file.size);
+		controller.dispose();
+	});
+
+	it("云端完成返回 temp_missing 时进度与分片清单一并归零，resume 从 0 重传", async () => {
+		const file = createTestFile("01234567", "cloud-reset.bin");
+		let completeCloudCalls = 0;
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "cloud-reset-1",
+						name: file.name,
+						size: file.size,
+						chunkSize: 4,
+						mode: "cloud",
+					}),
+				})),
+				completeCloud: vi.fn(async () => {
+					completeCloudCalls += 1;
+					if (completeCloudCalls === 1) {
+						throw Object.assign(
+							new Error("云端上传已失效，已重置，请重新上传"),
+							{ data: { uploadCode: "temp_missing" } },
+						);
+					}
+					return { node: { name: "cloud-reset.bin" } };
+				}),
+			},
+		});
+
+		const partNumbers: number[] = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = new URL(String(input));
+			const partNumber = Number(url.pathname.split("/part-")[1] ?? 0);
+			partNumbers.push(partNumber);
+			return new Response(null, {
+				status: 200,
+				headers: { ETag: `"etag-${partNumber}"` },
+			});
+		}) as unknown as typeof globalThis.fetch;
+
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			retryDelayBaseMs: 0,
+		});
+		await controller.enqueueSelection(
+			{ files: [{ file, path: file.name }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await waitFor(() => controller.getSnapshot().items[0]?.status === "failed");
+		expect(controller.getSnapshot().items[0]?.uploadedBytes).toBe(0);
+		expect(partNumbers).toEqual([1, 2]);
+
+		await controller.resume("cloud-reset-1");
+		await waitFor(
+			() => controller.getSnapshot().items[0]?.status === "completed",
+		);
+
+		// 重置后从第 1 片重新开始，而不是沿用第一次的分片清单。
+		expect(partNumbers).toEqual([1, 2, 1, 2]);
+		expect(controller.getSnapshot().items[0]?.uploadedBytes).toBe(file.size);
+		expect(api.uploads.completeCloud).toHaveBeenCalledTimes(2);
+		controller.dispose();
+	});
+
+	it("错误体带 message 时展示可读文案，不再落原始 JSON，重试次数不变", async () => {
+		const rawBody = JSON.stringify({
+			error: "read_only",
+			message: "文件空间正在同步，暂时处于只读状态",
+		});
+		const fetchMock = vi.fn(
+			async () =>
+				new Response(rawBody, {
+					status: 403,
+					headers: { "Content-Type": "application/json" },
+				}),
+		) as unknown as typeof globalThis.fetch;
+		const events: UploadControllerEvent[] = [];
+		const { controller } = await startChunkedUpload({
+			taskId: "read-only-1",
+			name: "read-only.bin",
+			content: "01234567",
+			fetch: fetchMock,
+			onEvent: (event) => events.push(event),
+		});
+
+		await waitFor(() => controller.getSnapshot().items[0]?.status === "failed");
+
+		expect(controller.getSnapshot().items[0]?.error).toBe(
+			"文件空间正在同步，暂时处于只读状态",
+		);
+		expect(events).toContainEqual({
+			type: "failed",
+			taskId: "read-only-1",
+			name: "read-only.bin",
+			message: "文件空间正在同步，暂时处于只读状态",
+		});
+		expect(fetchMock).toHaveBeenCalledTimes(3);
+		controller.dispose();
+	});
+
+	it("错误码未知的 JSON 错误体退回响应原文", async () => {
+		const rawBody = JSON.stringify({
+			error: "CONFLICT",
+			message: "上传偏移量与服务器记录不一致",
+		});
+		const fetchMock = vi.fn(
+			async () =>
+				new Response(rawBody, {
+					status: 409,
+					headers: { "Content-Type": "application/json" },
+				}),
+		) as unknown as typeof globalThis.fetch;
+		const { controller } = await startChunkedUpload({
+			taskId: "unknown-code-1",
+			name: "unknown-code.bin",
+			content: "01234567",
+			fetch: fetchMock,
+		});
+
+		await waitFor(() => controller.getSnapshot().items[0]?.status === "failed");
+
+		expect(controller.getSnapshot().items[0]?.error).toBe(rawBody);
+		expect(fetchMock).toHaveBeenCalledTimes(3);
+		controller.dispose();
+	});
+
+	it("错误体不是 JSON 时退回原文，重试次数与改造前一致", async () => {
+		const rawBody = "服务器临时分片已丢失，请重新开始上传";
+		const fetchMock = vi.fn(
+			async () => new Response(rawBody, { status: 409 }),
+		) as unknown as typeof globalThis.fetch;
+		const { controller } = await startChunkedUpload({
+			taskId: "plain-error-1",
+			name: "plain-error.bin",
+			content: "01234567",
+			fetch: fetchMock,
+		});
+
+		await waitFor(() => controller.getSnapshot().items[0]?.status === "failed");
+
+		expect(controller.getSnapshot().items[0]?.error).toBe(rawBody);
+		expect(fetchMock).toHaveBeenCalledTimes(3);
+		controller.dispose();
+	});
+
+	it("创建时按 uploadCode 识别配额超限并触发 quota-exceeded 事件", async () => {
+		const file = createTestFile("abc", "quota-create.bin");
+		const events: UploadControllerEvent[] = [];
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => {
+					throw Object.assign(new Error("后端文案可以随时调整"), {
+						data: { uploadCode: "quota_exceeded" },
+					});
+				}),
+			},
+		});
+		const controller = new UploadController({
+			api,
+			fetch: vi.fn() as unknown as typeof globalThis.fetch,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			onEvent: (event) => events.push(event),
+		});
+
+		await controller.enqueueSelection(
+			{ files: [{ file, path: file.name }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		expect(events).toContainEqual({
+			type: "quota-exceeded",
+			message: "后端文案可以随时调整",
+		});
+		expect(events.some((event) => event.type === "create-failed")).toBe(false);
+		controller.dispose();
+	});
+
+	it("创建失败时即使文案含配额字样，没有 uploadCode 也不当成配额超限", async () => {
+		const file = createTestFile("abc", "plain-create-fail.bin");
+		const events: UploadControllerEvent[] = [];
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => {
+					throw new Error("配额相关文案但这不是配额错误");
+				}),
+			},
+		});
+		const controller = new UploadController({
+			api,
+			fetch: vi.fn() as unknown as typeof globalThis.fetch,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			onEvent: (event) => events.push(event),
+		});
+
+		await controller.enqueueSelection(
+			{ files: [{ file, path: file.name }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		expect(events).toContainEqual({
+			type: "create-failed",
+			name: file.name,
+			message: "配额相关文案但这不是配额错误",
+		});
+		expect(events.some((event) => event.type === "quota-exceeded")).toBe(false);
+		controller.dispose();
+	});
+
+	it("完成阶段配额超限按 uploadCode 触发 quota-exceeded，而不是普通失败事件", async () => {
+		const file = createTestFile("01234567", "quota-complete.bin");
+		const events: UploadControllerEvent[] = [];
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "quota-complete-1",
+						name: file.name,
+						size: file.size,
+						chunkSize: 4,
+					}),
+				})),
+				complete: vi.fn(async () => {
+					throw Object.assign(new Error("存储空间不足"), {
+						data: { uploadCode: "quota_exceeded" },
+					});
+				}),
+			},
+		});
+		const fetchMock = vi.fn(
+			async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = new URL(String(input));
+				const offset = Number(url.searchParams.get("offset"));
+				const body = init?.body as Blob;
+				const nextOffset = offset + body.size;
+				return chunkOk(nextOffset, nextOffset >= file.size);
+			},
+		) as unknown as typeof globalThis.fetch;
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			retryDelayBaseMs: 0,
+			onEvent: (event) => events.push(event),
+		});
+
+		await controller.enqueueSelection(
+			{ files: [{ file, path: file.name }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await waitFor(() => controller.getSnapshot().items[0]?.status === "failed");
+		expect(events).toContainEqual({
+			type: "quota-exceeded",
+			message: "存储空间不足",
+		});
+		expect(events.some((event) => event.type === "failed")).toBe(false);
+		expect(api.uploads.complete).toHaveBeenCalledWith({
+			id: "quota-complete-1",
+			leaseId: "lease-quota-complete-1",
+		});
+		controller.dispose();
+	});
+
+	it("网络错误仍按原逻辑退避重试，超过次数后落到失败状态", async () => {
+		const fetchMock = vi.fn(async () => {
+			throw new Error("network down");
+		}) as unknown as typeof globalThis.fetch;
+		const { controller } = await startChunkedUpload({
+			taskId: "network-error-1",
+			name: "network-error.bin",
+			content: "01234567",
+			fetch: fetchMock,
+		});
+
+		await waitFor(() => controller.getSnapshot().items[0]?.status === "failed");
+
+		expect(controller.getSnapshot().items[0]?.error).toBe("network down");
+		expect(fetchMock).toHaveBeenCalledTimes(3);
 		controller.dispose();
 	});
 });

@@ -23,22 +23,20 @@ import {
 } from "@cloudstorage/api/lib/nodes";
 import { getConnection } from "@cloudstorage/api/lib/objects";
 import { getAuditRetentionDays } from "@cloudstorage/api/lib/settings";
-import { removeTempUpload, sha256File } from "@cloudstorage/api/lib/uploads";
+import { createUploadTaskModule } from "@cloudstorage/api/uploads";
 import {
 	and,
 	archiveTasks,
 	auditLogs,
 	driveNodes,
 	eq,
-	inArray,
 	lt,
 	objectPlacements,
 	storageConnections,
 	syncItems,
 	syncTasks,
-	uploadTasks,
 } from "@cloudstorage/db";
-import { generateObjectKey } from "@cloudstorage/storage";
+import { generateObjectKey, sha256File } from "@cloudstorage/storage";
 import { ZipArchive } from "archiver";
 import { type Job, Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
@@ -46,31 +44,7 @@ import sharp from "sharp";
 import unzipper from "unzipper";
 
 import { createServices, type Services } from "./services";
-
-function systemContext(deps: Services): ApiContext {
-	return {
-		db: deps.db,
-		auth: deps.auth,
-		session: null,
-		user: null,
-		requestHeaders: new Headers(),
-		requestSecure: false,
-		setCookie: () => undefined,
-		ip: "worker",
-		requestId: crypto.randomUUID(),
-		env: {
-			BETTER_AUTH_SECRET: deps.env.BETTER_AUTH_SECRET,
-			STORAGE_ENCRYPTION_KEY: deps.env.STORAGE_ENCRYPTION_KEY,
-			NODE_ENV: deps.env.NODE_ENV,
-			COOKIE_SECURE: deps.env.COOKIE_SECURE,
-		},
-		storage: deps.storage,
-		queue: deps.queue,
-		mailer: deps.mailer,
-		redis: deps.redis,
-		now: () => new Date(),
-	};
-}
+import { systemContext } from "./system-context";
 
 async function collectFiles(
 	context: ApiContext,
@@ -660,30 +634,10 @@ async function runAuditCleanup(deps: Services): Promise<void> {
 	await context.db.delete(auditLogs).where(lt(auditLogs.createdAt, cutoff));
 }
 
+/** 后台清理只做委托：四类回收窗口与删除逻辑都在上传任务模块里。 */
 async function runUploadCleanup(deps: Services): Promise<void> {
-	const context = systemContext(deps);
-	const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-	const rows = await context.db
-		.select()
-		.from(uploadTasks)
-		.where(
-			and(
-				inArray(uploadTasks.status, ["cancelled", "completed"]),
-				lt(uploadTasks.updatedAt, cutoff),
-			),
-		);
-	for (const row of rows) {
-		await removeTempUpload(context.storage.rootDir, row.id);
-		if (row.mode === "cloud" && row.storageUploadId) {
-			const connection = await getConnection(context.db, row.connectionId);
-			if (connection) {
-				const adapter = context.storage.adapterFor(connection);
-				await adapter
-					.abortMultipart(row.objectKey ?? "", row.storageUploadId)
-					.catch(() => undefined);
-			}
-		}
-	}
+	const report = await createUploadTaskModule(systemContext(deps)).cleanup();
+	console.info("[worker] 上传临时分片回收完成", report);
 }
 
 export function startWorker(deps: Services): Worker {

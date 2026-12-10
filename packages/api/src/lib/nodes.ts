@@ -13,7 +13,7 @@ import {
 } from "@cloudstorage/db";
 
 import { badRequest, notFound } from "./errors";
-import { evaluateQuota } from "./quota";
+import { evaluateQuota, type QuotaEvaluation } from "./quota";
 import { getQuotaSettings } from "./settings";
 
 export async function getNodeById(db: Database, id: string) {
@@ -145,10 +145,10 @@ export async function getConnectionUsage(
 	return Number(result[0]?.total ?? 0);
 }
 
-export async function assertUploadAllowed(
+export async function evaluateUploadQuota(
 	db: Database,
 	input: { connectionId: string; size: number },
-): Promise<void> {
+): Promise<QuotaEvaluation> {
 	const quota = await getQuotaSettings(db);
 	const usage = await getStorageUsage(db);
 	const connections = await db
@@ -162,7 +162,7 @@ export async function assertUploadAllowed(
 		connection.quotaBytes !== null
 			? await getConnectionUsage(db, input.connectionId)
 			: 0;
-	const evaluation = evaluateQuota({
+	return evaluateQuota({
 		size: input.size,
 		usedBytes: usage.usedBytes,
 		systemQuotaBytes: quota.systemQuotaBytes,
@@ -171,6 +171,13 @@ export async function assertUploadAllowed(
 		connectionUsedBytes: connectionUsed,
 		maxFileSizeBytes: quota.maxFileSizeBytes,
 	});
+}
+
+export async function assertUploadAllowed(
+	db: Database,
+	input: { connectionId: string; size: number },
+): Promise<void> {
+	const evaluation = await evaluateUploadQuota(db, input);
 	if (!evaluation.ok) throw badRequest(evaluation.message);
 }
 

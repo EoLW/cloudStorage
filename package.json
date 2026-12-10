@@ -39,7 +39,7 @@
 		"worker": "turbo run worker -F server --",
 		"setup": "bun run apps/server/src/cli.ts",
 		"test": "vitest run",
-		"test:e2e": "playwright test",
+		"test:e2e": "bun scripts/run-playwright.ts test",
 		"db:push": "turbo run db:push -F @cloudstorage/db --",
 		"db:studio": "turbo run db:studio -F @cloudstorage/db --",
 		"db:generate": "turbo run db:generate -F @cloudstorage/db --",

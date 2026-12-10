@@ -207,3 +207,53 @@ export async function confirmDialog(page: Page, label: string) {
 	const dialog = page.getByRole("dialog");
 	await dialog.getByRole("button", { name: label, exact: true }).click();
 }
+
+export type UploadTaskView = {
+	id: string;
+	name: string;
+	status:
+		| "queued"
+		| "uploading"
+		| "paused"
+		| "resuming"
+		| "completed"
+		| "failed"
+		| "cancelled";
+	size: number;
+	uploadedBytes: number;
+	chunkSize: number;
+	mode: "local" | "cloud";
+};
+
+/**
+ * 用页面自带的登录态调用 oRPC：请求体为 `{ json }`，响应体也是 `{ json }`。
+ * 只用于测试里读取或调整服务端状态，不改变被测页面的行为。
+ */
+export async function rpc<T>(
+	page: Page,
+	procedure: string,
+	input: unknown = {},
+): Promise<T> {
+	const response = await page.request.post(apiPath(`/rpc${procedure}`), {
+		headers: { "Content-Type": "application/json" },
+		data: JSON.stringify({ json: input }),
+	});
+	if (!response.ok()) {
+		throw new Error(
+			`RPC ${procedure} 失败（${response.status()}）：${await response.text()}`,
+		);
+	}
+	const body = (await response.json()) as { json: T };
+	return body.json;
+}
+
+/** 经 oRPC 读取上传任务：完成后的任务不会出现在 uploads/list 里，只能按 id 取。 */
+export async function readUploadTask(
+	page: Page,
+	id: string,
+): Promise<UploadTaskView> {
+	const result = await rpc<{ task: UploadTaskView }>(page, "/uploads/get", {
+		id,
+	});
+	return result.task;
+}

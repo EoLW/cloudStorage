@@ -133,6 +133,9 @@ describe("runtime-config", () => {
 							updatedAt: "2026-01-01T00:00:00.000Z",
 						},
 					})),
+					get: vi.fn(async () => {
+						throw new Error("未被调用");
+					}),
 					lease: vi.fn(async () => ({
 						held: true,
 						leaseId: "lease-dyn",
