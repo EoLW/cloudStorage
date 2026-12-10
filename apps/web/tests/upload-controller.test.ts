@@ -264,7 +264,10 @@ describe("UploadController", () => {
 		expect(progressHistory).toContain(4);
 		expect(progressHistory).toContain(8);
 		expect(progressHistory).toContain(10);
-		expect(api.uploads.complete).toHaveBeenCalledWith({ id: "local-1" });
+		expect(api.uploads.complete).toHaveBeenCalledWith({
+			id: "local-1",
+			leaseId: "lease-local-1",
+		});
 		expect(api.uploads.lease).toHaveBeenCalledWith(
 			expect.objectContaining({ id: "local-1", action: "acquire" }),
 		);
@@ -357,6 +360,7 @@ describe("UploadController", () => {
 
 		expect(a.completeCloud).toHaveBeenCalledWith({
 			id: "shared-cloud-id",
+			leaseId: "lease-shared-cloud-id",
 			parts: [
 				{ partNumber: 1, etag: "A-etag-1" },
 				{ partNumber: 2, etag: "A-etag-2" },
@@ -364,6 +368,7 @@ describe("UploadController", () => {
 		});
 		expect(b.completeCloud).toHaveBeenCalledWith({
 			id: "shared-cloud-id",
+			leaseId: "lease-shared-cloud-id",
 			parts: [
 				{ partNumber: 1, etag: "B-etag-1" },
 				{ partNumber: 2, etag: "B-etag-2" },
@@ -1555,6 +1560,128 @@ describe("UploadController", () => {
 
 		expect(controller.getSnapshot().items[0]?.error).toBe(rawBody);
 		expect(fetchMock).toHaveBeenCalledTimes(3);
+		controller.dispose();
+	});
+
+	it("创建时按 uploadCode 识别配额超限并触发 quota-exceeded 事件", async () => {
+		const file = createTestFile("abc", "quota-create.bin");
+		const events: UploadControllerEvent[] = [];
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => {
+					throw Object.assign(new Error("后端文案可以随时调整"), {
+						data: { uploadCode: "quota_exceeded" },
+					});
+				}),
+			},
+		});
+		const controller = new UploadController({
+			api,
+			fetch: vi.fn() as unknown as typeof globalThis.fetch,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			onEvent: (event) => events.push(event),
+		});
+
+		await controller.enqueueSelection(
+			{ files: [{ file, path: file.name }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		expect(events).toContainEqual({
+			type: "quota-exceeded",
+			message: "后端文案可以随时调整",
+		});
+		expect(events.some((event) => event.type === "create-failed")).toBe(false);
+		controller.dispose();
+	});
+
+	it("创建失败时即使文案含配额字样，没有 uploadCode 也不当成配额超限", async () => {
+		const file = createTestFile("abc", "plain-create-fail.bin");
+		const events: UploadControllerEvent[] = [];
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => {
+					throw new Error("配额相关文案但这不是配额错误");
+				}),
+			},
+		});
+		const controller = new UploadController({
+			api,
+			fetch: vi.fn() as unknown as typeof globalThis.fetch,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			onEvent: (event) => events.push(event),
+		});
+
+		await controller.enqueueSelection(
+			{ files: [{ file, path: file.name }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		expect(events).toContainEqual({
+			type: "create-failed",
+			name: file.name,
+			message: "配额相关文案但这不是配额错误",
+		});
+		expect(events.some((event) => event.type === "quota-exceeded")).toBe(false);
+		controller.dispose();
+	});
+
+	it("完成阶段配额超限按 uploadCode 触发 quota-exceeded，而不是普通失败事件", async () => {
+		const file = createTestFile("01234567", "quota-complete.bin");
+		const events: UploadControllerEvent[] = [];
+		const api = createMockApi({
+			uploads: {
+				create: vi.fn(async () => ({
+					skipped: false,
+					task: createTask({
+						id: "quota-complete-1",
+						name: file.name,
+						size: file.size,
+						chunkSize: 4,
+					}),
+				})),
+				complete: vi.fn(async () => {
+					throw Object.assign(new Error("存储空间不足"), {
+						data: { uploadCode: "quota_exceeded" },
+					});
+				}),
+			},
+		});
+		const fetchMock = vi.fn(
+			async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = new URL(String(input));
+				const offset = Number(url.searchParams.get("offset"));
+				const body = init?.body as Blob;
+				const nextOffset = offset + body.size;
+				return chunkOk(nextOffset, nextOffset >= file.size);
+			},
+		) as unknown as typeof globalThis.fetch;
+		const controller = new UploadController({
+			api,
+			fetch: fetchMock,
+			serverBaseUrl: "http://localhost:3000",
+			pumpDelayMs: 0,
+			retryDelayBaseMs: 0,
+			onEvent: (event) => events.push(event),
+		});
+
+		await controller.enqueueSelection(
+			{ files: [{ file, path: file.name }], folders: [] },
+			{ parentId: null, conflict: "keepBoth" },
+		);
+
+		await waitFor(() => controller.getSnapshot().items[0]?.status === "failed");
+		expect(events).toContainEqual({
+			type: "quota-exceeded",
+			message: "存储空间不足",
+		});
+		expect(events.some((event) => event.type === "failed")).toBe(false);
+		expect(api.uploads.complete).toHaveBeenCalledWith({
+			id: "quota-complete-1",
+			leaseId: "lease-quota-complete-1",
+		});
 		controller.dispose();
 	});
 

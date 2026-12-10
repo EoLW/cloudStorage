@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import type { Context } from "@cloudstorage/api/context";
 import { createFileSpace } from "@cloudstorage/api/file-space";
-import { tempUploadPath } from "@cloudstorage/api/lib/uploads";
 import { uploadsRouter } from "@cloudstorage/api/routers/uploads";
+import { createUploadTaskModule } from "@cloudstorage/api/uploads";
 import {
 	adminFavorites,
 	adminRecentItems,
@@ -47,6 +47,10 @@ function requireValue<T>(value: T | null | undefined, label = "value"): T {
 		throw new Error(`Expected ${label} to be present`);
 	}
 	return value;
+}
+
+async function* bodyOf(input: Buffer) {
+	yield input;
 }
 
 function resolveDatabaseUrl(): string {
@@ -152,6 +156,35 @@ describe("uploadsRouter overwrite transaction integration", () => {
 			redis: null,
 			now: () => new Date(),
 		};
+	}
+
+	async function prepareCompletion(
+		context: Context,
+		taskId: string,
+		bytes: Buffer,
+	): Promise<string> {
+		const lease = await call(
+			uploadsRouter.lease,
+			{ id: taskId, action: "acquire" },
+			{ context },
+		);
+		const leaseId = requireValue(lease.leaseId, "leaseId");
+		const module = createUploadTaskModule({
+			db: context.db,
+			storage: context.storage,
+			queue: context.queue,
+			now: context.now,
+		});
+		await module.appendPart({
+			taskId,
+			userId: testUserId,
+			leaseId,
+			offset: 0,
+			contentLength: bytes.length,
+			checksum: null,
+			body: bodyOf(bytes),
+		});
+		return leaseId;
 	}
 
 	beforeAll(async () => {
@@ -375,13 +408,12 @@ describe("uploadsRouter overwrite transaction integration", () => {
 		if (created.skipped) throw new Error("expected task");
 		trackedTaskIds.add(created.task.id);
 
-		// 写入分片临时文件并调用 complete
-		const tempPath = tempUploadPath(tempRootDir, created.task.id);
-		await writeFile(tempPath, newBytes);
+		// 经模块写入分片并取得租约，完成时校验账本
+		const leaseId = await prepareCompletion(context, created.task.id, newBytes);
 
 		const completed = await call(
 			uploadsRouter.complete,
-			{ id: created.task.id },
+			{ id: created.task.id, leaseId },
 			{ context },
 		);
 		expect(completed.node.id).not.toBe(originalNode.id);
@@ -453,7 +485,7 @@ describe("uploadsRouter overwrite transaction integration", () => {
 		if (created.skipped) throw new Error("expected task");
 		trackedTaskIds.add(created.task.id);
 
-		await writeFile(tempUploadPath(tempRootDir, created.task.id), newBytes);
+		const leaseId = await prepareCompletion(context, created.task.id, newBytes);
 
 		// 模拟 commitFile 落库事务失败
 		const failingDb = Object.assign(Object.create(db), {
@@ -466,7 +498,7 @@ describe("uploadsRouter overwrite transaction integration", () => {
 		await expect(
 			call(
 				uploadsRouter.complete,
-				{ id: created.task.id },
+				{ id: created.task.id, leaseId },
 				{ context: failingContext },
 			),
 		).rejects.toThrow("simulated commit tx failure");
@@ -503,13 +535,14 @@ describe("uploadsRouter overwrite transaction integration", () => {
 		trackedTaskIds.add(first.task.id);
 		expect(first.task.parentId).not.toBe(testRootId);
 
-		await writeFile(
-			tempUploadPath(tempRootDir, first.task.id),
+		const leaseId = await prepareCompletion(
+			context,
+			first.task.id,
 			Buffer.from("hello"),
 		);
 		const completed = await call(
 			uploadsRouter.complete,
-			{ id: first.task.id },
+			{ id: first.task.id, leaseId },
 			{ context },
 		);
 		expect(completed.node.parentId).toBe(first.task.parentId);
@@ -622,6 +655,7 @@ describe("uploadsRouter overwrite transaction integration", () => {
 
 			const taskId = `upl_cloud_${randomUUID().replace(/-/g, "")}`;
 			const objectKey = `objects/cloud-${randomUUID().replace(/-/g, "")}.txt`;
+			const cloudLeaseId = `lease-cloud-${randomUUID().replace(/-/g, "")}`;
 			await db.insert(uploadTasks).values({
 				id: taskId,
 				userId: testUserId,
@@ -638,6 +672,8 @@ describe("uploadsRouter overwrite transaction integration", () => {
 				objectKey,
 				storageUploadId: "upload-session-1",
 				conflictPolicy: "overwrite",
+				leaseId: cloudLeaseId,
+				leaseExpiresAt: new Date(now.getTime() + 2 * 60 * 1000),
 				createdAt: now,
 				updatedAt: now,
 			});
@@ -647,6 +683,7 @@ describe("uploadsRouter overwrite transaction integration", () => {
 				uploadsRouter.completeCloud,
 				{
 					id: taskId,
+					leaseId: cloudLeaseId,
 					parts: [{ partNumber: 1, etag: "etag-1" }],
 				},
 				{ context: cloudContext },
@@ -711,6 +748,7 @@ describe("uploadsRouter overwrite transaction integration", () => {
 			const baseStorage = storage;
 			const taskId = `upl_postfail_${randomUUID().replace(/-/g, "")}`;
 			const objectKey = `objects/cloud-postfail-${randomUUID().replace(/-/g, "")}.txt`;
+			const cloudLeaseId = `lease-postfail-${randomUUID().replace(/-/g, "")}`;
 
 			await db.insert(uploadTasks).values({
 				id: taskId,
@@ -728,6 +766,8 @@ describe("uploadsRouter overwrite transaction integration", () => {
 				objectKey,
 				storageUploadId: "upload-session-postfail",
 				conflictPolicy: "keepBoth",
+				leaseId: cloudLeaseId,
+				leaseExpiresAt: new Date(now.getTime() + 2 * 60 * 1000),
 				createdAt: now,
 				updatedAt: now,
 			});
@@ -773,6 +813,7 @@ describe("uploadsRouter overwrite transaction integration", () => {
 					uploadsRouter.completeCloud,
 					{
 						id: taskId,
+						leaseId: cloudLeaseId,
 						parts: [{ partNumber: 1, etag: "etag-1" }],
 					},
 					{ context: cloudContext },

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { parseUploadErrorCode } from "../src/lib/upload-protocol";
+import {
+	parseUploadErrorCode,
+	readUploadErrorCode,
+	UploadRequestError,
+} from "../src/lib/upload-protocol";
 
 describe("parseUploadErrorCode", () => {
 	it("识别上传模块的稳定错误码", () => {
@@ -48,5 +52,45 @@ describe("parseUploadErrorCode", () => {
 		expect(parseUploadErrorCode("[]")).toBeNull();
 		expect(parseUploadErrorCode('"lease_lost"')).toBeNull();
 		expect(parseUploadErrorCode("null")).toBeNull();
+	});
+});
+
+describe("readUploadErrorCode", () => {
+	it("读取控制面错误 data.uploadCode 与数据面 UploadRequestError", () => {
+		expect(
+			readUploadErrorCode({ data: { uploadCode: "quota_exceeded" } }),
+		).toBe("quota_exceeded");
+		expect(
+			readUploadErrorCode(new UploadRequestError("lease_lost", "租约失效")),
+		).toBe("lease_lost");
+	});
+
+	it("未知码、缺失 data 或非对象错误返回 null", () => {
+		expect(
+			readUploadErrorCode({ data: { uploadCode: "not_a_code" } }),
+		).toBeNull();
+		expect(readUploadErrorCode({ data: null })).toBeNull();
+		expect(readUploadErrorCode(new Error("boom"))).toBeNull();
+		expect(readUploadErrorCode("quota_exceeded")).toBeNull();
+	});
+});
+
+describe("readUploadErrorCode", () => {
+	it("读取控制面错误 data.uploadCode 与数据面 UploadRequestError", () => {
+		expect(
+			readUploadErrorCode({ data: { uploadCode: "quota_exceeded" } }),
+		).toBe("quota_exceeded");
+		expect(
+			readUploadErrorCode(new UploadRequestError("lease_lost", "租约失效")),
+		).toBe("lease_lost");
+	});
+
+	it("未知码、缺失 data 或非对象错误返回 null", () => {
+		expect(
+			readUploadErrorCode({ data: { uploadCode: "not_a_code" } }),
+		).toBeNull();
+		expect(readUploadErrorCode({ data: null })).toBeNull();
+		expect(readUploadErrorCode(new Error("boom"))).toBeNull();
+		expect(readUploadErrorCode("quota_exceeded")).toBeNull();
 	});
 });

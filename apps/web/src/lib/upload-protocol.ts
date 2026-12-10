@@ -60,3 +60,17 @@ export class UploadRequestError extends Error {
 		this.code = code;
 	}
 }
+
+/**
+ * 从控制面 ORPCError（`data.uploadCode`）或数据面 UploadRequestError 里取稳定码。
+ * 配额、账本、租约等分支只认码，不再匹配中文提示文案。
+ */
+export function readUploadErrorCode(error: unknown): UploadErrorCode | null {
+	if (error instanceof UploadRequestError) return error.code;
+	if (!error || typeof error !== "object") return null;
+	const data = (error as { data?: unknown }).data;
+	if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+	const value = (data as { uploadCode?: unknown }).uploadCode;
+	if (typeof value !== "string" || !KNOWN_ERROR_CODES.has(value)) return null;
+	return value as UploadErrorCode;
+}
