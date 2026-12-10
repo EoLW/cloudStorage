@@ -23,7 +23,6 @@ import {
 } from "@cloudstorage/api/lib/nodes";
 import { getConnection } from "@cloudstorage/api/lib/objects";
 import { getAuditRetentionDays } from "@cloudstorage/api/lib/settings";
-import { sha256File } from "@cloudstorage/api/lib/uploads";
 import { createUploadTaskModule } from "@cloudstorage/api/uploads";
 import {
 	and,
@@ -37,7 +36,7 @@ import {
 	syncItems,
 	syncTasks,
 } from "@cloudstorage/db";
-import { generateObjectKey } from "@cloudstorage/storage";
+import { generateObjectKey, sha256File } from "@cloudstorage/storage";
 import { ZipArchive } from "archiver";
 import { type Job, Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";

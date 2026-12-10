@@ -26,11 +26,7 @@ export type UploadErrorCode = (typeof UPLOAD_ERROR_CODES)[number];
 
 const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set(UPLOAD_ERROR_CODES);
 
-/**
- * 从数据面错误体里取出错误码。只认 `{ error, message }` 形状；
- * 不是 JSON、结构不符或码未知时返回 null，调用方按响应原文兜底。
- */
-export function parseUploadErrorCode(raw: string): UploadErrorCode | null {
+function readErrorBody(raw: string): Record<string, unknown> | null {
 	if (!raw) {
 		return null;
 	}
@@ -43,11 +39,42 @@ export function parseUploadErrorCode(raw: string): UploadErrorCode | null {
 	if (!body || typeof body !== "object" || Array.isArray(body)) {
 		return null;
 	}
-	const { error } = body as { error?: unknown };
+	return body as Record<string, unknown>;
+}
+
+/** 数据面错误体的可读解析结果：稳定码 + 服务端给的中文原因。 */
+export type UploadErrorBody = {
+	code: UploadErrorCode;
+	/** 非空字符串才保留；缺失、空白或非字符串时为 null。 */
+	message: string | null;
+};
+
+/**
+ * 从数据面错误体里同时取出错误码与可读 message。只认 `{ error, message }` 形状；
+ * 不是 JSON、结构不符或码未知时返回 null，调用方按响应原文兜底。
+ */
+export function parseUploadErrorBody(raw: string): UploadErrorBody | null {
+	const body = readErrorBody(raw);
+	if (!body) {
+		return null;
+	}
+	const { error, message } = body;
 	if (typeof error !== "string" || !KNOWN_ERROR_CODES.has(error)) {
 		return null;
 	}
-	return error as UploadErrorCode;
+	const text = typeof message === "string" ? message.trim() : "";
+	return {
+		code: error as UploadErrorCode,
+		message: text.length > 0 ? text : null,
+	};
+}
+
+/**
+ * 从数据面错误体里取出错误码。只认 `{ error, message }` 形状；
+ * 不是 JSON、结构不符或码未知时返回 null，调用方按响应原文兜底。
+ */
+export function parseUploadErrorCode(raw: string): UploadErrorCode | null {
+	return parseUploadErrorBody(raw)?.code ?? null;
 }
 
 /** 分片请求的失败；`code` 是服务端给出的类别，供上层决定重取租约、对齐游标还是从头重传。 */

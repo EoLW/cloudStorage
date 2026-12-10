@@ -17,13 +17,13 @@ import {
 } from "@cloudstorage/db";
 
 import type { StorageService } from "../context";
+import { TERMINAL_UPLOAD_STATUSES } from "./state";
 import {
 	removeTempUpload,
 	TEMP_UPLOAD_SUFFIX,
 	tempUploadPath,
 	uploadsDir,
-} from "../lib/uploads";
-import { TERMINAL_UPLOAD_STATUSES } from "./state";
+} from "./temp";
 
 /** 租约过期后再留 5 分钟宽限，才把上传中的任务判定为写入者已离开。 */
 export const UPLOAD_LEASE_EXPIRED_GRACE_MS = 5 * 60 * 1000;

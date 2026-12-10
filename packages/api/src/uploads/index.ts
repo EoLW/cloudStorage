@@ -44,3 +44,4 @@ export {
 	type UploadTaskModuleDeps,
 	type UploadTaskWithConnection,
 } from "./task";
+export { ensureUploadsDir, tempUploadPath } from "./temp";
