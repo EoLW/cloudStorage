@@ -2,9 +2,18 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
-import { parse } from "yaml";
 
 import { REPO_ROOT } from "./harness";
+import {
+	allRunCommands,
+	findStep,
+	indexOfStepContaining,
+	inputSchemas,
+	jobsOf,
+	loadWorkflow,
+	runCommands,
+	stepsOf,
+} from "./workflow-helpers";
 
 /**
  * E2E 证据硬门禁的工作流契约测试。
@@ -14,107 +23,8 @@ import { REPO_ROOT } from "./harness";
  * 这里解析真实工作流文件，把工单 06 的验收条件钉成断言。
  */
 
-const WORKFLOWS_DIR = join(REPO_ROOT, ".github", "workflows");
-
-interface WorkflowStep {
-	id?: string;
-	name?: string;
-	uses?: string;
-	run?: string;
-	shell?: string;
-	if?: string;
-	env?: Record<string, string>;
-	with?: Record<string, unknown>;
-}
-
-interface WorkflowService {
-	image?: string;
-	env?: Record<string, string>;
-	ports?: string[];
-	options?: string;
-}
-
-interface WorkflowJob {
-	name?: string;
-	uses?: string;
-	with?: Record<string, unknown>;
-	if?: string;
-	needs?: string[] | string;
-	"runs-on"?: string;
-	"timeout-minutes"?: number;
-	permissions?: Record<string, string>;
-	env?: Record<string, string>;
-	concurrency?: { group?: string; "cancel-in-progress"?: boolean };
-	services?: Record<string, WorkflowService>;
-	steps?: WorkflowStep[];
-}
-
-interface Workflow {
-	name?: string;
-	on?: Record<string, unknown>;
-	permissions?: Record<string, string>;
-	concurrency?: { group?: string; "cancel-in-progress"?: boolean };
-	env?: Record<string, string>;
-	jobs?: Record<string, WorkflowJob>;
-}
-
-interface LoadedWorkflow {
-	file: string;
-	raw: string;
-	workflow: Workflow;
-}
-
-function load(file: string): LoadedWorkflow {
-	const raw = readFileSync(join(WORKFLOWS_DIR, file), "utf8");
-	return { file, raw, workflow: parse(raw) as Workflow };
-}
-
-function jobsOf(loaded: LoadedWorkflow): Record<string, WorkflowJob> {
-	const jobs = loaded.workflow.jobs;
-	if (!jobs) throw new Error(`${loaded.file} 没有 jobs`);
-	return jobs;
-}
-
-function stepsOf(loaded: LoadedWorkflow, jobName: string): WorkflowStep[] {
-	const job = jobsOf(loaded)[jobName];
-	if (!job) throw new Error(`${loaded.file} 缺少 job：${jobName}`);
-	return job.steps ?? [];
-}
-
-function allSteps(loaded: LoadedWorkflow): WorkflowStep[] {
-	return Object.values(jobsOf(loaded)).flatMap((job) => job.steps ?? []);
-}
-
-function runCommands(steps: readonly WorkflowStep[]): string {
-	return steps
-		.map((step) => step.run ?? "")
-		.filter(Boolean)
-		.join("\n");
-}
-
-function allRunCommands(loaded: LoadedWorkflow): string {
-	return runCommands(allSteps(loaded));
-}
-
-function findStep(
-	steps: readonly WorkflowStep[],
-	predicate: (step: WorkflowStep) => boolean,
-): WorkflowStep | undefined {
-	return steps.find(predicate);
-}
-
-function inputSchemas(
-	workflow: Workflow,
-	trigger: "workflow_dispatch" | "workflow_call",
-): Record<string, { required?: boolean; type?: string }> {
-	const config = workflow.on?.[trigger] as
-		| { inputs?: Record<string, { required?: boolean; type?: string }> }
-		| undefined;
-	return config?.inputs ?? {};
-}
-
 describe("e2e-evidence.yml 证据门契约", () => {
-	const evidence = load("e2e-evidence.yml");
+	const evidence = loadWorkflow("e2e-evidence.yml");
 	const pullRequest = evidence.workflow.on?.pull_request as
 		| Record<string, unknown>
 		| undefined;
@@ -186,6 +96,44 @@ describe("e2e-evidence.yml 证据门契约", () => {
 		expect(checkout?.with?.["fetch-depth"]).toBe(0);
 	});
 
+	it("创建新证据前把同一 SHA 上遗留的 pending 检查置为 neutral", () => {
+		const steps = stepsOf(evidence, "scope");
+		const cleanupIndex = indexOfStepContaining(
+			steps,
+			"e2e-evidence&per_page=100",
+		);
+		expect(
+			cleanupIndex,
+			"缺少清理同一 SHA 上遗留 pending 检查的步骤",
+		).toBeGreaterThanOrEqual(0);
+		const cleanup = steps[cleanupIndex];
+		const run = cleanup?.run ?? "";
+		expect(cleanup?.if ?? "").toContain("head.repo.full_name");
+		expect(run).toContain("check-runs");
+		expect(run).toContain("in_progress");
+		expect(run).toContain("queued");
+		expect(run).toContain("neutral");
+		expect(run).toContain("--method PATCH");
+		expect(run).toContain("新提交");
+
+		const noneIndex = steps.findIndex(
+			(step) =>
+				(step.name ?? "").includes("不需要 E2E") &&
+				(step.run ?? "").includes("check-runs"),
+		);
+		const neededIndex = steps.findIndex(
+			(step) =>
+				(step.name ?? "").includes("需要 E2E") &&
+				(step.run ?? "").includes("gh workflow run"),
+		);
+		expect(noneIndex).toBeGreaterThanOrEqual(0);
+		expect(neededIndex).toBeGreaterThanOrEqual(0);
+		expect(cleanupIndex, "清理步骤必须在创建新 check run 之前").toBeLessThan(
+			noneIndex,
+		);
+		expect(cleanupIndex).toBeLessThan(neededIndex);
+	});
+
 	it("mode=none 时直接创建 success 的 e2e-evidence，不再触发 E2E", () => {
 		const steps = stepsOf(evidence, "scope");
 		const noneStep = findStep(
@@ -242,7 +190,7 @@ describe("e2e-evidence.yml 证据门契约", () => {
 });
 
 describe("e2e.yml 真实栈契约", () => {
-	const e2e = load("e2e.yml");
+	const e2e = loadWorkflow("e2e.yml");
 	const job = jobsOf(e2e).e2e;
 
 	it("支持 workflow_dispatch 与 workflow_call，sha/segments 必填", () => {
@@ -386,7 +334,7 @@ describe("e2e.yml 真实栈契约", () => {
 });
 
 describe("nightly-e2e.yml 夜间全量契约", () => {
-	const nightly = load("nightly-e2e.yml");
+	const nightly = loadWorkflow("nightly-e2e.yml");
 	const on = nightly.workflow.on ?? {};
 
 	it("UTC 18:00（北京时间 02:00）定时并支持手动触发", () => {
@@ -397,13 +345,38 @@ describe("nightly-e2e.yml 夜间全量契约", () => {
 		expect(schedule?.map((entry) => entry.cron)).toContain("0 18 * * *");
 	});
 
-	it("复用 e2e.yml 跑全量，并授予 checks 回写权限", () => {
+	it("复用 e2e.yml 跑全量，并授予 checks 回写与 actions 读取权限", () => {
 		const job = jobsOf(nightly).e2e;
 		expect(job?.uses).toBe("./.github/workflows/e2e.yml");
 		expect(job?.with?.segments).toBe("all");
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions 表达式必须原样保留
 		expect(job?.with?.sha).toBe("${{ github.sha }}");
 		expect(job?.permissions?.checks).toBe("write");
+		expect(job?.permissions?.actions).toBe("read");
+		expect(job?.permissions?.contents).toBe("read");
+	});
+
+	it("工作流级权限覆盖 actions: read 与 checks: write，调用链不降级", () => {
+		// gh run download 需要 actions: read；被调用的 e2e.yml 回写证据需要 checks: write。
+		expect(nightly.workflow.permissions).toMatchObject({
+			contents: "read",
+			actions: "read",
+			checks: "write",
+			issues: "write",
+		});
+		const report = jobsOf(nightly)["report-failure"];
+		expect(report?.permissions).toMatchObject({
+			contents: "read",
+			actions: "read",
+			issues: "write",
+		});
+		// 被调用的 e2e.yml 自身要求 checks: write / actions: read，调用方不得降级。
+		const called = loadWorkflow("e2e.yml");
+		expect(called.workflow.permissions).toMatchObject({
+			contents: "read",
+			actions: "read",
+			checks: "write",
+		});
 	});
 
 	it("失败时用 gh issue create 建 needs-triage issue，正文含运行、artifact 与日志尾部", () => {
@@ -423,7 +396,7 @@ describe("nightly-e2e.yml 夜间全量契约", () => {
 	it("耗时 job 有超时（复用工作流调用 job 的超时在被调用方），且不引用 secrets", () => {
 		for (const [name, job] of Object.entries(jobsOf(nightly))) {
 			// GitHub 不允许在复用工作流调用 job 上设置 timeout-minutes；
-			// 实际超时由 e2e.yml 的 e2e job（45 分钟）负责。
+			// 实际超时由 e2e.yml 的 e2e job（60 分钟）负责。
 			if (job.uses) {
 				expect(job.uses).toBe("./.github/workflows/e2e.yml");
 				continue;

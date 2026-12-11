@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
 	cleanEnv,
+	parseLastJsonLine,
 	REPO_ROOT,
 	runTool,
 	runToolJson,
@@ -438,6 +439,44 @@ describe("check-issues 工单检查器", () => {
 
 		expect(run.status).toBe(2);
 		expect(run.stderr).toContain("--dir");
+	});
+
+	it("未知参数在 --json 下输出单行 {ok:false,error} 并以 2 退出", () => {
+		const run = runChecker(temp.path, ["--bogus", "--json"]);
+
+		expect(run.status).toBe(2);
+		expect(run.stdout.trim().split(/\r?\n/)).toHaveLength(1);
+		const json = parseLastJsonLine<{ ok: boolean; error: string }>(run.stdout);
+		expect(json.ok).toBe(false);
+		expect(json.error).toContain("未知参数");
+		expect(json.error).toContain("--bogus");
+	});
+
+	it("未知参数在人工模式下写 stderr 并以 2 退出", () => {
+		const run = runChecker(temp.path, ["--bogus"]);
+
+		expect(run.status).toBe(2);
+		expect(run.stdout).toBe("");
+		expect(run.stderr).toContain("未知参数");
+		expect(run.stderr).toContain("用法");
+	});
+
+	it("--help --json 输出单行 {ok:true,help} 并以 0 退出", () => {
+		const run = runChecker(temp.path, ["--help", "--json"]);
+
+		expect(run.status).toBe(0);
+		expect(run.stdout.trim().split(/\r?\n/)).toHaveLength(1);
+		const json = parseLastJsonLine<{ ok: boolean; help: string }>(run.stdout);
+		expect(json.ok).toBe(true);
+		expect(json.help).toContain("用法");
+	});
+
+	it("--help 人工模式输出用法并以 0 退出", () => {
+		const run = runChecker(temp.path, ["--help"]);
+
+		expect(run.status).toBe(0);
+		expect(run.stdout).toContain("用法");
+		expect(run.stdout).toContain("tracker:check");
 	});
 
 	it("当前仓库在唯一豁免下全部通过", () => {

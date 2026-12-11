@@ -14,22 +14,23 @@ Status: ready-for-agent
 
 ## 根命令（package.json scripts 最终形态）
 
-| 命令                                          | 实现                       | 语义                                                                                |
-| --------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------- |
-| `verify`                                      | `scripts/verify.ts`        | 工单检查 + 只读 lint + 类型检查 + 单测 + 构建；开始前轻预检；不启动服务、不重置数据 |
-| `verify:e2e`                                  | `scripts/verify-e2e.ts`    | 重预检 + 运行指定 E2E 段落；参数透传给 Playwright                                   |
-| `doctor`                                      | `scripts/doctor.ts`        | 环境自检：运行时、环境变量、数据库、缓存、端口、迁移、浏览器                        |
-| `lint`                                        | `biome check .`            | 只读检查，CI 使用                                                                   |
-| `lint:fix`                                    | `biome check --write .`    | 自动修复                                                                            |
-| `check`                                       | 等同 `lint:fix`            | 兼容旧用法，文档标注「会写入文件」                                                  |
-| `tracker:check`                               | `scripts/check-issues.ts`  | 工单检查器；`--dir <feature>` 只看一个功能目录                                      |
-| `e2e:scope`                                   | `scripts/e2e-scope.ts`     | 输入变更路径，输出必须运行的 E2E 段落或「不需要」                                   |
-| `worktree:bootstrap`                          | `scripts/worktree.ts`      | 从集成分支创建可编译工作树                                                          |
-| `smoke`                                       | `scripts/smoke.ts`         | 功能冒烟（底层 `apps/server/tests/feature-smoke.ts`）                               |
-| `smoke:live`                                  | `scripts/smoke-live.ts`    | 实机冒烟（底层 `apps/server/tests/live-smoke.ts`）                                  |
-| `prepare`                                     | `scripts/install-hooks.ts` | 设置仓库内钩子路径；无 git 或 CI 环境静默跳过                                       |
-| `dev`                                         | `scripts/dev.ts`           | 带日志落盘与行首前缀的开发启动器                                                    |
-| `test` / `test:e2e` / `build` / `check-types` | 保持现有语义               | `test:e2e` 由 `scripts/run-playwright.ts` 包装                                      |
+| 命令                                          | 实现                          | 语义                                                                                           |
+| --------------------------------------------- | ----------------------------- | ---------------------------------------------------------------------------------------------- |
+| `verify`                                      | `scripts/verify.ts`           | 工单检查 + 只读 lint + 类型检查 + 单测 + 构建 + 文档链接；开始前轻预检；不启动服务、不重置数据 |
+| `verify:e2e`                                  | `scripts/verify-e2e.ts`       | 重预检 + 运行指定 E2E 段落；参数透传给 Playwright                                              |
+| `doctor`                                      | `scripts/doctor.ts`           | 环境自检：运行时、环境变量、数据库、缓存、端口、迁移、浏览器                                   |
+| `lint`                                        | `biome check .`               | 只读检查，CI 使用                                                                              |
+| `lint:fix`                                    | `biome check --write .`       | 自动修复                                                                                       |
+| `check`                                       | 等同 `lint:fix`               | 兼容旧用法，文档标注「会写入文件」                                                             |
+| `tracker:check`                               | `scripts/check-issues.ts`     | 工单检查器；`--dir <feature>` 只看一个功能目录                                                 |
+| `docs:links`                                  | `scripts/check-docs-links.ts` | 文档相对链接检查；`verify` 的最后一步                                                          |
+| `e2e:scope`                                   | `scripts/e2e-scope.ts`        | 输入变更路径，输出必须运行的 E2E 段落或「不需要」                                              |
+| `worktree:bootstrap`                          | `scripts/worktree.ts`         | 从集成分支创建可编译工作树                                                                     |
+| `smoke`                                       | `scripts/smoke.ts`            | 功能冒烟（底层 `apps/server/tests/feature-smoke.ts`）                                          |
+| `smoke:live`                                  | `scripts/smoke-live.ts`       | 实机冒烟（底层 `apps/server/tests/live-smoke.ts`）                                             |
+| `prepare`                                     | `scripts/install-hooks.ts`    | 设置仓库内钩子路径；无 git 或 CI 环境静默跳过                                                  |
+| `dev`                                         | `scripts/dev.ts`              | 带日志落盘与行首前缀的开发启动器                                                               |
+| `test` / `test:e2e` / `build` / `check-types` | 保持现有语义                  | `test:e2e` 由 `scripts/run-playwright.ts` 包装                                                 |
 
 新增 `scripts/lib/` 公共模块：
 
@@ -65,13 +66,13 @@ Status: ready-for-agent
 
 - 输入：`--base <ref>`（与 base 比较的 merge-base）或 `--stdin` 路径清单；支持 `--json` 与 `--github-output`。
 - 输出：`{ "ok": true, "mode": "none" | "subset" | "all", "segments": [...], "files": [...] }`。
-- 映射表覆盖：数据面/上传、认证与一次性验证码、分享、WebDAV、文件与回收站、后台任务、存储适配器与管理页、测试基建与配置；`.scratch/`、`.md`、`docs/` 为 `none`；未匹配的 `apps/**`、`packages/**` 源路径一律 `all`（安全兜底）。
+- 映射表覆盖：数据面/上传、认证与一次性验证码、分享、WebDAV、文件与回收站、后台任务、存储适配器与管理页、测试基建与配置；`.scratch/`、`.md`、`docs/` 为 `none`；**任何未命中显式规则的路径一律 `all`（安全兜底）**，只有明确的文档/议题目录（`.md`、`docs/`、`.scratch/`、`LICENSE*`）才是 `none`。
 - 完整性由 `tests/tools/e2e-scope.test.ts` 守住：枚举仓库树 + 枚举 `tests/e2e/*.spec.ts`。
 
 ## CI 工作流与必需检查
 
 - `.github/workflows/verify.yml`：`pull_request`、`push: main`、`workflow_dispatch`；聚合 job 名 **`verify`**（`if: always()`，任一依赖失败/取消即失败，跳过的文档快速路径视为通过）。
-- `.github/workflows/e2e-evidence.yml`：`pull_request`，**不加路径过滤**；通过 Check Run API 写固定名称 `e2e-evidence` 的检查（不需要 E2E 时直接 success；需要时创建 pending，触发 `e2e.yml`，等待并回写结果；触发失败时回写 failure 并打印手动命令）。
+- `.github/workflows/e2e-evidence.yml`：`pull_request`，**不加路径过滤**；通过 Check Run API 写固定名称 `e2e-evidence` 的检查（不需要 E2E 时直接 success；需要时创建 pending 并触发 `e2e.yml`，**触发后由 `e2e.yml` 等待真实运行并在同一 SHA 回写结果**；触发失败时回写 failure 并打印手动命令；创建新检查前把同一 SHA 上遗留的 in_progress/queued 检查置为 neutral）。
 - `.github/workflows/e2e.yml`：`workflow_dispatch`（`sha`、`segments`）供 CI 与人工兜底；真实栈（Web/API/Worker/PostgreSQL/Redis）；成功后回写同一 SHA 的 `e2e-evidence`。
 - `.github/workflows/nightly-e2e.yml`：每日定时全量 E2E，失败自动 `gh issue create`（带日志与产物链接）。
 - `.github/workflows/security.yml`：`bun audit`、`bun install --frozen-lockfile` 漂移检查、gitleaks 密钥扫描、actionlint 工作流静态检查、CodeQL `languages: actions`。

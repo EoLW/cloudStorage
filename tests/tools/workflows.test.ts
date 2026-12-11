@@ -1,10 +1,13 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-
 import { describe, expect, it } from "vitest";
-import { parse } from "yaml";
 
-import { REPO_ROOT } from "./harness";
+import {
+	indexOfStepContaining,
+	jobsOf,
+	loadWorkflow,
+	needsList,
+	runCommands,
+	stepsOf,
+} from "./workflow-helpers";
 
 /**
  * CI 工作流契约测试。
@@ -14,105 +17,8 @@ import { REPO_ROOT } from "./harness";
  * 这里解析真实工作流文件，把工单 03 的验收条件钉成断言。
  */
 
-const WORKFLOWS_DIR = join(REPO_ROOT, ".github", "workflows");
-
-interface WorkflowStep {
-	name?: string;
-	uses?: string;
-	run?: string;
-	shell?: string;
-	if?: string;
-	env?: Record<string, string>;
-	with?: Record<string, unknown>;
-	"continue-on-error"?: boolean;
-}
-
-interface WorkflowService {
-	image?: string;
-	env?: Record<string, string>;
-	ports?: string[];
-	options?: string;
-}
-
-interface WorkflowJob {
-	name?: string;
-	if?: string;
-	needs?: string[] | string;
-	"runs-on"?: string;
-	"timeout-minutes"?: number;
-	"continue-on-error"?: boolean;
-	permissions?: Record<string, string>;
-	env?: Record<string, string>;
-	concurrency?: { group?: string; "cancel-in-progress"?: boolean };
-	services?: Record<string, WorkflowService>;
-	steps?: WorkflowStep[];
-}
-
-interface Workflow {
-	name?: string;
-	on?: Record<string, unknown>;
-	permissions?: Record<string, string>;
-	concurrency?: { group?: string; "cancel-in-progress"?: boolean };
-	env?: Record<string, string>;
-	jobs?: Record<string, WorkflowJob>;
-}
-
-interface LoadedWorkflow {
-	file: string;
-	raw: string;
-	workflow: Workflow;
-}
-
-function load(file: string): LoadedWorkflow {
-	const path = join(WORKFLOWS_DIR, file);
-	const raw = readFileSync(path, "utf8");
-	const workflow = parse(raw) as Workflow;
-	return { file, raw, workflow };
-}
-
-function jobsOf(loaded: LoadedWorkflow): Record<string, WorkflowJob> {
-	const jobs = loaded.workflow.jobs;
-	if (!jobs) {
-		throw new Error(`${loaded.file} 没有 jobs`);
-	}
-	return jobs;
-}
-
-function stepsOf(loaded: LoadedWorkflow, jobName: string): WorkflowStep[] {
-	const job = jobsOf(loaded)[jobName];
-	if (!job) {
-		throw new Error(`${loaded.file} 缺少 job：${jobName}`);
-	}
-	return job.steps ?? [];
-}
-
-/** 一个步骤的可搜索文本：run 命令、uses 引用与 with 参数。 */
-function stepText(step: WorkflowStep): string {
-	return [step.run, step.uses, JSON.stringify(step.with ?? {})]
-		.filter(Boolean)
-		.join("\n");
-}
-
-/** 找到第一个包含指定文本的步骤下标；找不到返回 -1。 */
-function findStep(steps: readonly WorkflowStep[], needle: string): number {
-	return steps.findIndex((step) => stepText(step).includes(needle));
-}
-
-function runCommands(steps: readonly WorkflowStep[]): string {
-	return steps
-		.map((step) => step.run ?? "")
-		.filter(Boolean)
-		.join("\n");
-}
-
-function needsList(job: WorkflowJob): string[] {
-	const needs = job.needs;
-	if (!needs) return [];
-	return Array.isArray(needs) ? needs : [needs];
-}
-
 describe("verify.yml 聚合检查契约", () => {
-	const verify = load("verify.yml");
+	const verify = loadWorkflow("verify.yml");
 
 	it("在 pull_request、push main 与 workflow_dispatch 上触发", () => {
 		const on = verify.workflow.on;
@@ -133,13 +39,12 @@ describe("verify.yml 聚合检查契约", () => {
 		expect(group).toContain("github.ref");
 	});
 
-	it("恰好有 changes/e2e-scope/static/unit/windows/verify 六个 job，且都设置超时", () => {
+	it("恰好有 changes/e2e-scope/verification/verify/windows 五个 job，且都设置超时", () => {
 		const jobs = jobsOf(verify);
 		expect(Object.keys(jobs).sort()).toEqual([
 			"changes",
 			"e2e-scope",
-			"static",
-			"unit",
+			"verification",
 			"verify",
 			"windows",
 		]);
@@ -155,15 +60,14 @@ describe("verify.yml 聚合检查契约", () => {
 		}
 	});
 
-	it("聚合 job 名为 verify、if: always() 并依赖全部上游 job", () => {
+	it("聚合 job 名为 verify、if: always() 并依赖全部阻断性上游 job", () => {
 		const verifyJob = jobsOf(verify).verify;
 		expect(verifyJob).toBeTruthy();
 		expect(verifyJob?.name).toBe("verify");
 		expect(verifyJob?.if).toBe("always()");
 		expect(needsList(verifyJob ?? {}).sort()).toEqual([
 			"changes",
-			"static",
-			"unit",
+			"verification",
 			"windows",
 		]);
 	});
@@ -197,7 +101,7 @@ describe("verify.yml 聚合检查契约", () => {
 
 	it("代码 job 仅在非纯文档改动时运行", () => {
 		const jobs = jobsOf(verify);
-		for (const name of ["static", "unit", "windows"] as const) {
+		for (const name of ["verification", "windows"] as const) {
 			const condition = jobs[name]?.if ?? "";
 			expect(condition, `${name} 的条件应读取 changes 输出`).toContain(
 				"needs.changes.outputs.code",
@@ -205,17 +109,20 @@ describe("verify.yml 聚合检查契约", () => {
 		}
 	});
 
-	it("安装依赖前写入占位 .env（varlock codegen 需要）", () => {
+	it("verification 与 windows 安装依赖前写入占位 .env（varlock codegen 需要）", () => {
 		const requiredKeys = [
 			"DATABASE_URL",
 			"REDIS_URL",
 			"BETTER_AUTH_SECRET",
 			"STORAGE_ENCRYPTION_KEY",
 		];
-		for (const jobName of ["static", "unit", "windows"] as const) {
+		for (const jobName of ["verification", "windows"] as const) {
 			const steps = stepsOf(verify, jobName);
-			const envIndex = findStep(steps, ".env");
-			const installIndex = findStep(steps, "bun install --frozen-lockfile");
+			const envIndex = indexOfStepContaining(steps, ".env");
+			const installIndex = indexOfStepContaining(
+				steps,
+				"bun install --frozen-lockfile",
+			);
 			expect(envIndex, `${jobName} 缺少写 .env 的步骤`).toBeGreaterThanOrEqual(
 				0,
 			);
@@ -229,32 +136,51 @@ describe("verify.yml 聚合检查契约", () => {
 			const envStep = steps[envIndex];
 			for (const key of requiredKeys) {
 				expect(
-					stepText(envStep ?? {}),
+					JSON.stringify(envStep ?? {}),
 					`${jobName} 的 .env 缺少 ${key}`,
 				).toContain(key);
 			}
 		}
 	});
 
-	it("static 与 windows 运行与本地相同的 lint、类型检查与构建命令", () => {
-		for (const jobName of ["static", "windows"] as const) {
-			const commands = runCommands(stepsOf(verify, jobName));
-			for (const command of [
-				"bun run lint",
-				"bun run check-types",
-				"bun run build",
-			]) {
-				expect(commands, `${jobName} 缺少 ${command}`).toContain(command);
-			}
-		}
+	it("verification 运行与本地完全相同的根验证命令，并起 PostgreSQL 服务", () => {
+		const job = jobsOf(verify).verification;
+		const services = job?.services ?? {};
+		const postgres = services.postgres;
+		expect(postgres, "缺少 postgres service").toBeTruthy();
+		expect(postgres?.image).toMatch(/^postgres:\d/);
+		expect(postgres?.env?.POSTGRES_DB).toBeTruthy();
+		expect(postgres?.env?.POSTGRES_PASSWORD).toBeTruthy();
+		expect(JSON.stringify(postgres?.env ?? {})).not.toContain("secrets.");
+		expect(postgres?.ports?.join(",") ?? "").toContain("5432");
+
+		const commands = runCommands(stepsOf(verify, "verification"));
+		const migrateIndex = commands.indexOf("bun run db:migrate");
+		const verifyIndex = commands.indexOf("bun run verify");
+		expect(migrateIndex, "缺少 db:migrate").toBeGreaterThanOrEqual(0);
+		expect(verifyIndex, "缺少 bun run verify").toBeGreaterThanOrEqual(0);
+		expect(migrateIndex).toBeLessThan(verifyIndex);
 	});
 
-	it("windows job 跑在 windows-latest，且不连数据库", () => {
+	it("verification 不再拆分 lint/类型检查/单测/构建，只调用根验证命令", () => {
+		const commands = runCommands(stepsOf(verify, "verification"));
+		expect(commands).not.toMatch(/bun run (lint|test|check-types|build)\b/);
+	});
+
+	it("windows job 跑在 windows-latest，只跑 lint、类型检查与构建且不连数据库", () => {
 		const windowsJob = jobsOf(verify).windows;
 		expect(windowsJob?.["runs-on"]).toMatch(/^windows-/);
 		expect(windowsJob?.services ?? {}).toEqual({});
 		const commands = runCommands(stepsOf(verify, "windows"));
+		for (const command of [
+			"bun run lint",
+			"bun run check-types",
+			"bun run build",
+		]) {
+			expect(commands, `windows 缺少 ${command}`).toContain(command);
+		}
 		expect(commands).not.toContain("bun run test");
+		expect(commands).not.toContain("bun run verify");
 		expect(commands).not.toContain("bun run db:migrate");
 	});
 
@@ -269,25 +195,6 @@ describe("verify.yml 聚合检查契约", () => {
 				"bash",
 			);
 		}
-	});
-
-	it("unit job 起固定口令的 PostgreSQL 服务并先迁移再跑单测", () => {
-		const unit = jobsOf(verify).unit;
-		const services = unit?.services ?? {};
-		const postgres = services.postgres;
-		expect(postgres).toBeTruthy();
-		expect(postgres?.image).toMatch(/^postgres:\d/);
-		expect(postgres?.env?.POSTGRES_DB).toBeTruthy();
-		expect(postgres?.env?.POSTGRES_PASSWORD).toBeTruthy();
-		expect(JSON.stringify(postgres?.env ?? {})).not.toContain("secrets.");
-		expect(postgres?.ports?.join(",") ?? "").toContain("5432");
-
-		const commands = runCommands(stepsOf(verify, "unit"));
-		const migrateIndex = commands.indexOf("bun run db:migrate");
-		const testIndex = commands.indexOf("bun run test");
-		expect(migrateIndex, "unit 缺少 db:migrate").toBeGreaterThanOrEqual(0);
-		expect(testIndex, "unit 缺少 bun run test").toBeGreaterThanOrEqual(0);
-		expect(migrateIndex).toBeLessThan(testIndex);
 	});
 
 	it("缓存 Bun 安装缓存、.turbo 与 .next/cache", () => {
@@ -309,16 +216,16 @@ describe("verify.yml 聚合检查契约", () => {
 		}
 	});
 
-	it("单元测试日志写入 test-results/logs 并始终上传 artifact", () => {
-		const unit = jobsOf(verify).unit;
-		expect(unit?.env?.CLOUDSTORAGE_LOG_DIR).toBe(
+	it("单测日志写入 test-results/logs 并始终上传 artifact", () => {
+		const verification = jobsOf(verify).verification;
+		expect(verification?.env?.CLOUDSTORAGE_LOG_DIR).toBe(
 			// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions 表达式必须原样保留
 			"${{ github.workspace }}/test-results/logs",
 		);
-		const upload = stepsOf(verify, "unit").find((step) =>
+		const upload = stepsOf(verify, "verification").find((step) =>
 			step.uses?.startsWith("actions/upload-artifact"),
 		);
-		expect(upload, "unit 缺少日志 artifact 上传").toBeTruthy();
+		expect(upload, "verification 缺少日志 artifact 上传").toBeTruthy();
 		expect(upload?.if).toBe("always()");
 		expect(upload?.with?.path).toBe("test-results/logs");
 		expect(upload?.with?.["if-no-files-found"]).toBe("ignore");
@@ -326,7 +233,7 @@ describe("verify.yml 聚合检查契约", () => {
 });
 
 describe("security.yml 供应链检查契约", () => {
-	const security = load("security.yml");
+	const security = loadWorkflow("security.yml");
 
 	it("在 PR、push main 与手动触发时运行", () => {
 		const on = security.workflow.on;
@@ -381,16 +288,23 @@ describe("security.yml 供应链检查契约", () => {
 		);
 	});
 
-	it("审计使用可执行的严重级别阈值", () => {
+	it("审计按高危阻断，并显式忽略 xlsx@0.18.5 的两个已知基线告警", () => {
 		const commands = runCommands(stepsOf(security, "audit"));
-		expect(commands).toContain("--audit-level=");
+		expect(commands).toContain("bun audit --audit-level=high");
+		expect(commands).toContain("--ignore=GHSA-4r6h-8v6p-xvw6");
+		expect(commands).toContain("--ignore=GHSA-5pgg-2g8v-p4x9");
+		expect(security.raw).toContain("xlsx@0.18.5");
+		expect(security.raw).toContain("已知基线");
+		expect(security.raw).toContain("升级另开工单");
 	});
 
-	it("knip 只作提示，不阻断合并", () => {
+	it("knip 只作提示、不阻断合并，并固定版本", () => {
 		const knip = jobsOf(security).knip;
 		expect(knip).toBeTruthy();
 		expect(knip?.["continue-on-error"]).toBe(true);
-		expect(runCommands(stepsOf(security, "knip"))).toContain("knip");
+		expect(runCommands(stepsOf(security, "knip"))).toContain(
+			"bunx knip@6.54.0",
+		);
 	});
 
 	it("不引用 secrets，且固定 Bun 1.4.5", () => {

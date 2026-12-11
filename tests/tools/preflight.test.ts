@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import {
 	cleanEnv,
+	parseLastJsonLine,
 	REPO_ROOT,
 	readRootEnvValues,
 	runTool,
@@ -206,6 +207,30 @@ describe("preflight 预检命令", () => {
 		},
 		90_000,
 	);
+
+	it("preflight 拒绝未知参数：--json 下输出单行 JSON 并以 2 退出", () => {
+		const run = runTool("scripts/preflight.ts", ["--bogus", "--json"], {
+			cwd: temp.path,
+			env: cleanEnv(),
+		});
+		expect(run.status).toBe(2);
+		expect(run.stdout.trim().split(/\r?\n/)).toHaveLength(1);
+		const json = parseLastJsonLine<{ ok: boolean; error: string }>(run.stdout);
+		expect(json.ok).toBe(false);
+		expect(json.error).toContain("未知参数");
+	});
+
+	it("verify 拒绝未知参数：--json 下输出单行 JSON 并以 2 退出", () => {
+		const run = runTool("scripts/verify.ts", ["--bogus", "--json"], {
+			cwd: temp.path,
+			env: cleanEnv(),
+		});
+		expect(run.status).toBe(2);
+		expect(run.stdout.trim().split(/\r?\n/)).toHaveLength(1);
+		const json = parseLastJsonLine<{ ok: boolean; error: string }>(run.stdout);
+		expect(json.ok).toBe(false);
+		expect(json.error).toContain("未知参数");
+	});
 
 	it("verify 在预检失败时直接退出，不执行验证步骤", () => {
 		const { run, json } = runToolJson<PreflightJson>(

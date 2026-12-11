@@ -11,6 +11,11 @@ on:
 
 permissions:
   contents: read
+  # gh run download（report-failure 下载附件）需要 actions: read；
+  # 被调用的 e2e.yml 要在同一 SHA 回写 e2e-evidence，需要 checks: write。
+  # 调用链上不能降级，否则复用工作流的回写会 403。
+  actions: read
+  checks: write
   issues: write
 
 concurrency:

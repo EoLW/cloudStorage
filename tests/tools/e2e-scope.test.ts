@@ -6,7 +6,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -142,14 +142,13 @@ describe("--list 映射表完整性", () => {
 		}
 	});
 
-	it("兜底为 apps/** 与 packages/** → all，其余 → none", () => {
+	it("兜底为全量：未命中显式规则的路径一律 all", () => {
 		const map = readScopeMap();
 		const byPattern = new Map(
 			map.fallback.map((entry) => [entry.pattern, entry.scope]),
 		);
-		expect(byPattern.get("apps/**")).toBe("all");
-		expect(byPattern.get("packages/**")).toBe("all");
-		expect(byPattern.get("**")).toBe("none");
+		expect(byPattern.get("**")).toBe("all");
+		expect(map.fallback).toHaveLength(1);
 	});
 });
 
@@ -308,13 +307,21 @@ describe("映射分支", () => {
 			segments: SEGMENTS,
 		},
 		{
-			name: "未匹配的非应用路径不要求 E2E",
+			name: "未匹配的脚本、CI 与根配置兜底全量",
 			paths: [
 				"scripts/verify.ts",
 				"package.json",
+				"bun.lock",
+				"biome.json",
+				"turbo.json",
+				"tsconfig.json",
+				"vitest.config.ts",
+				"test-temp.ts",
+				".gitattributes",
+				".githooks/pre-commit",
 				".github/workflows/verify.yml",
 			],
-			segments: [],
+			segments: SEGMENTS,
 		},
 	];
 
@@ -528,37 +535,33 @@ describe("--github-output", () => {
 });
 
 describe("仓库树完整性", () => {
-	const SOURCE_EXTENSIONS = /\.(ts|tsx|css|mjs|js)$/;
-	const IGNORED_DIRECTORIES = new Set([
-		"node_modules",
-		".next",
-		"dist",
-		".turbo",
-	]);
-
-	function walk(directory: string, files: string[]): void {
-		for (const entry of readdirSync(directory, { withFileTypes: true })) {
-			if (IGNORED_DIRECTORIES.has(entry.name)) continue;
-			const absolute = join(directory, entry.name);
-			if (entry.isDirectory()) {
-				walk(absolute, files);
-				continue;
-			}
-			if (!SOURCE_EXTENSIONS.test(entry.name)) continue;
-			files.push(relative(REPO_ROOT, absolute).split(sep).join("/"));
-		}
+	/** 只有明确的文档/议题目录不要求 E2E。 */
+	function isDocOnly(file: string): boolean {
+		return (
+			file.endsWith(".md") ||
+			file.startsWith("docs/") ||
+			file.startsWith(".scratch/") ||
+			/^LICENSE/i.test(file.split("/").at(-1) ?? "")
+		);
 	}
 
-	function repositorySourceFiles(): string[] {
-		const files: string[] = [];
-		for (const workspace of ["apps", "packages"]) {
-			walk(resolve(REPO_ROOT, workspace), files);
+	/** 用 git 枚举全部跟踪文件（含根配置、脚本、CI 与无扩展名文件）。 */
+	function trackedFiles(): string[] {
+		const result = spawnSync("git", ["ls-files", "-z"], {
+			cwd: REPO_ROOT,
+			encoding: "utf8",
+			shell: false,
+			windowsHide: true,
+		});
+		if (result.error) throw result.error;
+		if (result.status !== 0) {
+			throw new Error(`git ls-files 失败：${result.stderr ?? ""}`);
 		}
-		return files.sort();
+		return result.stdout.split("\0").filter(Boolean).sort();
 	}
 
-	it("apps/**、packages/** 的源文件要么显式命中规则，要么兜底 all", () => {
-		const files = repositorySourceFiles();
+	it("每个跟踪的非文档文件要么命中显式规则，要么落进全量兜底，绝不 none", () => {
+		const files = trackedFiles();
 		expect(files.length).toBeGreaterThan(100);
 		const run = runTool(SCRIPT, ["--stdin", "--json"], {
 			input: files.join("\n"),
@@ -569,6 +572,13 @@ describe("仓库树完整性", () => {
 		expect(json.assignments).toHaveLength(files.length);
 		let explicit = 0;
 		for (const assignment of json.assignments ?? []) {
+			if (isDocOnly(assignment.file)) {
+				expect(
+					assignment.segments,
+					`${assignment.file} 是文档/议题却被要求 E2E`,
+				).toEqual([]);
+				continue;
+			}
 			if (assignment.rule !== null) {
 				explicit += 1;
 				expect(assignment.segments.length, assignment.file).toBeGreaterThan(0);
@@ -576,17 +586,19 @@ describe("仓库树完整性", () => {
 			}
 			expect(
 				assignment.segments.length,
-				`${assignment.file} 既未显式命中规则，也没有落进兜底 all`,
+				`${assignment.file} 未命中显式规则，也没有落进全量兜底`,
 			).toBe(SEGMENTS.length);
 		}
-		expect(explicit, "映射表没有命中任何真实源文件").toBeGreaterThan(0);
+		expect(explicit, "映射表没有命中任何真实文件").toBeGreaterThan(0);
 	});
 
-	it("没有应用/包源文件被判为不需要 E2E", () => {
-		const files = repositorySourceFiles();
+	it("没有被跟踪的代码/配置/脚本文件被判为不需要 E2E", () => {
+		const files = trackedFiles().filter((file) => !isDocOnly(file));
+		expect(files.length).toBeGreaterThan(100);
 		const run = runTool(SCRIPT, ["--stdin", "--json"], {
 			input: files.join("\n"),
 		});
+		expect(run.status, run.stderr).toBe(0);
 		const json = parseLastJsonLine<ScopeResult>(run.stdout);
 		for (const assignment of json.assignments ?? []) {
 			expect(

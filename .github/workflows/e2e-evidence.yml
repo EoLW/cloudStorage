@@ -86,6 +86,22 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::error::fork PR 无 checks:write / actions:write，无法自动写入 e2e-evidence；需维护者手动兜底。"
           exit 1
+      - name: 清理同一提交上遗留的 pending 证据检查
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 被取消或超时的旧运行可能留下 in_progress / queued 的 e2e-evidence，
+          # 新提交或新运行开始前先把它们置为 neutral，避免必需检查永久挂起。
+          stale_ids="$(gh api "repos/$REPO/commits/$SHA/check-runs?check_name=e2e-evidence&per_page=100" \
+            --jq '.check_runs[] | select(.status == "in_progress" or .status == "queued") | .id')"
+          for old_id in $stale_ids; do
+            payload="$(jq -n \
+              --arg summary "该检查已被新提交或新运行取代，不再作为当前提交的证据。" \
+              '{status: "completed", conclusion: "neutral", output: {title: "E2E 证据门：已被新运行取代", summary: $summary}}')"
+            gh api --method PATCH "repos/$REPO/check-runs/$old_id" --input - <<<"$payload" >/dev/null || true
+            echo "已把遗留检查 run $old_id 置为 neutral（被新提交/新运行取代）" >> "$GITHUB_STEP_SUMMARY"
+          done
       - name: 不需要 E2E：创建通过的 e2e-evidence
         if: steps.scope.outputs.mode == 'none'
         shell: bash

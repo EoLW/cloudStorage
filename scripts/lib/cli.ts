@@ -31,6 +31,26 @@ export function parseJsonFlag(argv: readonly string[]): ParsedCliArgs {
 	return { json, args };
 }
 
+/**
+ * 参数用法错误：退出码 2。
+ *
+ * JSON 模式向 stdout 输出单行 `{ ok: false, error }`，人工可读信息写 stderr，
+ * 保证 `--json` 时 stdout 只有一行 JSON。
+ */
+export function usageError(
+	json: boolean,
+	message: string,
+	usage?: string,
+): never {
+	if (json) {
+		process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+	} else {
+		process.stderr.write(`${message}\n`);
+		if (usage) process.stderr.write(`${usage}\n`);
+	}
+	process.exit(EXIT_USAGE);
+}
+
 /** 把毫秒数格式化为人类可读的耗时。 */
 export function formatDuration(milliseconds: number): string {
 	if (milliseconds < 1000) return `${milliseconds}ms`;
