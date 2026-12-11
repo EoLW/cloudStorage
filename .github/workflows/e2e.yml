@@ -98,20 +98,31 @@ jobs:
       - name: 安装 Playwright Chromium
         shell: bash
         run: bunx playwright install --with-deps chromium
+      - name: 构建生产产物
+        shell: bash
+        run: bun run build
       - name: 应用数据库迁移
         shell: bash
         run: bun run db:migrate
       - name: 初始化实例（默认创始人，供 E2E 重置使用）
         shell: bash
         run: bun run setup -- install --yes --skip-install
-      - name: 后台启动真实栈（Web、API、Worker）
+      - name: 后台启动生产栈（Web、API、Worker）
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p test-results/logs
-          nohup bun run dev > test-results/logs/dev-console.log 2>&1 &
-          echo "$!" > test-results/logs/dev.pid
-          echo "已后台启动 bun run dev（pid $(cat test-results/logs/dev.pid)）"
+          # 生产模式启动：避免 Next dev 冷编译导致的导航中断与时序抖动。
+          nohup bun scripts/log-capture.ts --name server --log dev-server.log -- \
+            bun run --cwd apps/server start > test-results/logs/dev-console.log 2>&1 &
+          echo "$!" > test-results/logs/server.pid
+          nohup bun scripts/log-capture.ts --name web --log dev-web.log -- \
+            bun run --cwd apps/web start >> test-results/logs/dev-console.log 2>&1 &
+          echo "$!" > test-results/logs/web.pid
+          nohup bun scripts/log-capture.ts --name worker --log dev-worker.log -- \
+            bun run --cwd apps/server start:worker >> test-results/logs/dev-console.log 2>&1 &
+          echo "$!" > test-results/logs/worker.pid
+          echo "已后台启动生产栈：server=$(cat test-results/logs/server.pid) web=$(cat test-results/logs/web.pid) worker=$(cat test-results/logs/worker.pid)"
       - name: 等待 API 与 Web 就绪（最多 180 秒）
         shell: bash
         run: |

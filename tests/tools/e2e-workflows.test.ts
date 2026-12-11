@@ -231,7 +231,7 @@ describe("e2e.yml 真实栈契约", () => {
 	it("先迁移、再后台启动真实栈、最后运行映射出的段落", () => {
 		const commands = runCommands(stepsOf(e2e, "e2e"));
 		const migrateIndex = commands.indexOf("bun run db:migrate");
-		const devIndex = commands.indexOf("bun run dev");
+		const devIndex = commands.indexOf("scripts/log-capture.ts");
 		const verifyIndex = commands.indexOf("bun run verify:e2e");
 		expect(migrateIndex, "缺少 db:migrate").toBeGreaterThanOrEqual(0);
 		expect(devIndex, "缺少后台启动 bun run dev").toBeGreaterThanOrEqual(0);
@@ -240,7 +240,12 @@ describe("e2e.yml 真实栈契约", () => {
 		expect(devIndex).toBeLessThan(verifyIndex);
 		expect(commands).toContain("bun install --frozen-lockfile");
 		expect(commands).toContain("playwright install");
-		expect(commands).toContain("nohup bun run dev");
+		// 生产模式启动：先构建，再用 log-capture 分别拉起 server / web / worker。
+		expect(commands).toContain("bun run build");
+		expect(commands).toContain("scripts/log-capture.ts");
+		expect(commands).toContain("apps/server start");
+		expect(commands).toContain("apps/web start");
+		expect(commands).toContain("start:worker");
 		const installIndex = commands.indexOf("bun run setup -- install");
 		expect(installIndex, "缺少默认创始人初始化").toBeGreaterThanOrEqual(0);
 		expect(migrateIndex).toBeLessThan(installIndex);
