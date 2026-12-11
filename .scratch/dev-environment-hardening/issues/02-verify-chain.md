@@ -25,7 +25,7 @@ Status: resolved
 
 ### 证据
 
-- `bun run verify`：退出码 0，`验证摘要：通过 4/4 步，总耗时 75.7s`（只读 lint 5.9s、类型检查 27.4s、单元测试 34.1s、构建 8.4s）。
+- `bun run verify`：退出码 0，`验证摘要：通过 4/4 步，总耗时 75.7s`；合并集成分支后（`Already up to date`）在最终提交上重跑同样 4/4 通过（76.4s）（只读 lint 5.9s、类型检查 27.4s、单元测试 34.1s、构建 8.4s）。
 - 工具测试：`bunx vitest run tests/tools` → 2 个文件 12 个测试全部通过。测试只 import `vitest`/`pg` 与 `tests/tools/harness.ts`，通过 `runTool` 启动 bun 子进程断言退出码、stdout/stderr 文案与 JSON，不 import `scripts/**`。
 - 数据库不可达：以 `DATABASE_URL=postgresql://…@127.0.0.1:1/cloudstorage` 运行 `bun run verify` → 退出码 1，只打印「轻预检未通过」与修复命令（`docker start pg-dev`、检查根 `.env` 的 DATABASE_URL），无连接堆栈，验证步骤未执行。
 - 迁移未应用：在空数据库 fixture 上运行 `bun scripts/preflight.ts --mode light` → `MIGRATIONS_PENDING` 与 `bun run db:migrate` 修复提示（`tests/tools/preflight.test.ts` 覆盖）。
