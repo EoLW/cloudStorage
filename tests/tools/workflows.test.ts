@@ -133,10 +133,11 @@ describe("verify.yml 聚合检查契约", () => {
 		expect(group).toContain("github.ref");
 	});
 
-	it("恰好有 changes/static/unit/windows/verify 五个 job，且都设置超时", () => {
+	it("恰好有 changes/e2e-scope/static/unit/windows/verify 六个 job，且都设置超时", () => {
 		const jobs = jobsOf(verify);
 		expect(Object.keys(jobs).sort()).toEqual([
 			"changes",
+			"e2e-scope",
 			"static",
 			"unit",
 			"verify",
@@ -165,6 +166,26 @@ describe("verify.yml 聚合检查契约", () => {
 			"unit",
 			"windows",
 		]);
+	});
+
+	it("e2e-scope 是 PR 专属的提示性结论，不进入聚合 verify 的失败判定", () => {
+		const jobs = jobsOf(verify);
+		const scopeJob = jobs["e2e-scope"];
+		expect(scopeJob).toBeTruthy();
+		expect(scopeJob?.name).toBe("E2E 范围判定");
+		expect(scopeJob?.if ?? "").toContain("pull_request");
+		expect(scopeJob?.["continue-on-error"]).toBe(true);
+		expect(needsList(jobs.verify ?? {})).not.toContain("e2e-scope");
+
+		const steps = stepsOf(verify, "e2e-scope");
+		const commands = runCommands(steps);
+		expect(commands).toContain("e2e-scope.ts");
+		expect(commands).toContain("--base");
+		expect(commands).toContain("GITHUB_STEP_SUMMARY");
+		const checkout = steps.find((step) =>
+			step.uses?.startsWith("actions/checkout"),
+		);
+		expect(checkout?.with?.["fetch-depth"]).toBe(0);
 	});
 
 	it("聚合 job 把 skipped 视为通过、failure/cancelled 视为失败", () => {

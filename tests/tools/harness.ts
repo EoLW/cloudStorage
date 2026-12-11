@@ -54,6 +54,8 @@ export interface RunToolOptions {
 	env?: NodeJS.ProcessEnv;
 	/** 超时毫秒数，默认 60 秒。 */
 	timeoutMs?: number;
+	/** 通过标准输入传给子进程的内容（测试 `--stdin` 类命令）。 */
+	input?: string;
 }
 
 /**
@@ -72,6 +74,7 @@ export function runTool(
 			cwd: options.cwd ?? REPO_ROOT,
 			env: options.env ?? process.env,
 			encoding: "utf8",
+			input: options.input,
 			shell: false,
 			windowsHide: true,
 			timeout: options.timeoutMs ?? 60_000,
