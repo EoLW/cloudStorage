@@ -24,7 +24,9 @@
 - `bun run test`：Vitest 领域规则测试（路径、命名、分享、配额、适配器契约等）。
 - `bun run test:e2e`：Playwright 浏览器 E2E，需要先启动 Web、API 与 Worker；会重置测试数据库中的文件空间和创始人密码，禁止对生产数据库运行。入口是 `scripts/run-playwright.ts`，它会在启动 Playwright 之前设置临时目录（见下一条）。
 - 测试临时目录：Vitest / Playwright / 测试脚本统一使用 `D:\tmp`（Windows 默认，由根目录 `test-temp.ts` 解析；Playwright 由 `scripts/run-playwright.ts` 在启动子进程前设置 `TMP`/`TEMP`/`TMPDIR`），避免用户 Temp 目录上的 ACL 拒绝。不要手工在命令前设置 `TMP`/`TEMP`；需要换目录时设置 `CLOUDSTORAGE_TEST_TMP`。
-- `bun run check`：运行 Biome 格式化与修复，会直接写入文件；交付前检查它产生的改动。
+- `bun run lint`：运行 Biome 只读检查，不修改文件；CI 使用此命令。
+- `bun run lint:fix`：运行 Biome 格式化与安全修复，会直接写入文件；交付前检查它产生的改动。
+- `bun run check`：兼容旧用法的别名，等同 `lint:fix`，会写入文件。
 - 涉及运行时行为时，除类型检查和构建外，还要启动对应应用并验证真实入口。
 
 ## 架构边界
