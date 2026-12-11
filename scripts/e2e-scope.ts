@@ -204,7 +204,7 @@ function describeDecision(decision: E2eScopeDecision): string {
 		return `E2E 范围：不需要运行 E2E（${decision.files.length} 个变更文件均不影响运行时行为）`;
 	}
 	if (decision.mode === "all") {
-		return `E2E 范围：需要全部 ${E2E_SEGMENTS.length} 个段落（存在未匹配的应用/包源路径或测试基建改动，共 ${decision.files.length} 个文件）`;
+		return `E2E 范围：需要全部 ${E2E_SEGMENTS.length} 个段落（存在未匹配的路径或测试基建改动，安全兜底为全量；共 ${decision.files.length} 个文件）`;
 	}
 	return `E2E 范围：需要 ${decision.segments.length} 个段落：${decision.segments.join("、")}（共 ${decision.files.length} 个文件）`;
 }

@@ -3,7 +3,8 @@
  *
  * 段落 ID 等于 `tests/e2e/<id>.spec.ts` 的文件名（去扩展名）。规则按顺序匹配，
  * 首个命中的规则决定该路径的范围；`E2E_SCOPE_FALLBACK` 处理未显式命中的路径：
- * 应用与包的源路径一律全量（安全兜底），其余（脚本、CI 配置、文档等）不要求 E2E。
+ * 一律全量（安全兜底）。只有明确的文档/议题目录（`docs/**`、`.scratch/**`、
+ * 任意 `*.md`、`LICENSE*`）由显式规则判定为「不需要 E2E」。
  *
  * 完整性由 `tests/tools/e2e-scope.test.ts` 守住：枚举 tests/e2e 与 apps/**、packages/**
  * 的真实文件，不依赖本文件的内部函数，只通过 `--list` 与 `--stdin` 的输出断言。
@@ -52,7 +53,7 @@ export const E2E_SCOPE_RULES: readonly E2eScopeRule[] = [
 	{
 		id: "docs",
 		description: "纯文档与议题目录：不影响运行时行为，不要求 E2E。",
-		patterns: ["**/*.md", "docs/**", ".scratch/**"],
+		patterns: ["**/*.md", "docs/**", ".scratch/**", "LICENSE", "LICENSE*"],
 		scope: "none",
 	},
 	{
@@ -212,13 +213,12 @@ export const E2E_SCOPE_RULES: readonly E2eScopeRule[] = [
 /**
  * 未命中任何规则时的兜底。
  *
- * 未匹配的 apps/**、packages/** 源路径无法判断影响面，一律运行全部段落（安全兜底）；
- * 其余路径（脚本、CI 配置、根配置等）不影响 E2E 运行时行为，不要求 E2E。
+ * 默认是全量（安全兜底）：新增的顶层包/目录、脚本、CI 配置、根配置在没被显式
+ * 映射之前一律要求全部 E2E，漏测是响亮的而不是安静的。只有 `docs` 规则列出的
+ * 文档/议题目录才是 `none`。
  */
 export const E2E_SCOPE_FALLBACK: readonly E2eScopeFallback[] = [
-	{ pattern: "apps/**", scope: "all" },
-	{ pattern: "packages/**", scope: "all" },
-	{ pattern: "**", scope: "none" },
+	{ pattern: "**", scope: "all" },
 ];
 
 /** 把任意输入路径规范化为仓库相对的 POSIX 形式（反斜杠 → 正斜杠，去掉 `./`）。 */
@@ -276,7 +276,7 @@ export interface E2eMatchedScope {
 	scope: E2eScope;
 }
 
-/** 解析单个规范化路径的映射结果：显式规则优先，其次兜底。 */
+/** 解析单个规范化路径的映射结果：显式规则优先，其次兜底（当前兜底覆盖全部路径）。 */
 export function matchScope(path: string): E2eMatchedScope {
 	for (const { rule, matchers } of RULE_ENTRIES) {
 		if (matchers.some((matcher) => matcher.test(path))) {
