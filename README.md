@@ -133,7 +133,7 @@ CI 在 PR 上运行 `.github/workflows/verify.yml`，其中聚合 job `verify` �
 - 需要 E2E：创建 pending 的 `e2e-evidence`，并用**本地复用工作流**（`uses: ./.github/workflows/e2e.yml`）在同一个 workflow run 里跑真实栈（PostgreSQL、Redis、Web、API、Worker）；`e2e.yml` 只读，由证据门的 `finalize` job 在同一提交回写 success/failure，trace、JSON/HTML 报告与日志始终作为 artifact 上传。
 - 复用工作流不依赖默认分支上已有 `e2e.yml`，首次引入证据门的 PR 也能自举；不存在令牌触发的递归运行。
 - 新提交会让旧证据失效：每次 `synchronize` 都重新判定并运行，旧提交上的检查不再影响当前 HEAD。
-- 手动兜底（`e2e.yml` 合入 `main` 后可用）：`gh workflow run e2e.yml --ref <分支> -f sha=<提交> -f segments=<段落或 all>`。
+- 手动兜底（`e2e.yml` 合入 `main` 后可用）：`gh workflow run e2e.yml --ref <分支> -f segments=<段落或 all>`；运行会检出该分支的 head。
 - fork PR 没有 `checks: write`，无法自动写入证据门，需要维护者把分支推送到本仓库后重新提交（步骤见 [TESTING.md](./TESTING.md)）。
 - 夜间 `.github/workflows/nightly-e2e.yml` 每天 UTC 18:00（北京 02:00）全量运行，失败自动创建带运行链接、artifact 名称与日志尾部的 `needs-triage` issue。
 

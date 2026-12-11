@@ -142,8 +142,8 @@ describe("e2e-evidence.yml 证据门契约", () => {
 		expect(jobs.e2e?.permissions).toMatchObject({ contents: "read" });
 		expect(jobs.e2e?.permissions).not.toHaveProperty("checks");
 		const withInputs = jobs.e2e?.with ?? {};
-		expect(withInputs.sha).toBeTruthy();
 		expect(withInputs.segments).toBeTruthy();
+		expect(withInputs).not.toHaveProperty("sha");
 		expect(withInputs).not.toHaveProperty("check_run_id");
 		expect(runCommands(stepsOf(evidence, "prepare"))).not.toContain(
 			"gh workflow run",
@@ -189,10 +189,11 @@ describe("e2e.yml 真实栈契约", () => {
 		);
 		for (const trigger of ["workflow_dispatch", "workflow_call"] as const) {
 			const inputs = inputSchemas(e2e.workflow, trigger);
-			expect(inputs.sha?.required, `${trigger} 的 sha 必填`).toBe(true);
 			expect(inputs.segments?.required, `${trigger} 的 segments 必填`).toBe(
 				true,
 			);
+			// 检出目标由事件上下文决定，不接受 dispatch/调用方传入的 SHA。
+			expect(inputs.sha).toBeUndefined();
 			expect(inputs.check_run_id).toBeUndefined();
 			expect(inputs.pr_number).toBeUndefined();
 		}
@@ -253,13 +254,21 @@ describe("e2e.yml 真实栈契约", () => {
 		expect(commands).toContain("180");
 	});
 
-	it("检出 inputs.sha，写出占位 .env 并固定 Bun 1.4.5", () => {
+	it("按事件上下文检出提交，写出占位 .env 并固定 Bun 1.4.5", () => {
 		const steps = stepsOf(e2e, "e2e");
-		const checkout = steps.find((step) =>
+		const checkouts = steps.filter((step) =>
 			step.uses?.startsWith("actions/checkout"),
 		);
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions 表达式必须原样保留
-		expect(checkout?.with?.ref).toBe("${{ inputs.sha }}");
+		expect(checkouts).toHaveLength(2);
+		const prCheckout = checkouts.find((step) =>
+			String(step.if ?? "").includes("'pull_request'"),
+		);
+		const dispatchCheckout = checkouts.find((step) =>
+			String(step.if ?? "").includes("!= 'pull_request'"),
+		);
+		expect(String(prCheckout?.with?.ref ?? "")).toContain("head.sha");
+		expect(dispatchCheckout).toBeTruthy();
+		expect(dispatchCheckout?.with?.ref).toBeUndefined();
 		const envStep = findStep(steps, (step) =>
 			(step.run ?? "").includes(".env"),
 		);
@@ -335,8 +344,7 @@ describe("nightly-e2e.yml 夜间全量契约", () => {
 		const job = jobsOf(nightly).e2e;
 		expect(job?.uses).toBe("./.github/workflows/e2e.yml");
 		expect(job?.with?.segments).toBe("all");
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions 表达式必须原样保留
-		expect(job?.with?.sha).toBe("${{ github.sha }}");
+		expect(job?.with).not.toHaveProperty("sha");
 		expect(job?.permissions?.checks).toBeUndefined();
 		expect(job?.permissions?.actions).toBe("read");
 		expect(job?.permissions?.contents).toBe("read");

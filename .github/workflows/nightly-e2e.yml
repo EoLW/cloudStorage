@@ -28,7 +28,6 @@ jobs:
       contents: read
       actions: read
     with:
-      sha: ${{ github.sha }}
       segments: all
   report-failure:
     name: 失败时创建 issue

@@ -163,7 +163,6 @@ jobs:
       contents: read
     uses: ./.github/workflows/e2e.yml
     with:
-      sha: ${{ github.event.pull_request.head.sha }}
       segments: ${{ needs.scope.outputs.segments }}
 
   finalize:
@@ -198,7 +197,7 @@ jobs:
           fi
           summary="段落：$SEGMENTS；结果：$conclusion；运行：$RUN_URL；artifact：e2e-evidence-results"
           if [ "$conclusion" != "success" ]; then
-            summary="$summary；手动兜底：重跑本证据门 workflow，或合并后在 main 上 gh workflow run e2e.yml -f sha=<提交> -f segments=$SEGMENTS"
+            summary="$summary；手动兜底：重跑本证据门 workflow，或合并后在 main 上 gh workflow run e2e.yml --ref <提交所在分支> -f segments=$SEGMENTS"
           fi
           payload="$(jq -n \
             --arg conclusion "$conclusion" \

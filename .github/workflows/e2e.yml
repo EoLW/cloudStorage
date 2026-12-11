@@ -9,27 +9,19 @@ name: E2E
 on:
   workflow_dispatch:
     inputs:
-      sha:
-        description: 要验证的提交 SHA
-        required: true
-        type: string
       segments:
         description: 逗号分隔的 E2E 段落 ID，或 all
         required: true
         type: string
   workflow_call:
     inputs:
-      sha:
-        description: 要验证的提交 SHA
-        required: true
-        type: string
       segments:
         description: 逗号分隔的 E2E 段落 ID，或 all
         required: true
         type: string
 
 concurrency:
-  group: e2e-${{ inputs.sha }}-${{ inputs.segments }}
+  group: e2e-${{ github.ref }}-${{ inputs.segments }}
   cancel-in-progress: true
 
 env:
@@ -74,10 +66,18 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - name: 检出代码（指定提交）
+      # 每种事件只做一次检出：PR 事件检出 head；dispatch / schedule 检出自身 ref。
+      # 不把 dispatch 输入当作检出目标，避免在默认分支缓存范围内检出不可信代码。
+      - name: 检出 PR head
+        if: github.event_name == 'pull_request'
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: 检出自有 ref（dispatch / schedule）
+        if: github.event_name != 'pull_request'
+        uses: actions/checkout@v7
+        with:
           persist-credentials: false
       - name: 安装 Bun 1.4.5
         uses: oven-sh/setup-bun@v2
