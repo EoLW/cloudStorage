@@ -37,7 +37,8 @@ Status: resolved
 - E2E 接缝：`bun scripts/run-playwright.ts test --list` 退出码 0，`e2e.log` 全部行带 `[e2e] ` 前缀，终端转发一致。
 - `bun run lint`：`Checked 485 files`，0 诊断。
 - `bun run verify`：退出码 0，`验证摘要：通过 4/4 步，总耗时 196.4s`（只读 lint 7.6s、类型检查 47.5s（本地沙箱兜底）、单元测试 118.1s、构建 23.1s（本地沙箱兜底）），`Test Files 32 passed (32)`、`Tests 293 passed (293)`；轻预检 `PostgreSQL 16.16，数据库 cloudstorage；已应用 2 个迁移`。
-- 合并 `integration/dev-environment-hardening` 后在合并提交上重跑 `bun run verify` 通过（见合并后记录）。
+- 合并 `integration/dev-environment-hardening`：`Already up to date`（集成分支未前进，合并提交即 `308d2d3`）；在该提交上重跑 `bun run verify` 退出码 0，`通过 4/4 步，总耗时 144.5s`（只读 lint 6.7s、类型检查 27.6s（本地沙箱兜底）、单元测试 101.1s、构建 9.1s（本地沙箱兜底）），`Test Files 32 passed (32)`、`Tests 293 passed (293)`。
+- 并行代理争用（非本工单改动）：整仓测试同时受其他工单代理的验证链争抢 CPU 与共享 PostgreSQL 影响，峰值期出现过 `tests/tools/worktree.test.ts` 用例 30s 超时与 `file-space.test.ts` 数据库冲突；静默窗口重跑 4/4 通过，且两个失败用例单独重跑分别 10/10、11/11 通过，确认与日志改动无关。
 
 ### 偏离与已知限制
 
