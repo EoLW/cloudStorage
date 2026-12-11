@@ -49,6 +49,7 @@
 		"db:migrate": "turbo run db:migrate -F @cloudstorage/db --",
 		"env:generate": "varlock codegen --path ./apps/web/ && varlock codegen --path ./apps/server/ && varlock codegen --path ./packages/db/",
 		"postinstall": "varlock codegen --path ./apps/web/ && varlock codegen --path ./apps/server/ && varlock codegen --path ./packages/db/",
+		"prepare": "bun scripts/install-hooks.ts",
 		"auth:generate": "cd apps/server && bun run auth:generate",
 		"lint": "biome check .",
 		"lint:fix": "biome check --write .",
@@ -68,7 +69,8 @@
 		"turbo": "^2.11.11",
 		"typescript": "catalog:",
 		"varlock": "catalog:",
-		"vitest": "^5.1.2"
+		"vitest": "^5.1.2",
+		"yaml": "^2.9.1"
 	},
 	"overrides": {
 		"@next/env": "npm:@varlock/nextjs-integration@2.0.1"

@@ -80,6 +80,14 @@ pm2 start ecosystem.config.cjs
 - 修改根目录 `.env` 中的 `API_URL`、`API_INTERNAL_URL`、`CORS_ORIGIN`、`COOKIE_SECURE`、`PORT` 或 `WEB_PORT` 后，只需 `pm2 restart ecosystem.config.cjs` 即可生效，无需重新构建前端。
 - 完整的 PM2 运维命令、无域名直连模式与生产 Nginx 反向代理（`/api/` 去前缀与 `/webdav` 直通）配置请阅读 [docs/deployment.md](./docs/deployment.md)。
 
+## 提交钩子
+
+`bun install` 结束时会自动把仓库内的 `.githooks` 设为 git 钩子目录（也可手动运行 `bun run prepare`）：
+
+- `pre-commit` 只对本次暂存的文件运行 Biome 自动修复，并把修复后的文件重新加入暂存区；
+- 钩子可用 `git commit --no-verify` 绕过，CI 的只读 lint 是最终守卫；
+- 无 git 仓库或 CI 环境（`CI=true`）时安装脚本静默跳过，不会让 `bun install` 失败。
+
 ## 验证
 
 ```bash
@@ -102,6 +110,8 @@ bun run check        # 兼容别名，等同 lint:fix，会写入文件
 - `bun run doctor`：一次报告运行时版本、环境变量必填项、数据库、缓存、端口、迁移与 Playwright 浏览器状态；每项给出 OK/警告/失败与修复命令，关键项缺失时退出码为 1，但始终打印全部检查项。
 
 E2E 会重置测试数据库中的文件空间与创始人密码（`E2eReset12345`），并自动完成首登改密流程，请勿对生产数据库运行。
+
+CI 在 PR 上运行 `.github/workflows/verify.yml`，其中聚合 job `verify` 是唯一必需检查（纯文档改动走快速路径）；`.github/workflows/security.yml` 负责依赖审计、锁文件漂移、密钥扫描、工作流静态检查与 CodeQL。
 
 ## 目录结构
 
