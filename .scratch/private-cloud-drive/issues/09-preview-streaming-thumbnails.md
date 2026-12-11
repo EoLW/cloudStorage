@@ -4,7 +4,7 @@
 
 **Blocked by:** 07（实现多文件与文件夹上传控制）
 
-**Status:** resolved
+Status: resolved
 
 - [ ] 指定支持格式可打开预览，旧版 DOC/XLS、PPTX 等回退为下载。
 - [ ] 视频和音频支持 Range、拖动和中断后继续播放。

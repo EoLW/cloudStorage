@@ -1,5 +1,7 @@
 # 文件空间写入与节点生命周期深化规格（FileSpace Deepening）
 
+Status: resolved
+
 ## 1. 背景与目标
 
 当前逻辑**文件空间**（`drive_nodes` + `object_placements` + `share_links`）的写操作与生命周期规则散落在 5 个入口（`filesRouter`、`uploadsRouter`、`trashRouter`、`webdav.ts`、`worker.ts`），依赖 `lib/nodes.ts`、`lib/objects.ts`、`lib/uploads.ts`、`lib/trash.ts` 中大量浅层 helper 手工拼装，已导致以下真实问题：

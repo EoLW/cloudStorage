@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+Status: ready-for-agent
 
 - [ ] Server、Web、Worker 与数据库迁移工具均统一从仓库根目录加载 `.env`，不配置子目录 `.env` 时可正常启动与执行迁移。
 - [ ] `STORAGE_ROOT` 未配置时，本地 **存储连接** 默认读写当前项目根目录下的 `storage` 目录；配置自定义 `STORAGE_ROOT` 后自动切换至指定目录。

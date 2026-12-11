@@ -4,7 +4,7 @@
 
 **Blocked by:** 02（完成幂等安装与初始实例）
 
-**Status:** resolved
+Status: resolved
 
 - [ ] 系统不存在公开注册页面或可调用的注册 procedure。
 - [ ] 用户名和已验证邮箱均可登录，默认密码首次登录只能进入修改密码流程。

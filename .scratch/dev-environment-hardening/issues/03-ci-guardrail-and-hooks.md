@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+Status: ready-for-agent
 
 - [ ] PR 自动运行只读 lint、类型检查、构建与真实数据库上的单测，结论在数分钟内出现。
 - [ ] 单一聚合必需检查在每个 PR 上都有结果；纯文档改动走快速路径但仍通过同一聚合检查。

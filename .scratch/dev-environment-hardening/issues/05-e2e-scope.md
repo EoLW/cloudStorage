@@ -4,7 +4,7 @@
 
 **Blocked by:** 02, 03
 
-**Status:** ready-for-agent
+Status: ready-for-agent
 
 - [ ] 给出变更路径清单时，输出确定的「必须跑的 E2E 段落列表」或「不需要」。
 - [ ] 上传与数据面、认证、分享、WebDAV、文件、后台任务、存储管理、测试基建各自映射到正确段落。

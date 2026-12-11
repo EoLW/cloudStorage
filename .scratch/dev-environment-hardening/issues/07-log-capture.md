@@ -4,7 +4,7 @@
 
 **Blocked by:** 02, 03
 
-**Status:** ready-for-agent
+Status: ready-for-agent
 
 - [ ] 开发服务启动后输出同时写入固定日志文件，行首带服务前缀，可回看完整输出。
 - [ ] E2E 运行输出写入固定日志文件；失败时终端末尾打印日志路径。

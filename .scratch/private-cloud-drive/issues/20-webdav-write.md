@@ -4,7 +4,7 @@
 
 **Blocked by:** 10（实现回收站与恢复冲突处理）、17（实现配额与并发配置）、19（提供只读 WebDAV 挂载）
 
-**Status:** resolved
+Status: resolved
 
 - [ ] `MKCOL`、`PUT`、`DELETE`、`COPY` 和 `MOVE` 能完成且网页端立即看到结果。
 - [ ] WebDAV 覆盖先把旧对象移入回收站，非法移动和重名按领域规则处理。

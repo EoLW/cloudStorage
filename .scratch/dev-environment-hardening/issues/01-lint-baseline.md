@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+Status: ready-for-agent
 
 - [ ] 一次完整只读 lint 在全仓零诊断通过，且不再检查生成的类型文件。
 - [ ] 仓库内行尾统一；Windows 检出不再产生整文件格式差异。

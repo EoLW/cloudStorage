@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** resolved
+Status: resolved
 
 - [ ] 测试可直接向应用发送请求并验证现有健康检查，无需启动真实网络端口。
 - [ ] 数据库、存储、队列、认证和邮件依赖可在测试中替换为隔离实现。

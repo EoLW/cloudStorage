@@ -4,7 +4,7 @@
 
 **Blocked by:** 01（建立可测试的应用组合根）
 
-**Status:** resolved
+Status: resolved
 
 - [ ] 首次安装创建本地连接、`storage` 根目录和 `endmyworld / 12345678 / cyx.emw@qq.com` 创始人。
 - [ ] 创始人被标记为必须首次修改密码，已有管理员时不会重复创建或覆盖。

@@ -4,7 +4,7 @@
 
 **Blocked by:** 05
 
-**Status:** ready-for-agent
+Status: ready-for-agent
 
 - [ ] 需要 E2E 的改动在真实 E2E 通过前保持未通过状态、无法合并；不需要时该检查直接通过。
 - [ ] CI 自动在真实栈（Web、API、后台进程、数据库、缓存）上触发映射段落，成功后在同一提交回写通过状态。

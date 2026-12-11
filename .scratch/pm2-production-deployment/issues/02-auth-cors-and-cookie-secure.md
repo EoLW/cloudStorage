@@ -4,7 +4,7 @@
 
 **Blocked by:** 01: 单一根目录 `.env`、动态 `STORAGE_ROOT` 与环境 Schema 收敛
 
-**Status:** ready-for-agent
+Status: ready-for-agent
 
 - [ ] `BETTER_AUTH_URL` 从环境 Schema、服务端配置与构建管线中移除；直接请求旧认证路径返回 404，登录、登出、会话查询与改密等认证流程继续通过 oRPC 正常工作。
 - [ ] `CORS_ORIGIN` 未配置或设为 `*` 时，携带任意 `Origin` 的跨来源请求均返回对应 `Origin` 回显与 `Access-Control-Allow-Credentials: true`，且认证请求不被可信来源校验拦截。
