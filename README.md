@@ -60,11 +60,18 @@ bun run setup -- admin:password <username>
 ## 开发
 
 ```bash
-bun run dev          # Web :3001 + API :3000
-bun run dev:worker   # BullMQ Worker（上传后处理、ZIP、邮件、缩略图、同步、清理）
+bun run dev              # Web :3001 + API :3000 + BullMQ Worker（输出落盘）
+bun run dev --dry-run    # 只打印将启动的命令与日志路径
+bun run dev:web          # 只启动 Web（turbo，不落盘）
+bun run dev:server       # 只启动 API（turbo，不落盘）
+bun run dev:worker       # 只启动 BullMQ Worker（turbo，不落盘）
 ```
 
 Web 页面位于 http://localhost:3001，API 与 OpenAPI 页面位于 http://localhost:3000/api-reference，健康检查为 http://localhost:3000/health。
+
+`bun run dev` 会分别启动 Web、API 与 Worker（读取各 workspace 的真实开发脚本，不经过 turbo TUI），每个进程的输出同时转发终端并按行首前缀写入日志文件：`dev-web.log`、`dev-server.log`、`dev-worker.log`。Ctrl+C 会优雅结束全部子进程。
+
+日志目录默认是测试临时目录下的 `cloudstorage-logs`（Windows 即 `D:\tmp\cloudstorage-logs`），可用环境变量 `CLOUDSTORAGE_LOG_DIR` 覆盖；同一次运行里多个服务并发写文件也按行追加、不互相截断。
 
 ## 生产部署
 
@@ -109,9 +116,11 @@ bun run check        # 兼容别名，等同 lint:fix，会写入文件
 - `bun run verify:e2e -- 03-upload 04-share`：先做重预检（数据库、Redis、端口 3000/3001、API `/health`、Web 首页、BullMQ Worker 在线），再运行 `tests/e2e/<段落ID>.spec.ts`；`--all` 运行全部段落，`--` 之后的参数透传给 Playwright。需要先启动 Web、API 与 Worker。
 - `bun run doctor`：一次报告运行时版本、环境变量必填项、数据库、缓存、端口、迁移与 Playwright 浏览器状态；每项给出 OK/警告/失败与修复命令，关键项缺失时退出码为 1，但始终打印全部检查项。
 
+- 日志与失败诊断：`bun run test:e2e`（以及 `bun run verify:e2e`）的 Playwright 输出同时写入 `e2e.log`，行首带 `[e2e] ` 前缀；E2E 失败时终端末尾打印日志绝对路径，退出码原样透传。日志目录与开发服务共用同一约定（`CLOUDSTORAGE_LOG_DIR` 覆盖，默认测试临时目录下的 `cloudstorage-logs`）。
+
 E2E 会重置测试数据库中的文件空间与创始人密码（`E2eReset12345`），并自动完成首登改密流程，请勿对生产数据库运行。
 
-CI 在 PR 上运行 `.github/workflows/verify.yml`，其中聚合 job `verify` 是唯一必需检查（纯文档改动走快速路径）；`.github/workflows/security.yml` 负责依赖审计、锁文件漂移、密钥扫描、工作流静态检查与 CodeQL。
+CI 在 PR 上运行 `.github/workflows/verify.yml`，其中聚合 job `verify` 是唯一必需检查（纯文档改动走快速路径）；`.github/workflows/security.yml` 负责依赖审计、锁文件漂移、密钥扫描、工作流静态检查与 CodeQL。 `.github/workflows/verify.yml` 的单元测试 job 把 `CLOUDSTORAGE_LOG_DIR` 设为 `test-results/logs`，运行结束后以 `if: always()` 上传日志 artifact（没有日志文件时忽略）。
 
 ## 目录结构
 

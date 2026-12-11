@@ -11,7 +11,7 @@
 ## 快速开始
 
 - 使用 Bun 1.4.5 和根目录的 `bun.lock`，依赖命令统一使用 `bun install`。
-- `bun run dev` 同时启动 Web 与 API；Web 位于 `http://localhost:3001`，API 位于 `http://localhost:3000`。
+- `bun run dev` 同时启动 Web、API 与 BullMQ Worker 三个开发进程（入口 `scripts/dev.ts`），输出按 `[web]`/`[server]`/`[worker]` 前缀落盘到日志目录；只需看 Web 与 API 时也可用 `turbo` 的 `dev:web`/`dev:server`。
 - BullMQ 后台任务使用独立 Worker 进程：`bun run dev:worker`；涉及邮件、ZIP、缩略图、同步或清理时必须同时启动。
 - 只开发一个应用时使用 `bun run dev:web` 或 `bun run dev:server`。
 - 安装与管理员密码重置使用 `bun run setup -- install` / `bun run setup -- admin:password <username>`，入口为 `cli.sh`、`cli.ps1` 或 `bun run setup`。
@@ -33,6 +33,7 @@
 - `bun run check`：兼容旧用法的别名，等同 `lint:fix`，会写入文件。
 - `bun run prepare`：把仓库内 `.githooks` 设为 git 钩子目录；`bun install` 会自动执行，无 git 仓库或 CI 环境静默跳过。`pre-commit` 对暂存文件运行 Biome 并重新暂存，可用 `git commit --no-verify` 绕过，CI 是最终守卫。
 - CI：`.github/workflows/verify.yml` 的聚合检查 `verify` 是唯一必需检查（纯文档改动走快速路径，跳过视为通过）；`.github/workflows/security.yml` 运行依赖审计、锁文件漂移、密钥扫描、actionlint、CodeQL 与提示式 knip。
+- 日志：`bun run dev` 与 `bun run test:e2e` 的输出同时写入固定日志目录（默认 `<测试临时目录>/cloudstorage-logs`，Windows 即 `D:\tmp\cloudstorage-logs`，可用 `CLOUDSTORAGE_LOG_DIR` 覆盖）；文件为 `dev-web.log`、`dev-server.log`、`dev-worker.log`、`e2e.log`，行首带 `[web]`/`[server]`/`[worker]`/`[e2e]` 前缀，失败时终端末尾打印日志绝对路径。CI 把目录设为 `test-results/logs` 并以 `if: always()` 上传 artifact。需要落盘的新脚本复用 `scripts/lib/logs.ts` 与 `scripts/log-capture.ts` 的进程接缝。
 - 涉及运行时行为时，除类型检查和构建外，还要启动对应应用并验证真实入口。
 
 ## 架构边界

@@ -287,6 +287,21 @@ describe("verify.yml 聚合检查契约", () => {
 			expect(step.with?.["bun-version"]).toBe("1.4.5");
 		}
 	});
+
+	it("单元测试日志写入 test-results/logs 并始终上传 artifact", () => {
+		const unit = jobsOf(verify).unit;
+		expect(unit?.env?.CLOUDSTORAGE_LOG_DIR).toBe(
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions 表达式必须原样保留
+			"${{ github.workspace }}/test-results/logs",
+		);
+		const upload = stepsOf(verify, "unit").find((step) =>
+			step.uses?.startsWith("actions/upload-artifact"),
+		);
+		expect(upload, "unit 缺少日志 artifact 上传").toBeTruthy();
+		expect(upload?.if).toBe("always()");
+		expect(upload?.with?.path).toBe("test-results/logs");
+		expect(upload?.with?.["if-no-files-found"]).toBe("ignore");
+	});
 });
 
 describe("security.yml 供应链检查契约", () => {
