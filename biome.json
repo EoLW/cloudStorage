@@ -28,7 +28,13 @@
 			"!**/.source",
 			"!**/convex/_generated",
 			"!**/src/env.ts",
-			"!**/next-env.d.ts"
+			"!**/next-env.d.ts",
+			"!test-results",
+			"!playwright-report",
+			"!blob-report",
+			"!coverage",
+			"!apps/server/storage",
+			"!assets"
 		]
 	},
 	"formatter": {
