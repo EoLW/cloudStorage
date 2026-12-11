@@ -1,11 +1,10 @@
 #!/bin/sh
 # 提交前钩子：只格式化本次暂存的文件，避免全仓格式噪音。
 #
+# - 暂存区包含 .scratch/ 变更时先运行工单检查（bun run tracker:check），失败即拒绝提交；
 # - 对暂存文件运行 Biome 自动修复，并把修复后的文件重新加入暂存区；
-# - 可用 git commit --no-verify 绕过；CI 的只读 lint 是最终守卫；
+# - 可用 git commit --no-verify 绕过；CI 的只读 lint 与 verify 是最终守卫；
 # - 由 scripts/install-hooks.ts（bun install 的 prepare 阶段）设置 core.hooksPath 启用。
-#
-# TODO（工单 04）：暂存区包含 .scratch/ 变更时，在此插入 bun run tracker:check。
 
 set -eu
 
@@ -15,8 +14,14 @@ if [ -z "$staged_files" ]; then
 fi
 
 if ! command -v bun >/dev/null 2>&1; then
-	echo "pre-commit: 未找到 bun，跳过 Biome 自动修复（CI 仍是最终守卫）" >&2
+	echo "pre-commit: 未找到 bun，跳过 Biome 自动修复与工单检查（CI 仍是最终守卫）" >&2
 	exit 0
+fi
+
+# 工单检查读取工作区文件；失败时立刻退出，不让违规进入提交。
+if printf '%s\n' "$staged_files" | grep -q '^\.scratch/'; then
+	echo "pre-commit: 检测到 .scratch/ 变更，运行工单检查（bun run tracker:check）" >&2
+	bun run tracker:check
 fi
 
 bunx biome check --write --staged --no-errors-on-unmatched
