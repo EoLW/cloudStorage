@@ -43,6 +43,7 @@
 		"verify": "bun scripts/verify.ts",
 		"verify:e2e": "bun scripts/verify-e2e.ts",
 		"doctor": "bun scripts/doctor.ts",
+		"worktree:bootstrap": "bun scripts/worktree.ts",
 		"db:push": "turbo run db:push -F @cloudstorage/db --",
 		"db:studio": "turbo run db:studio -F @cloudstorage/db --",
 		"db:generate": "turbo run db:generate -F @cloudstorage/db --",
