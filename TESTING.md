@@ -141,13 +141,18 @@ bun run verify:e2e -- 01-auth -- --grep 登录
   `in_progress` / `queued` 检查置为 neutral，避免被取消的旧运行永久挂起。
 - 手动兜底：`gh workflow run e2e.yml --ref <分支> -f sha=<提交> -f segments=<段落或 all>`；
   自动触发失败时证据门回写 failure 并打印该命令。
-- fork PR 没有 `checks: write` / `actions: write`，无法自动写入证据门，需要维护者把分支推送到本仓库后重跑。
+- **fork PR（当前不做自动门禁）**：fork PR 的 `GITHUB_TOKEN` 是只读的，没有 `checks: write` / `actions: write`，
+  证据门无法创建或回写 `e2e-evidence`，该 PR 会保持未通过。需要时按以下步骤处理：
+  1. `git fetch https://github.com/<fork-owner>/cloudStorage.git <headRefName>`，取回 fork 的提交；
+  2. 推送到本仓库的 `review/pr-<编号>` 分支，用该分支向目标分支开内部 PR（同一提交，保留原作者信息）；
+  3. 内部 PR 上正常运行 `verify` 与 `e2e-evidence`，通过后合并，并在原 fork PR 评论原因后关闭。
+     贡献者更新提交时重复第 1–2 步，并用 `git push --force-with-lease` 更新内部署分支。
 
 E2E 运行策略：本地 `retries: 0`（让时序 flake 暴露），CI 为 `retries: 1` 并保留 trace、截图与 JSON/HTML 报告；
 任何运行都上传 `test-results/**`、`playwright-report/**` 作为 artifact。夜间 `.github/workflows/nightly-e2e.yml`
 每天 UTC 18:00（北京 02:00）全量运行，失败自动创建带运行链接、artifact 名称与日志尾部的 `needs-triage` issue。
 
-仓库所有者需要在分支保护中把聚合检查 `verify` 与 `e2e-evidence` 设为 required，门禁才会真正阻断合并。
+仓库的 `main` 分支规则集已把 `verify` 与 `e2e-evidence` 设为 required（仅默认分支；功能分支与集成分支不受必需检查约束），门禁会真正阻断合并。
 E2E 会重置测试数据库中的文件空间与创始人密码（重置为 `E2eReset12345`），**禁止对生产数据库运行**。
 
 ## 冒烟命令
