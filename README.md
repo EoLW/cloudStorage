@@ -100,7 +100,7 @@ pm2 start ecosystem.config.cjs
 完整的测试说明（测试栈启动、命令语义、E2E 段落与证据门、冒烟、日志、跨平台注意）见 [TESTING.md](./TESTING.md)。
 
 ```bash
-bun run verify       # 一条命令：轻预检 + 只读 lint + 类型检查 + 单测 + 构建
+bun run verify       # 一条命令：轻预检 + 工单检查 + 只读 lint + 类型检查 + 单测 + 构建 + 文档链接
 bun run verify:e2e   # 重预检后运行指定 E2E 段落（需先启动 Web/API/Worker）
 bun run e2e:scope    # 按变更路径判定必须运行的 E2E 段落（none / subset / all）
 bun run doctor       # 环境自检：运行时、环境变量、数据库、缓存、端口、迁移、浏览器
@@ -115,7 +115,7 @@ bun run check        # 兼容别名，等同 lint:fix，会写入文件
 
 `bun run lint` 是 CI 使用的只读检查；`lint:fix` 与 `check` 会写入文件，交付前检查它们产生的改动。
 
-- `bun run verify`：验证链唯一入口。**需要 PostgreSQL 可用且迁移已应用**（缺迁移先运行 `bun run db:migrate`）；开始前做只读轻预检，缺数据库/迁移时直接打印修复命令。它**不启动服务、不重置数据**，按「只读 lint → 类型检查 → 单测 → 构建」顺序执行并输出每步 OK/FAIL 与耗时，失败时退出码为 1。
+- `bun run verify`：验证链唯一入口。**需要 PostgreSQL 可用且迁移已应用**（缺迁移先运行 `bun run db:migrate`）；开始前做只读轻预检，缺数据库/迁移时直接打印修复命令。它**不启动服务、不重置数据**，按「工单检查 → 只读 lint → 类型检查 → 单测 → 构建 → 文档链接」顺序执行并输出每步 OK/FAIL 与耗时，失败时退出码为 1。
 - `bun run verify:e2e -- 03-upload 04-share`：先做重预检（数据库、Redis、端口 3000/3001、API `/health`、Web 首页、BullMQ Worker 在线），再运行 `tests/e2e/<段落ID>.spec.ts`；`--all` 运行全部段落，`--` 之后的参数透传给 Playwright。需要先启动 Web、API 与 Worker。
 - `bun run doctor`：一次报告运行时版本、环境变量必填项、数据库、缓存、端口、迁移与 Playwright 浏览器状态；每项给出 OK/警告/失败与修复命令，关键项缺失时退出码为 1，但始终打印全部检查项。
 
@@ -123,7 +123,7 @@ bun run check        # 兼容别名，等同 lint:fix，会写入文件
 
 E2E 会重置测试数据库中的文件空间与创始人密码（`E2eReset12345`），并自动完成首登改密流程，请勿对生产数据库运行。
 
-CI 在 PR 上运行 `.github/workflows/verify.yml`，其中聚合 job `verify` 是必需检查（纯文档改动走快速路径）；`.github/workflows/security.yml` 负责依赖审计、锁文件漂移、密钥扫描、工作流静态检查与 CodeQL。 `.github/workflows/verify.yml` 的单元测试 job 把 `CLOUDSTORAGE_LOG_DIR` 设为 `test-results/logs`，运行结束后以 `if: always()` 上传日志 artifact（没有日志文件时忽略）。
+CI 在 PR 上运行 `.github/workflows/verify.yml`，其中聚合 job `verify` 是必需检查（纯文档改动走快速路径）；`.github/workflows/security.yml` 负责依赖审计、锁文件漂移、密钥扫描、工作流静态检查与 CodeQL。 `.github/workflows/verify.yml` 的验证链 job 运行与本地相同的 `bun run verify`，把 `CLOUDSTORAGE_LOG_DIR` 设为 `test-results/logs`，运行结束后以 `if: always()` 上传日志 artifact（没有日志文件时忽略）。
 
 ### E2E 证据门
 

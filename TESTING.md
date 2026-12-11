@@ -56,7 +56,9 @@ bun run dev
 Vitest、Playwright 与测试脚本统一使用测试临时目录：Windows 默认 `D:\tmp`，由根目录 `test-temp.ts` 解析；
 其他平台保持系统默认。不要手工在命令前设置 `TMP` / `TEMP`，需要换目录时设置 `CLOUDSTORAGE_TEST_TMP`；
 Playwright 由 `scripts/run-playwright.ts` 在启动子进程前设置 `TMP` / `TEMP` / `TMPDIR`。
-所有根脚本都支持用 `CLOUDSTORAGE_ROOT` 覆盖仓库根目录（测试 fixture 依赖这个接缝）。
+工具脚本通过 `scripts/lib/env.ts` 的 `resolveRootDir()` 解析仓库根目录：优先 `CLOUDSTORAGE_ROOT`，
+默认当前工作目录（测试 fixture 依赖这个接缝）；`run-playwright.ts` 与 `log-capture.ts` 仍按 `process.cwd()`
+启动子进程，需要在仓库根运行。
 
 ## 命令总表
 
@@ -116,12 +118,14 @@ bun run verify:e2e -- 01-auth -- --grep 登录
 
 `scripts/lib/e2e-scope-map.ts` 是「路径 → 段落」映射的**唯一数据源**：
 
-- 上传数据面/分片/清理 → `03-upload`、`08-domain-free-proxy`、`10-upload-recovery`；
+- 上传数据面/分片 → `03-upload`、`08-domain-free-proxy`、`10-upload-recovery`；
+  上传清理（`packages/api/src/uploads/cleanup.ts`）同时命中 `03-upload`、`05-archive`、`10-upload-recovery`；
 - 认证与一次性验证码 → `01-auth`、`09-otp-flows`；分享 → `04-share`；WebDAV → `06-webdav`；
 - 文件与回收站 → `02-files`；后台任务 → `05-archive`；存储适配器与管理页 → `07-admin-storage`；
 - 测试基建与配置（`tests/e2e/**`、`playwright.config.ts`、E2E 工作流等）→ 全部段落；
 - 纯文档与议题目录（`.md`、`docs/**`、`.scratch/**`）→ 不需要 E2E；
-- 未匹配的 `apps/**`、`packages/**` 源路径一律落到**全量**兜底（安全兜底，漏测必须是响亮的）。
+- **任何未命中显式规则的路径一律落到全量兜底**（安全兜底，漏测必须是响亮的）；
+  只有明确的文档/议题目录（`.md`、`docs/**`、`.scratch/**`、`LICENSE*`）不要求 E2E。
 
 映射完整性由 `tests/tools/e2e-scope.test.ts` 守住：枚举仓库树与 `tests/e2e/*.spec.ts`，
 新增段落或新增应用/包目录不会被静默漏掉。PR 上的 `e2e-scope` job 只写摘要，不阻断合并。
@@ -133,7 +137,8 @@ bun run verify:e2e -- 01-auth -- --grep 登录
 - 不需要 E2E：直接创建 `success` 的 `e2e-evidence`，PR 可合并。
 - 需要 E2E：创建 pending 检查并触发 `.github/workflows/e2e.yml`，在真实栈（PostgreSQL、Redis、Web、API、Worker）
   上运行映射出的段落；成功后在同一提交回写 success，失败/取消回写 failure，并在证据里附带运行链接与 artifact 名称。
-- 新提交会重新判定并触发，旧提交上的证据自动失效。
+- 新提交会重新判定并触发，旧提交上的证据自动失效；创建新检查前会把同一 SHA 上遗留的
+  `in_progress` / `queued` 检查置为 neutral，避免被取消的旧运行永久挂起。
 - 手动兜底：`gh workflow run e2e.yml --ref <分支> -f sha=<提交> -f segments=<段落或 all>`；
   自动触发失败时证据门回写 failure 并打印该命令。
 - fork PR 没有 `checks: write` / `actions: write`，无法自动写入证据门，需要维护者把分支推送到本仓库后重跑。
@@ -190,6 +195,9 @@ CI 把 `CLOUDSTORAGE_LOG_DIR` 设为 `test-results/logs` 并以 `if: always()` �
   本机 git 全局 `core.autocrlf=true` 时也不会产生整文件行尾 diff；发现整仓格式差异先检查 `.gitattributes` 是否生效。
 - **命令**：文档命令以 bash 形式给出；Windows PowerShell 下用 `;` 代替 `&&`、`$env:NAME=` 代替 `export NAME=`。
   仓库脚本一律用 Node/Bun API 或 `spawn` 数组参数，不依赖 shell 拼接，因此两个平台走同一入口。
+- **受限沙箱的验证兜底**：`verify` 默认严格按 turbo 执行，任何失败都如实失败；只在受限环境（如 DSH 沙箱）
+  确认 turbo 无法写工作树时，才设置 `CLOUDSTORAGE_VERIFY_ALLOW_FALLBACK=1` 启用逐工作区等价兜底，
+  输出会明确提示该开关；不设置时不会自动兜底。
 - **临时目录**：Windows 默认 `D:\tmp`（避免用户 Temp 目录的 ACL 拒绝）；不要手工设置 `TMP` / `TEMP`，
   需要换目录用 `CLOUDSTORAGE_TEST_TMP`。
 - **路径**：脚本与测试使用 `node:path` 处理分隔符；需要传给 git 的仓库相对路径统一用正斜杠。
