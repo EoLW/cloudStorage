@@ -37,11 +37,11 @@ jobs:
         with:
           bun-version: "1.4.5"
       # 已知基线：xlsx@0.18.5 有 2 个 high 告警（GHSA-4r6h-8v6p-xvw6、GHSA-5pgg-2g8v-p4x9）。
-      # SheetJS 新版本不在 npm registry，需要单独的依赖升级工单；本 job 仍按高危阻断，
-      # 用于让既有与新增风险都可见（verify 才是唯一必需检查）。
-      - name: 依赖漏洞扫描（高危及以上阻断）
+      # SheetJS 新版本不在 npm registry，升级另开工单处理；这里显式 ignore 这两条已知基线，
+      # 其余 high 及以上一律阻断（verify 才是唯一必需检查）。
+      - name: 依赖漏洞扫描（高危及以上阻断，忽略 xlsx 已知基线）
         shell: bash
-        run: bun audit --audit-level=high
+        run: bun audit --audit-level=high --ignore=GHSA-4r6h-8v6p-xvw6 --ignore=GHSA-5pgg-2g8v-p4x9
 
   lockfile:
     name: 锁文件漂移检查
@@ -151,4 +151,5 @@ jobs:
         run: bun install --frozen-lockfile
       - name: 死代码与未用依赖报告
         shell: bash
-        run: bunx knip
+        # 固定版本，避免上游发布导致报告结果漂移。
+        run: bunx knip@6.54.0

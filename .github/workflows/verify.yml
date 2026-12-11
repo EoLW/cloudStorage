@@ -1,7 +1,9 @@
 name: Verify
 
 # 唯一必需检查：聚合 job 「verify」。
+# - 代码改动在单个 verification job 里运行与本地完全相同的 `bun run verify`。
 # - 纯文档改动（.md / docs/ / .scratch/ / LICENSE）只跑 changes，代码 job 被跳过，聚合仍通过。
+# - windows job 只跑 lint/check-types/build，不连数据库，暴露行尾与路径回归。
 # - 任一上游 job failure/cancelled 时聚合失败。
 # - 所有环境值都是固定占位值，不引用任何 secrets。
 
@@ -75,57 +77,12 @@ jobs:
           set -euo pipefail
           bun scripts/e2e-scope.ts --base "$BASE_REF" --github-output | tee -a "$GITHUB_STEP_SUMMARY"
 
-  static:
-    name: 静态检查与构建
+  verification:
+    name: 验证链（与本地相同）
     if: needs.changes.outputs.code == 'true'
     needs: changes
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v7
-      - name: 安装 Bun 1.4.5
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.5"
-      - name: 缓存 Bun 安装缓存与构建产物
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.bun/install/cache
-            .turbo
-            apps/web/.next/cache
-          key: bun-${{ runner.os }}-static-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-static-
-      - name: 写入占位 .env
-        shell: bash
-        run: |
-          cat > .env <<EOF
-          DATABASE_URL=$CLOUDSTORAGE_CI_DATABASE_URL
-          REDIS_URL=$CLOUDSTORAGE_CI_REDIS_URL
-          BETTER_AUTH_SECRET=$CLOUDSTORAGE_CI_BETTER_AUTH_SECRET
-          STORAGE_ENCRYPTION_KEY=$CLOUDSTORAGE_CI_STORAGE_ENCRYPTION_KEY
-          EOF
-      - name: 安装依赖
-        shell: bash
-        run: bun install --frozen-lockfile
-      - name: 只读 lint
-        shell: bash
-        run: bun run lint
-      - name: 类型检查
-        shell: bash
-        run: bun run check-types
-      - name: 构建
-        shell: bash
-        run: bun run build
-
-  unit:
-    name: 单元测试（真实 PostgreSQL）
-    if: needs.changes.outputs.code == 'true'
-    needs: changes
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CLOUDSTORAGE_LOG_DIR: ${{ github.workspace }}/test-results/logs
     services:
@@ -156,9 +113,9 @@ jobs:
             ~/.bun/install/cache
             .turbo
             apps/web/.next/cache
-          key: bun-${{ runner.os }}-unit-${{ hashFiles('bun.lock') }}
+          key: bun-${{ runner.os }}-verification-${{ hashFiles('bun.lock') }}
           restore-keys: |
-            bun-${{ runner.os }}-unit-
+            bun-${{ runner.os }}-verification-
       - name: 写入占位 .env
         shell: bash
         run: |
@@ -174,15 +131,15 @@ jobs:
       - name: 应用数据库迁移
         shell: bash
         run: bun run db:migrate
-      - name: 单元测试
+      - name: 运行根验证命令（与本地同一条）
         shell: bash
-        run: bun run test
+        run: bun run verify
       - name: 上传测试日志
         if: always()
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: unit-test-logs
+          name: verification-test-logs
           path: test-results/logs
           if-no-files-found: ignore
           retention-days: 7
@@ -235,7 +192,7 @@ jobs:
   verify:
     name: verify
     if: always()
-    needs: [changes, static, unit, windows]
+    needs: [changes, verification, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -243,14 +200,13 @@ jobs:
         shell: bash
         env:
           CHANGES: ${{ needs.changes.result }}
-          STATIC: ${{ needs.static.result }}
-          UNIT: ${{ needs.unit.result }}
+          VERIFICATION: ${{ needs.verification.result }}
           WINDOWS: ${{ needs.windows.result }}
         run: |
           set -euo pipefail
-          echo "changes=$CHANGES static=$STATIC unit=$UNIT windows=$WINDOWS"
+          echo "changes=$CHANGES verification=$VERIFICATION windows=$WINDOWS"
           failed=0
-          for result in "$CHANGES" "$STATIC" "$UNIT" "$WINDOWS"; do
+          for result in "$CHANGES" "$VERIFICATION" "$WINDOWS"; do
             case "$result" in
               success)
                 ;;
