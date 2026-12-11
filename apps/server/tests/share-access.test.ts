@@ -180,7 +180,11 @@ describe.skipIf(!databaseUrl)("分享链接实时授权深模块（ShareAccess�
 			.from(shareLinks)
 			.where(eq(shareLinks.id, shareId))
 			.limit(1);
-		return rows[0]!;
+		const row = rows[0];
+		if (!row) {
+			throw new Error(`分享记录 ${shareId} 不存在`);
+		}
+		return row;
 	}
 
 	beforeAll(() => {

@@ -243,6 +243,7 @@ export function PreviewDialog({
 								</div>
 							) : (
 								<div className={styles.mediaWrap}>
+									{/* biome-ignore lint/performance/noImgElement: 预览图来自跨源且依赖会话 Cookie 的数据面接口，next/image 优化器无法携带凭据获取 */}
 									<img
 										alt={node.name}
 										className={styles.image}

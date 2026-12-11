@@ -247,7 +247,7 @@ async function main(): Promise<void> {
 			items: { id: string; isDefault: boolean; hasSecret: boolean }[];
 		}>("storage/list", {});
 		const s3Item = list.items.find((item) => item.id === connectionId);
-		if (!s3Item || !s3Item.hasSecret) throw new Error("连接信息未正确保存凭据");
+		if (!s3Item?.hasSecret) throw new Error("连接信息未正确保存凭据");
 		step("连接列表中凭据已加密保存且不回显明文");
 
 		const switched = await rpc<{

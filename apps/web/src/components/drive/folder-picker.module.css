@@ -23,13 +23,13 @@
 	cursor: pointer;
 }
 
-.row:hover:not(:disabled) {
-	background: var(--default);
-}
-
 .row:disabled {
 	opacity: 0.45;
 	cursor: not-allowed;
+}
+
+.row:hover:not(:disabled) {
+	background: var(--default);
 }
 
 .row small {

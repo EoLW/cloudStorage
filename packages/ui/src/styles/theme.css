@@ -204,10 +204,12 @@
 	*,
 	*::before,
 	*::after {
+		/* biome-ignore-start lint/complexity/noImportantStyles: prefers-reduced-motion 的全局降级必须压过任意选择器与内联样式提供的动效 */
 		animation-duration: 0.001ms !important;
 		animation-iteration-count: 1 !important;
 		transition-duration: 0.001ms !important;
 		scroll-behavior: auto !important;
+		/* biome-ignore-end lint/complexity/noImportantStyles: 恢复默认优先级 */
 	}
 }
 

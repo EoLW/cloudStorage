@@ -133,7 +133,7 @@ async function main(): Promise<void> {
 	const originalFounder = afterTransfer.items.find(
 		(item) => item.id !== created.id,
 	);
-	if (!originalFounder || originalFounder.role !== "admin") {
+	if (originalFounder?.role !== "admin") {
 		throw new Error("原创始人未降级");
 	}
 	step("转移后角色正确，原创始人降级为普通管理员");
