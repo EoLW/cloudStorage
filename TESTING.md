@@ -135,13 +135,15 @@ bun run verify:e2e -- 01-auth -- --grep 登录
 `e2e-evidence` 是 PR 上的硬**门禁**（`.github/workflows/e2e-evidence.yml`，不加路径过滤）：
 
 - 不需要 E2E：直接创建 `success` 的 `e2e-evidence`，PR 可合并。
-- 需要 E2E：创建 pending 检查并触发 `.github/workflows/e2e.yml`，在真实栈（PostgreSQL、Redis、Web、API、Worker）
-  上运行映射出的段落；成功后在同一提交回写 success，失败/取消回写 failure，并在证据里附带运行链接与 artifact 名称。
-- 新提交会重新判定并触发，旧提交上的证据自动失效；创建新检查前会把同一 SHA 上遗留的
-  `in_progress` / `queued` 检查置为 neutral，避免被取消的旧运行永久挂起。
-- 手动兜底：`gh workflow run e2e.yml --ref <分支> -f sha=<提交> -f segments=<段落或 all>`；
-  自动触发失败时证据门回写 failure 并打印该命令。
-- **fork PR（当前不做自动门禁）**：fork PR 的 `GITHUB_TOKEN` 是只读的，没有 `checks: write` / `actions: write`，
+- 需要 E2E：先创建 pending 检查，再以**本地复用工作流**（`uses: ./.github/workflows/e2e.yml`）在同一个
+  workflow run 里跑真实栈（PostgreSQL、Redis、Web、API、Worker）；`e2e.yml` 的只写 `report` job 在同一提交
+  回写 success/failure，并附带运行链接与 artifact 名称。
+- 复用工作流不依赖默认分支上已存在 `e2e.yml`，所以首次引入证据门的 PR 也能自举；也不存在令牌触发的递归运行。
+- 新提交会重新判定并运行，旧提交上的证据自动失效；创建新检查前会把同一 SHA 上遗留的
+  `in_progress` / `queued` 检查置为 neutral；复用工作流异常结束时 `finalize` job 会把未完成的检查置为 failure。
+- 手动兜底（`e2e.yml` 合入 `main` 后可用）：`gh workflow run e2e.yml --ref <分支> -f sha=<提交> -f segments=<段落或 all>`；
+  `workflow_dispatch` 要求工作流已存在于默认分支，因此首次 PR 期间不能依赖这条命令。
+- **fork PR（当前不做自动门禁）**：fork PR 的 `GITHUB_TOKEN` 是只读的，没有 `checks: write`，
   证据门无法创建或回写 `e2e-evidence`，该 PR 会保持未通过。需要时按以下步骤处理：
   1. `git fetch https://github.com/<fork-owner>/cloudStorage.git <headRefName>`，取回 fork 的提交；
   2. 推送到本仓库的 `review/pr-<编号>` 分支，用该分支向目标分支开内部 PR（同一提交，保留原作者信息）；

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+	findStep,
 	indexOfStepContaining,
 	jobsOf,
 	loadWorkflow,
@@ -301,7 +302,11 @@ describe("security.yml 供应链检查契约", () => {
 	it("knip 只作提示、不阻断合并，并固定版本", () => {
 		const knip = jobsOf(security).knip;
 		expect(knip).toBeTruthy();
-		expect(knip?.["continue-on-error"]).toBe(true);
+		// 结论只提示：报告步骤允许失败，job 本身保持成功，避免 PR 上出现红色失败检查。
+		const reportStep = findStep(stepsOf(security, "knip"), (step) =>
+			(step.run ?? "").includes("bunx knip"),
+		);
+		expect(reportStep?.["continue-on-error"]).toBe(true);
 		expect(runCommands(stepsOf(security, "knip"))).toContain(
 			"bunx knip@6.54.0",
 		);

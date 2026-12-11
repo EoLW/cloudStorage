@@ -1,7 +1,8 @@
 name: E2E
 
 # 真实栈 E2E：PostgreSQL + Redis service，Web / API / Worker 真实进程。
-# 触发方式：e2e-evidence.yml 通过 gh workflow run 自动触发；也可手动兜底。
+# 触发方式：e2e-evidence.yml 以本地复用工作流（uses）调用；也可在 main 上手动 workflow_dispatch 兜底。
+# 权限最小化：跑测试的 e2e job 只读；回写检查的 report job 只有 checks: write 且不检出代码。
 # 结束时（无论成败）在 inputs.sha 上回写固定名称 e2e-evidence 的 check run：
 # 有 check_run_id 时 PATCH 已有检查，否则在该 sha 上新建。
 # 所有环境值都是固定占位值，不引用 secrets。
@@ -44,11 +45,6 @@ on:
         required: false
         type: string
 
-permissions:
-  contents: read
-  actions: read
-  checks: write
-
 concurrency:
   group: e2e-${{ inputs.sha }}-${{ inputs.segments }}
   cancel-in-progress: true
@@ -68,6 +64,9 @@ jobs:
     name: 真实栈 E2E
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # 只读：checkout 的代码不受信任，本 job 不持有任何写权限。
+    permissions:
+      contents: read
     services:
       postgres:
         image: postgres:17-alpine
@@ -96,20 +95,11 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha }}
+          persist-credentials: false
       - name: 安装 Bun 1.4.5
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.5"
-      - name: 缓存 Bun 安装缓存与构建产物
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.bun/install/cache
-            .turbo
-            apps/web/.next/cache
-          key: bun-${{ runner.os }}-e2e-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-e2e-
       - name: 写入占位 .env
         shell: bash
         run: |
@@ -162,7 +152,6 @@ jobs:
           done
           echo "API 与 Web 已就绪"
       - name: 运行映射出的 E2E 段落
-        id: e2e
         shell: bash
         env:
           SEGMENTS: ${{ inputs.segments }}
@@ -198,21 +187,31 @@ jobs:
             playwright-report/**
           if-no-files-found: ignore
           retention-days: 14
+
+  report:
+    name: 回写证据门结论
+    needs: e2e
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # 只写检查，不检出任何代码。
+    permissions:
+      checks: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      SHA: ${{ inputs.sha }}
+      SEGMENTS: ${{ inputs.segments }}
+      CHECK_RUN_ID: ${{ inputs.check_run_id }}
+      PR_NUMBER: ${{ inputs.pr_number }}
+      E2E_RESULT: ${{ needs.e2e.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
       - name: 回写 e2e-evidence 检查结论
-        if: always()
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ inputs.sha }}
-          SEGMENTS: ${{ inputs.segments }}
-          CHECK_RUN_ID: ${{ inputs.check_run_id }}
-          PR_NUMBER: ${{ inputs.pr_number }}
-          E2E_OUTCOME: ${{ steps.e2e.outcome }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          if [ "$E2E_OUTCOME" = "success" ]; then
+          if [ "$E2E_RESULT" = "success" ]; then
             conclusion="success"
             title="E2E 证据门：通过"
           else

@@ -84,7 +84,7 @@ jobs:
           curl -sSfL -o "$asset" "$base/$asset"
           curl -sSfL -o gitleaks_checksums.txt "$base/gitleaks_${version}_checksums.txt"
           grep "$asset$" gitleaks_checksums.txt | sha256sum -c -
-          tar -xzf gitleaks.tar.gz gitleaks
+          tar -xzf "$asset" gitleaks
           install -m 0755 gitleaks /usr/local/bin/gitleaks
           gitleaks version
       - name: 扫描已跟踪文件中的密钥
@@ -128,8 +128,6 @@ jobs:
     name: 死代码与未用依赖（提示）
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # 只提示，不阻断合并：结论需要人工判断，CI 不作为门禁。
-    continue-on-error: true
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
@@ -151,5 +149,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: 死代码与未用依赖报告
         shell: bash
+        # 只提示，不阻断合并：结论需要人工判断，CI 不作为门禁。
         # 固定版本，避免上游发布导致报告结果漂移。
+        continue-on-error: true
         run: bunx knip@6.54.0

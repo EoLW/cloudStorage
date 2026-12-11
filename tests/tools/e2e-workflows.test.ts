@@ -19,8 +19,8 @@ import {
  * E2E 证据硬门禁的工作流契约测试。
  *
  * 工作流的 YAML 语义无法靠类型系统守住：必需检查名、无 paths 过滤、
- * check run 的创建/回写、真实栈服务、artifact 与失败兜底都可能被一次误改破坏。
- * 这里解析真实工作流文件，把工单 06 的验收条件钉成断言。
+ * 复用工作流调用、check run 的创建/回写、真实栈服务、artifact 与失败兜底都可能被
+ * 一次误改破坏。这里解析真实工作流文件，把验收条件钉成断言。
  */
 
 describe("e2e-evidence.yml 证据门契约", () => {
@@ -28,6 +28,7 @@ describe("e2e-evidence.yml 证据门契约", () => {
 	const pullRequest = evidence.workflow.on?.pull_request as
 		| Record<string, unknown>
 		| undefined;
+	const jobs = jobsOf(evidence);
 
 	it("在 PR 生命周期事件上触发，且没有任何 paths 过滤", () => {
 		expect(pullRequest).toBeTruthy();
@@ -39,29 +40,31 @@ describe("e2e-evidence.yml 证据门契约", () => {
 				"ready_for_review",
 			]),
 		);
-		// 新提交必须重新评估，所以不能按变更路径跳过整个工作流。
 		expect(pullRequest).not.toHaveProperty("paths");
 		expect(pullRequest).not.toHaveProperty("paths-ignore");
 		expect(evidence.raw).not.toMatch(/^\s*paths(-ignore)?:/m);
 	});
 
-	it("权限覆盖 checks/actions 写入，且不引用 secrets", () => {
+	it("判定 job 只读，写权限只给不检出代码的 job", () => {
 		expect(evidence.workflow.permissions).toMatchObject({
 			contents: "read",
 			"pull-requests": "read",
-			checks: "write",
-			actions: "write",
 		});
+		expect(evidence.workflow.permissions).not.toHaveProperty("checks");
+		expect(jobs.scope?.permissions).toBeUndefined();
+		expect(jobs.prepare?.permissions).toMatchObject({ checks: "write" });
+		expect(jobs.finalize?.permissions).toMatchObject({ checks: "write" });
 		expect(evidence.raw).not.toContain("secrets.");
 	});
 
-	it("按 PR 号并发取消旧运行，每个 job 都有超时", () => {
+	it("按 PR 号并发取消旧运行；非复用工作流的 job 都有超时与 runs-on", () => {
 		const concurrency = evidence.workflow.concurrency;
 		expect(concurrency?.["cancel-in-progress"]).toBe(true);
 		expect(concurrency?.group ?? "").toContain(
 			"github.event.pull_request.number",
 		);
-		for (const [name, job] of Object.entries(jobsOf(evidence))) {
+		for (const [name, job] of Object.entries(jobs)) {
+			if (job.uses) continue;
 			expect(
 				typeof job["timeout-minutes"],
 				`${name} 缺少 timeout-minutes`,
@@ -70,15 +73,15 @@ describe("e2e-evidence.yml 证据门契约", () => {
 		}
 	});
 
-	it("job 名不是 e2e-evidence，但会创建同名 check run", () => {
-		const jobs = jobsOf(evidence);
-		expect(Object.keys(jobs)).toContain("scope");
+	it("job 名不是 e2e-evidence，但会在同一 SHA 上创建同名 check run", () => {
+		expect(Object.keys(jobs)).toEqual(
+			expect.arrayContaining(["scope", "prepare", "e2e", "finalize"]),
+		);
 		expect(Object.keys(jobs)).not.toContain("e2e-evidence");
 		expect(Object.values(jobs).map((job) => job.name ?? "")).not.toContain(
 			"e2e-evidence",
 		);
-		const commands = allRunCommands(evidence);
-		expect(commands).toContain("check-runs");
+		expect(allRunCommands(evidence)).toContain("check-runs");
 		expect(JSON.stringify(jobs)).toContain("e2e-evidence");
 	});
 
@@ -97,18 +100,16 @@ describe("e2e-evidence.yml 证据门契约", () => {
 	});
 
 	it("创建新证据前把同一 SHA 上遗留的 pending 检查置为 neutral", () => {
-		const steps = stepsOf(evidence, "scope");
-		const cleanupIndex = indexOfStepContaining(
+		const steps = stepsOf(evidence, "prepare");
+		const prepareIndex = indexOfStepContaining(
 			steps,
 			"e2e-evidence&per_page=100",
 		);
 		expect(
-			cleanupIndex,
+			prepareIndex,
 			"缺少清理同一 SHA 上遗留 pending 检查的步骤",
 		).toBeGreaterThanOrEqual(0);
-		const cleanup = steps[cleanupIndex];
-		const run = cleanup?.run ?? "";
-		expect(cleanup?.if ?? "").toContain("head.repo.full_name");
+		const run = steps[prepareIndex]?.run ?? "";
 		expect(run).toContain("check-runs");
 		expect(run).toContain("in_progress");
 		expect(run).toContain("queued");
@@ -116,72 +117,57 @@ describe("e2e-evidence.yml 证据门契约", () => {
 		expect(run).toContain("--method PATCH");
 		expect(run).toContain("新提交");
 
-		const noneIndex = steps.findIndex(
-			(step) =>
-				(step.name ?? "").includes("不需要 E2E") &&
-				(step.run ?? "").includes("check-runs"),
-		);
-		const neededIndex = steps.findIndex(
-			(step) =>
-				(step.name ?? "").includes("需要 E2E") &&
-				(step.run ?? "").includes("gh workflow run"),
-		);
-		expect(noneIndex).toBeGreaterThanOrEqual(0);
-		expect(neededIndex).toBeGreaterThanOrEqual(0);
-		expect(cleanupIndex, "清理步骤必须在创建新 check run 之前").toBeLessThan(
-			noneIndex,
-		);
-		expect(cleanupIndex).toBeLessThan(neededIndex);
+		const cleanupAt = run.indexOf("e2e-evidence&per_page=100");
+		const createAt = run.indexOf('status: "in_progress"');
+		expect(cleanupAt).toBeGreaterThanOrEqual(0);
+		expect(createAt).toBeGreaterThanOrEqual(0);
+		expect(cleanupAt).toBeLessThan(createAt);
 	});
 
-	it("mode=none 时直接创建 success 的 e2e-evidence，不再触发 E2E", () => {
-		const steps = stepsOf(evidence, "scope");
-		const noneStep = findStep(
-			steps,
-			(step) =>
-				(step.name ?? "").includes("不需要 E2E") &&
-				(step.run ?? "").includes("check-runs"),
-		);
-		expect(noneStep, "缺少 mode=none 的检查创建步骤").toBeTruthy();
-		expect(noneStep?.if ?? "").toContain("'none'");
-		expect(noneStep?.run ?? "").toContain('conclusion: "success"');
-		expect(noneStep?.run ?? "").not.toContain("gh workflow run");
-	});
-
-	it("mode=subset/all 时创建 in_progress 检查并 dispatch e2e.yml", () => {
-		const steps = stepsOf(evidence, "scope");
-		const neededStep = findStep(
-			steps,
-			(step) =>
-				(step.name ?? "").includes("需要 E2E") &&
-				(step.run ?? "").includes("gh workflow run"),
-		);
-		expect(neededStep, "缺少 dispatch e2e.yml 的步骤").toBeTruthy();
-		expect(neededStep?.if ?? "").toContain("'none'");
-		const run = neededStep?.run ?? "";
+	it("mode=none 时创建 success 检查，mode=subset/all 时创建 in_progress 检查", () => {
+		const run = stepsOf(evidence, "prepare")[0]?.run ?? "";
+		expect(run).toContain('conclusion: "success"');
 		expect(run).toContain('status: "in_progress"');
-		expect(run).toContain("gh workflow run e2e.yml");
-		expect(run).toContain("check_run_id");
-		expect(run).toContain("segments");
+		expect(run).toContain('"needed=false"');
+		expect(run).toContain('"needed=true"');
+		expect(run).toContain("check_id");
 	});
 
-	it("dispatch 失败时把检查置为 failure 并给出手动兜底命令", () => {
-		const steps = stepsOf(evidence, "scope");
-		const neededStep = findStep(
-			steps,
-			(step) =>
-				(step.name ?? "").includes("需要 E2E") &&
-				(step.run ?? "").includes("gh workflow run e2e.yml"),
+	it("用本地复用工作流跑真实栈，而不是 workflow_dispatch 触发", () => {
+		expect(jobs.e2e?.uses).toBe("./.github/workflows/e2e.yml");
+		expect(jobs.e2e?.needs).toEqual(
+			expect.arrayContaining(["scope", "prepare"]),
 		);
-		const run = neededStep?.run ?? "";
-		expect(run).toContain('conclusion: "failure"');
-		expect(run).toContain("::error::");
-		expect(run).toContain("手动兜底");
-		expect(run).toContain("gh workflow run e2e.yml");
+		expect(jobs.e2e?.if ?? "").toContain("needed");
+		expect(jobs.e2e?.permissions).toMatchObject({ checks: "write" });
+		const withInputs = jobs.e2e?.with ?? {};
+		expect(withInputs.sha).toBeTruthy();
+		expect(withInputs.segments).toBeTruthy();
+		expect(withInputs.check_run_id).toBeTruthy();
+		expect(withInputs.pr_number).toBeTruthy();
+		expect(runCommands(stepsOf(evidence, "prepare"))).not.toContain(
+			"gh workflow run",
+		);
+		expect(runCommands(stepsOf(evidence, "scope"))).not.toContain(
+			"gh workflow run",
+		);
 	});
 
-	it("fork PR 明确说明无写权限并给出手动兜底", () => {
-		const serialized = JSON.stringify(jobsOf(evidence));
+	it("复用工作流异常时由 finalize 把未完成证据置为 failure", () => {
+		expect(jobs.finalize?.needs).toEqual(
+			expect.arrayContaining(["scope", "prepare", "e2e"]),
+		);
+		expect(jobs.finalize?.if ?? "").toContain("always()");
+		expect(jobs.finalize?.if ?? "").toContain("result != 'success'");
+		const run = runCommands(stepsOf(evidence, "finalize"));
+		expect(run).toContain("check-runs");
+		expect(run).toContain("in_progress");
+		expect(run).toContain("--method PATCH");
+		expect(run).toContain("failure");
+	});
+
+	it("fork PR 明确说明无写权限并给出处理指针", () => {
+		const serialized = JSON.stringify(jobs);
 		expect(serialized).toContain("head.repo.full_name");
 		expect(serialized).toContain("github.repository");
 		expect(evidence.raw).toContain("fork PR");
@@ -191,7 +177,8 @@ describe("e2e-evidence.yml 证据门契约", () => {
 
 describe("e2e.yml 真实栈契约", () => {
 	const e2e = loadWorkflow("e2e.yml");
-	const job = jobsOf(e2e).e2e;
+	const jobs = jobsOf(e2e);
+	const job = jobs.e2e;
 
 	it("支持 workflow_dispatch 与 workflow_call，sha/segments 必填", () => {
 		const on = e2e.workflow.on ?? {};
@@ -226,6 +213,20 @@ describe("e2e.yml 真实栈契约", () => {
 		expect(JSON.stringify(services)).not.toContain("secrets.");
 	});
 
+	it("跑测试的 job 只读，且不缓存不可信代码的构建产物", () => {
+		expect(job?.permissions).toMatchObject({ contents: "read" });
+		expect(job?.permissions).not.toHaveProperty("checks");
+		expect(job?.permissions).not.toHaveProperty("actions");
+		const cacheSteps = stepsOf(e2e, "e2e").filter((step) =>
+			step.uses?.startsWith("actions/cache"),
+		);
+		expect(cacheSteps).toEqual([]);
+		const checkout = stepsOf(e2e, "e2e").find((step) =>
+			step.uses?.startsWith("actions/checkout"),
+		);
+		expect(checkout?.with?.["persist-credentials"]).toBe(false);
+	});
+
 	it("先迁移、再后台启动真实栈、最后运行映射出的段落", () => {
 		const commands = runCommands(stepsOf(e2e, "e2e"));
 		const migrateIndex = commands.indexOf("bun run db:migrate");
@@ -239,7 +240,6 @@ describe("e2e.yml 真实栈契约", () => {
 		expect(commands).toContain("bun install --frozen-lockfile");
 		expect(commands).toContain("playwright install");
 		expect(commands).toContain("nohup bun run dev");
-		// 真实栈需要默认创始人，E2E reset 才能重置密码。
 		const installIndex = commands.indexOf("bun run setup -- install");
 		expect(installIndex, "缺少默认创始人初始化").toBeGreaterThanOrEqual(0);
 		expect(migrateIndex).toBeLessThan(installIndex);
@@ -300,11 +300,17 @@ describe("e2e.yml 真实栈契约", () => {
 		expect(logStep?.run ?? "").toContain("test-results/logs");
 	});
 
-	it("结束时回写固定名称 e2e-evidence，PATCH 已有检查或新建", () => {
+	it("由独立的只写 report job 回写 e2e-evidence，PATCH 已有检查或新建", () => {
+		expect(jobs.report?.needs).toBe("e2e");
+		expect(jobs.report?.if).toBe("always()");
+		expect(jobs.report?.permissions).toMatchObject({ checks: "write" });
+		const reportSteps = stepsOf(e2e, "report");
+		expect(
+			reportSteps.some((step) => step.uses?.startsWith("actions/checkout")),
+		).toBe(false);
 		const writeback = findStep(
-			stepsOf(e2e, "e2e"),
+			reportSteps,
 			(step) =>
-				step.if === "always()" &&
 				(step.run ?? "").includes("check-runs") &&
 				(step.run ?? "").includes("e2e-evidence"),
 		);
@@ -317,19 +323,15 @@ describe("e2e.yml 真实栈契约", () => {
 		expect(run).toContain("gh workflow run e2e.yml");
 	});
 
-	it("权限为 contents/actions read + checks write，且不引用 secrets", () => {
-		expect(e2e.workflow.permissions).toMatchObject({
-			contents: "read",
-			actions: "read",
-			checks: "write",
-		});
-		expect(e2e.raw).not.toContain("secrets.");
-		for (const [name, value] of Object.entries(jobsOf(e2e))) {
+	it("不在工作流级授予写权限，且不引用 secrets", () => {
+		expect(e2e.workflow.permissions).toBeUndefined();
+		for (const [name, value] of Object.entries(jobs)) {
 			expect(
 				typeof value["timeout-minutes"],
 				`${name} 缺少 timeout-minutes`,
 			).toBe("number");
 		}
+		expect(e2e.raw).not.toContain("secrets.");
 	});
 });
 
@@ -356,8 +358,7 @@ describe("nightly-e2e.yml 夜间全量契约", () => {
 		expect(job?.permissions?.contents).toBe("read");
 	});
 
-	it("工作流级权限覆盖 actions: read 与 checks: write，调用链不降级", () => {
-		// gh run download 需要 actions: read；被调用的 e2e.yml 回写证据需要 checks: write。
+	it("工作流级权限覆盖 actions/checks/issues 且调用链不降级", () => {
 		expect(nightly.workflow.permissions).toMatchObject({
 			contents: "read",
 			actions: "read",
@@ -370,11 +371,8 @@ describe("nightly-e2e.yml 夜间全量契约", () => {
 			actions: "read",
 			issues: "write",
 		});
-		// 被调用的 e2e.yml 自身要求 checks: write / actions: read，调用方不得降级。
 		const called = loadWorkflow("e2e.yml");
-		expect(called.workflow.permissions).toMatchObject({
-			contents: "read",
-			actions: "read",
+		expect(jobsOf(called).report?.permissions).toMatchObject({
 			checks: "write",
 		});
 	});
@@ -395,8 +393,6 @@ describe("nightly-e2e.yml 夜间全量契约", () => {
 
 	it("耗时 job 有超时（复用工作流调用 job 的超时在被调用方），且不引用 secrets", () => {
 		for (const [name, job] of Object.entries(jobsOf(nightly))) {
-			// GitHub 不允许在复用工作流调用 job 上设置 timeout-minutes；
-			// 实际超时由 e2e.yml 的 e2e job（60 分钟）负责。
 			if (job.uses) {
 				expect(job.uses).toBe("./.github/workflows/e2e.yml");
 				continue;
