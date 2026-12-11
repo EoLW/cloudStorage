@@ -30,7 +30,7 @@
 	},
 	"type": "module",
 	"scripts": {
-		"dev": "turbo run dev dev:worker",
+		"dev": "bun scripts/dev.ts",
 		"build": "turbo run build",
 		"check-types": "turbo run check-types",
 		"dev:web": "turbo run dev -F web --",
