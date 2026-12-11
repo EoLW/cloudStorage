@@ -30,8 +30,8 @@ interface VerifyStep {
 /**
  * 验证步骤数组：按顺序执行。新增检查在这里插入步骤。
  *
- * 顺序约定：工单检查 → 只读 lint → 类型检查 → 单测 → 构建。所有步骤都只读或只写
- * 构建产物，不启动服务、不重置数据库。
+ * 顺序约定：工单检查 → 只读 lint → 类型检查 → 单测 → 构建 → 文档链接。所有步骤都
+ * 只读或只写构建产物，不启动服务、不重置数据库。
  */
 const STEPS: readonly VerifyStep[] = [
 	{
@@ -81,6 +81,11 @@ const STEPS: readonly VerifyStep[] = [
 			],
 			script: "build",
 		},
+	},
+	{
+		id: "docs-links",
+		label: "文档链接",
+		args: ["run", "docs:links"],
 	},
 ];
 

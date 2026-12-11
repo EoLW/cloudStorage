@@ -19,24 +19,31 @@
 
 ## 验证
 
-- `bun run verify`：验证链唯一入口：轻预检 + 只读 lint + 类型检查 + 单测 + 构建，每步输出 OK/FAIL 与耗时；需要 PostgreSQL 可用且迁移已应用，不启动服务、不重置数据。
-- `bun run verify:e2e -- <段落ID...>|--all`：重预检（数据库、Redis、端口、API 健康、Web 首页、Worker 在线）后运行指定 E2E 段落；`--` 之后的参数透传给 Playwright。
-- `bun run e2e:scope`：按变更路径判定必须运行的 E2E 段落（默认与 `origin/main`（不存在时 `main`）的 merge-base 比较，也可用 `--stdin` 传路径清单）；输出 `none`/`subset`/`all`，PR 上的 `e2e-scope` job 只写摘要、不阻断合并。
+开始任何验证、测试或流程操作前，先读 [TESTING.md](./TESTING.md)：它是测试说明的唯一来源（测试栈启动、命令语义、E2E 段落与证据门、冒烟前置条件、日志、跨平台注意）。
+
+按触发词找入口：
+
+| 触发词   | 先做什么                                  | 对应命令 / 文档                                                                                                                           |
+| -------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| 起测试栈 | 启动 PostgreSQL/Redis、迁移、自检、三进程 | `bun run doctor` → `bun run db:migrate` → `bun run dev`；[TESTING.md §测试栈](./TESTING.md#测试栈)                                        |
+| 跑 E2E   | 确认测试栈已启动，按变更路径选段落        | `bun run e2e:scope` → `bun run verify:e2e -- <段落...>`；证据门与手动兜底见 [TESTING.md §E2E 段落与证据门](./TESTING.md#e2e-段落与证据门) |
+| 跑冒烟   | 确认 API 已启动；先看前置条件             | `bun run smoke -- --check-only` → `bun run smoke` 或 `bun run smoke:live`；[TESTING.md §冒烟命令](./TESTING.md#冒烟命令)                  |
+| 开工单   | 读规格与议题模板，关单前跑检查器          | [docs/agents/issue-tracker.md](./docs/agents/issue-tracker.md)；`bun run tracker:check --dir <feature>`                                   |
+
+高频命令（完整语义见 TESTING.md 命令总表）：
+
+- `bun run verify`：验证链唯一入口（工单检查 → 只读 lint → 类型检查 → 单测 → 构建 → 文档链接）；需要 PostgreSQL 可用且迁移已应用，不启动服务、不重置数据。
+- `bun run verify:e2e -- <段落ID...>|--all`：重预检后运行指定 E2E 段落；`--` 之后的参数透传给 Playwright。
+- `bun run e2e:scope`：按变更路径判定必须运行的 E2E 段落（默认与 `origin/main` 的 merge-base 比较，也可用 `--stdin`）；输出 `none`/`subset`/`all`，PR 上只写摘要、不阻断合并。
 - `bun run doctor`：环境自检：运行时版本、环境变量必填项、数据库、缓存、端口、迁移、Playwright 浏览器；每项给修复命令，关键项缺失时退出码 1。
-- `bun run worktree:bootstrap -- --path <目录> --branch <分支>`：从 `integration/dev-environment-hardening`（可用 `--base` 覆盖）创建独立工作树，复制根 `.env`、安装依赖并执行 `check-types` 自检；目标路径或分支已存在、基准分支不符时直接报错且不留半成品，只做引导不清理。
-- `bun run check-types`：执行全仓类型检查，不修改源码。
-- `bun run build`：构建受影响的工作区。
-- `bun run test`：Vitest 领域规则测试（路径、命名、分享、配额、适配器契约等）。
-- `bun run test:e2e`：Playwright 浏览器 E2E，需要先启动 Web、API 与 Worker；会重置测试数据库中的文件空间和创始人密码，禁止对生产数据库运行。入口是 `scripts/run-playwright.ts`，它会在启动 Playwright 之前设置临时目录（见下一条）。
-- 测试临时目录：Vitest / Playwright / 测试脚本统一使用 `D:\tmp`（Windows 默认，由根目录 `test-temp.ts` 解析；Playwright 由 `scripts/run-playwright.ts` 在启动子进程前设置 `TMP`/`TEMP`/`TMPDIR`），避免用户 Temp 目录上的 ACL 拒绝。不要手工在命令前设置 `TMP`/`TEMP`；需要换目录时设置 `CLOUDSTORAGE_TEST_TMP`。
-- `bun run lint`：运行 Biome 只读检查，不修改文件；CI 使用此命令。
-- `bun run lint:fix`：运行 Biome 格式化与安全修复，会直接写入文件；交付前检查它产生的改动。
-- `bun run check`：兼容旧用法的别名，等同 `lint:fix`，会写入文件。
-- `bun run prepare`：把仓库内 `.githooks` 设为 git 钩子目录；`bun install` 会自动执行，无 git 仓库或 CI 环境静默跳过。`pre-commit` 对暂存文件运行 Biome 并重新暂存，可用 `git commit --no-verify` 绕过，CI 是最终守卫。
-- CI：必需检查是 `.github/workflows/verify.yml` 的聚合 job `verify`（纯文档改动走快速路径，跳过视为通过）与 `.github/workflows/e2e-evidence.yml` 写的 `e2e-evidence` 证据门；`.github/workflows/security.yml` 运行依赖审计、锁文件漂移、密钥扫描、actionlint、CodeQL 与提示式 knip。
-- E2E 证据门：`e2e-evidence` 在 PR 上始终运行（不加路径过滤），用 `bun run e2e:scope` 判定——不需要 E2E 时直接 success，PR 可合并；需要 E2E 时创建 pending 检查并触发 `.github/workflows/e2e.yml`，在真实栈（PostgreSQL、Redis、Web、API、Worker）上运行映射段落，成功后在同一提交回写 success，失败/取消回写 failure。新提交会重新触发判定与运行，旧证据自动失效。自动触发失败时证据门回写 failure 并打印手动命令，手动兜底：`gh workflow run e2e.yml --ref <分支> -f sha=<提交> -f segments=<段落或 all>`。夜间 `.github/workflows/nightly-e2e.yml` 每天 UTC 18:00（北京 02:00）全量运行，失败自动创建带运行链接、artifact 名称与日志尾部的 `needs-triage` issue。仓库所有者需在分支保护中把 `e2e-evidence` 设为 required 才能阻断合并；fork PR 没有 `checks: write`/`actions: write`，需维护者把分支推送到本仓库后重跑。
-- 日志：`bun run dev` 与 `bun run test:e2e` 的输出同时写入固定日志目录（默认 `<测试临时目录>/cloudstorage-logs`，Windows 即 `D:\tmp\cloudstorage-logs`，可用 `CLOUDSTORAGE_LOG_DIR` 覆盖）；文件为 `dev-web.log`、`dev-server.log`、`dev-worker.log`、`e2e.log`，行首带 `[web]`/`[server]`/`[worker]`/`[e2e]` 前缀，失败时终端末尾打印日志绝对路径。CI 把目录设为 `test-results/logs` 并以 `if: always()` 上传 artifact。需要落盘的新脚本复用 `scripts/lib/logs.ts` 与 `scripts/log-capture.ts` 的进程接缝。
+- `bun run lint` / `bun run lint:fix`：Biome 只读检查（CI 使用）/ 会写入文件的自动修复；`bun run check` 是 `lint:fix` 的兼容别名。
+- `bun run test` / `bun run test:e2e`：Vitest 领域规则测试 / Playwright 浏览器 E2E（会重置测试数据库，禁止对生产数据库运行）。
+- `bun run tracker:check`：工单检查器；`--dir <feature>` 只看一个功能目录；已接入 `verify` 第一步。
+- `bun run worktree:bootstrap -- --path <目录> --branch <分支>`：从集成分支创建可编译工作树，复制根 `.env`、安装依赖并执行 `check-types` 自检；目标或分支已存在时直接报错且不留半成品。
+- 测试临时目录统一由 `test-temp.ts` 解析（Windows 为 `D:\tmp`）；不要手工设置 `TMP`/`TEMP`，需要换目录时设置 `CLOUDSTORAGE_TEST_TMP`。
 - 涉及运行时行为时，除类型检查和构建外，还要启动对应应用并验证真实入口。
+
+E2E 证据门、日志路径与 artifact、跨平台注意、冒烟前置条件、提交钩子等细节全部收口在 [TESTING.md](./TESTING.md)，不要在本文件重复维护。
 
 ## 架构边界
 
