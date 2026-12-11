@@ -18,6 +18,6 @@
 - 仓库所有者需在 GitHub 开启 `verify` 与 `e2e-evidence` 的 required checks；仓库侧只提供 workflow 与说明。
 - 路径映射是需要维护的资产，必须带单测；映射漏判时以 reviewer 判断为准并在 PR 记录原因。
 - 一次纯格式化提交产生大 diff，但语义为零、集中在一个提交内；此后 `lint` 只读、`check` 写入，职责不再混淆。
-- 议题跟踪器有了机器可检查的状态词表与不变量（`check:tracker` 接入 `verify`）；历史白名单是显式技术债，不是静默放过。
+- 议题跟踪器有了机器可检查的状态词表与不变量（`tracker:check` 接入 `verify`）；历史白名单是显式技术债，不是静默放过。
 - 验证语义固定为：`verify` 只做静态/单测/构建并要求 Postgres 可用（不启动服务、不重置数据）；`verify:e2e` 独立，要求 PG + Redis + Web/API/Worker 健康。本地 E2E `retries: 0`（让 flake 暴露），手动/夜间 CI `retries: 1`（带 JSON 产物）。
 - 流程词（验证链、门禁、测试栈、工单检查器）不进入产品 `GLOSSARY.md`，落 `TESTING.md` 与 `AGENTS.md`；决策记录只保留本 ADR。
