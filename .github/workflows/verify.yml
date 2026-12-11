@@ -51,6 +51,30 @@ jobs:
               - '!.scratch/**'
               - '!LICENSE*'
 
+  e2e-scope:
+    name: E2E 范围判定
+    # PR 专属的提示性结论：不进聚合 verify 的失败判定，判定失败也不阻断合并。
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - name: 检出代码（完整历史以计算 merge-base）
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: 安装 Bun 1.4.5
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: 判定必须运行的 E2E 段落
+        shell: bash
+        env:
+          BASE_REF: origin/${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          bun scripts/e2e-scope.ts --base "$BASE_REF" --github-output | tee -a "$GITHUB_STEP_SUMMARY"
+
   static:
     name: 静态检查与构建
     if: needs.changes.outputs.code == 'true'

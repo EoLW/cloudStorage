@@ -93,6 +93,7 @@ pm2 start ecosystem.config.cjs
 ```bash
 bun run verify       # 一条命令：轻预检 + 只读 lint + 类型检查 + 单测 + 构建
 bun run verify:e2e   # 重预检后运行指定 E2E 段落（需先启动 Web/API/Worker）
+bun run e2e:scope    # 按变更路径判定必须运行的 E2E 段落（none / subset / all）
 bun run doctor       # 环境自检：运行时、环境变量、数据库、缓存、端口、迁移、浏览器
 bun run check-types  # 全仓类型检查（不修改文件）
 bun run test         # Vitest 领域规则测试
