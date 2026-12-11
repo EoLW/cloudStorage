@@ -2,6 +2,11 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { expect, type Page, type Request } from "@playwright/test";
+import pg from "pg";
+
+import { loadRootEnv } from "./root-env";
+
+loadRootEnv(process.cwd());
 
 export const WEB_URL = process.env.E2E_WEB_URL ?? "http://127.0.0.1:3001";
 export const API_URL = process.env.E2E_API_URL ?? `${WEB_URL}/api`;
@@ -14,6 +19,27 @@ export const FOUNDER = {
 	initialPassword: "E2eReset12345",
 	password: "E2ePass12345",
 };
+
+/**
+ * 清空上传任务的租约（测试辅助）。
+ *
+ * pagehide 时的 keepalive release 在 CI 上可能丢包，刷新后的新页面会看到
+ * 旧租约并显示「另一个标签页正在上传此文件」，与刷新恢复的实际语义不符。
+ * 测试在刷新前清掉租约，等价于服务端租约已过期，从而稳定覆盖恢复路径。
+ */
+export async function clearUploadLeases(): Promise<void> {
+	const connectionString = process.env.DATABASE_URL;
+	if (!connectionString) return;
+	const client = new pg.Client({ connectionString });
+	await client.connect();
+	try {
+		await client.query(
+			"update upload_tasks set lease_id = null, lease_expires_at = null",
+		);
+	} finally {
+		await client.end();
+	}
+}
 
 export function apiPath(path: string): string {
 	const base = API_URL.replace(/\/+$/, "");
