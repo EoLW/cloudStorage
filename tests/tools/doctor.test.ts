@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
 	cleanEnv,
+	parseLastJsonLine,
 	REPO_ROOT,
 	runTool,
 	runToolJson,
@@ -47,6 +48,19 @@ const REQUIRED_ENV_LINES = [
 
 describe("doctor 环境自检命令", () => {
 	const temp = useTempDir("cloudstorage-doctor-");
+
+	it("拒绝未知参数：--json 下输出单行 JSON 并以 2 退出", () => {
+		const run = runTool("scripts/doctor.ts", ["--bogus", "--json"], {
+			cwd: temp.path,
+			env: cleanEnv(),
+		});
+		expect(run.status).toBe(2);
+		expect(run.stdout.trim().split(/\r?\n/)).toHaveLength(1);
+		const json = parseLastJsonLine<{ ok: boolean; error: string }>(run.stdout);
+		expect(json.ok).toBe(false);
+		expect(json.error).toContain("未知参数");
+		expect(json.error).toContain("--bogus");
+	});
 
 	it("缺少环境变量时仍报告全部检查项并给出修复命令", () => {
 		const { run, json } = runToolJson<DoctorJson>(

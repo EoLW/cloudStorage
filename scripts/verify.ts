@@ -4,6 +4,7 @@ import {
 	formatDuration,
 	parseJsonFlag,
 	type Reporter,
+	usageError,
 } from "./lib/cli";
 import { resolveRootDir } from "./lib/env";
 import {
@@ -128,9 +129,24 @@ async function runWorkspaceFallback(
 	return { ok: true, exitCode: 0 };
 }
 
+const USAGE = "用法：bun run verify [--json]";
+
+/**
+ * 受限沙箱下允许 turbo 失败后逐工作区兜底的显式开关。
+ *
+ * 默认关闭：任何 turbo 失败都如实失败，避免把真实错误吞成「兜底成功」。
+ * 只有显式设置 CLOUDSTORAGE_VERIFY_ALLOW_FALLBACK=1 时才在识别到
+ * turbo 被拒绝写入工作树（EPERM / os error 5）时执行等价兜底。
+ */
+const FALLBACK_ENV = "CLOUDSTORAGE_VERIFY_ALLOW_FALLBACK";
+
 async function main(): Promise<void> {
-	const { json } = parseJsonFlag(process.argv.slice(2));
+	const { json, args } = parseJsonFlag(process.argv.slice(2));
+	if (args.length > 0) {
+		usageError(json, `未知参数：${args[0]}`, USAGE);
+	}
 	const reporter = createReporter({ json });
+	const allowFallback = process.env[FALLBACK_ENV] === "1";
 	const root = resolveRootDir();
 	const mode: OutputMode = json ? "tee-stderr" : "tee";
 	const startedAt = Date.now();
@@ -173,18 +189,25 @@ async function main(): Promise<void> {
 			step.fallback &&
 			isLocalTurboPermissionFailure(result)
 		) {
-			usedFallback = true;
-			reporter.warn(
-				"检测到本地沙箱禁止 turbo 子进程写入工作树，改用逐工作区命令兜底",
-				"检查内容与 CI 中的 turbo 任务等价，仅执行方式不同",
-			);
-			const fallbackResult = await runWorkspaceFallback(
-				root,
-				step.fallback,
-				mode,
-				reporter,
-			);
-			result = { ...result, code: fallbackResult.exitCode };
+			if (allowFallback) {
+				usedFallback = true;
+				reporter.warn(
+					`检测到本地沙箱禁止 turbo 子进程写入工作树，因 ${FALLBACK_ENV}=1 改用逐工作区命令兜底`,
+					"检查内容与 CI 中的 turbo 任务等价，仅执行方式不同；默认不启用该开关",
+				);
+				const fallbackResult = await runWorkspaceFallback(
+					root,
+					step.fallback,
+					mode,
+					reporter,
+				);
+				result = { ...result, code: fallbackResult.exitCode };
+			} else {
+				reporter.warn(
+					"检测到 turbo 子进程无法写入工作树（受限沙箱）",
+					`默认严格执行：任何失败都如实失败。如确认是沙箱限制，设置 ${FALLBACK_ENV}=1 后重试可改用逐工作区等价兜底`,
+				);
+			}
 		}
 		const durationMs = Date.now() - stepStartedAt;
 		const ok = result.code === 0;

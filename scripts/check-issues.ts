@@ -2,7 +2,7 @@ import { existsSync, statSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
-import { createReporter, EXIT_USAGE, parseJsonFlag } from "./lib/cli";
+import { createReporter, parseJsonFlag, usageError } from "./lib/cli";
 import { resolveRootDir } from "./lib/env";
 
 /**
@@ -425,21 +425,32 @@ async function resolveFeatureDirectories(
 		.sort((left, right) => left.localeCompare(right));
 }
 
+const HELP_TEXT = `${USAGE}\n检查 .scratch 下规格与议题的状态、阻塞引用、规格终态与验收勾选。`;
+
+/** 输出帮助并退出：`--json` 时 stdout 只有一行 `{ ok: true, help }`。 */
+function printHelp(json: boolean): never {
+	if (json) {
+		process.stdout.write(`${JSON.stringify({ ok: true, help: HELP_TEXT })}\n`);
+	} else {
+		process.stdout.write(`${HELP_TEXT}\n`);
+	}
+	process.exit(0);
+}
+
 /** 解析参数；返回 --dir 取值与是否 --json。 */
-function parseArguments(argv: readonly string[]): {
+function parseArguments(
+	argv: readonly string[],
+	json: boolean,
+): {
 	json: boolean;
 	feature?: string;
 } {
-	const { json, args } = parseJsonFlag(argv);
+	const { args } = parseJsonFlag(argv);
 	let feature: string | undefined;
 	for (let index = 0; index < args.length; index += 1) {
 		const arg = args[index] ?? "";
 		if (arg === "--help" || arg === "-h") {
-			process.stdout.write(`${USAGE}\n`);
-			process.stdout.write(
-				"检查 .scratch 下规格与议题的状态、阻塞引用、规格终态与验收勾选。\n",
-			);
-			process.exit(0);
+			printHelp(json);
 		}
 		if (arg === "--dir") {
 			const value = args[index + 1];
@@ -457,21 +468,25 @@ function parseArguments(argv: readonly string[]): {
 	return { json, feature };
 }
 
-function parseArgumentsOrExit(argv: readonly string[]): {
+function parseArgumentsOrExit(
+	argv: readonly string[],
+	json: boolean,
+): {
 	json: boolean;
 	feature?: string;
 } {
 	try {
-		return parseArguments(argv);
+		return parseArguments(argv, json);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		process.stderr.write(`工单检查器参数错误：${message}\n${USAGE}\n`);
-		process.exit(EXIT_USAGE);
+		usageError(json, `工单检查器参数错误：${message}`, USAGE);
 	}
 }
 
 async function main(): Promise<void> {
-	const parsed = parseArgumentsOrExit(process.argv.slice(2));
+	const argv = process.argv.slice(2);
+	const { json } = parseJsonFlag(argv);
+	const parsed = parseArgumentsOrExit(argv, json);
 	const reporter = createReporter({ json: parsed.json });
 	const root = resolveRootDir();
 
@@ -480,8 +495,7 @@ async function main(): Promise<void> {
 		directories = await resolveFeatureDirectories(root, parsed.feature);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		process.stderr.write(`工单检查器参数错误：${message}\n${USAGE}\n`);
-		process.exit(EXIT_USAGE);
+		usageError(parsed.json, `工单检查器参数错误：${message}`, USAGE);
 	}
 
 	const features: ScannedFeature[] = [];

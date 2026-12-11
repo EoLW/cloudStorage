@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 
-import { createReporter, parseJsonFlag } from "./lib/cli";
+import { createReporter, parseJsonFlag, usageError } from "./lib/cli";
 import { envValue, resolveEnv, resolveRootDir } from "./lib/env";
 import { bunExecutable, runCommand } from "./lib/exec";
 import { checkPort, inspectDatabase, pingRedis } from "./lib/preflight";
@@ -239,8 +239,13 @@ export async function runDoctor(root: string): Promise<DoctorCheck[]> {
 	return checks;
 }
 
+const USAGE = "用法：bun run doctor [--json]";
+
 async function main(): Promise<void> {
-	const { json } = parseJsonFlag(process.argv.slice(2));
+	const { json, args } = parseJsonFlag(process.argv.slice(2));
+	if (args.length > 0) {
+		usageError(json, `未知参数：${args[0]}`, USAGE);
+	}
 	const reporter = createReporter({ json });
 	const root = resolveRootDir();
 	const checks = await runDoctor(root);
