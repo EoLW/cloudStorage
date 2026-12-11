@@ -31,6 +31,8 @@
 - `bun run lint`：运行 Biome 只读检查，不修改文件；CI 使用此命令。
 - `bun run lint:fix`：运行 Biome 格式化与安全修复，会直接写入文件；交付前检查它产生的改动。
 - `bun run check`：兼容旧用法的别名，等同 `lint:fix`，会写入文件。
+- `bun run prepare`：把仓库内 `.githooks` 设为 git 钩子目录；`bun install` 会自动执行，无 git 仓库或 CI 环境静默跳过。`pre-commit` 对暂存文件运行 Biome 并重新暂存，可用 `git commit --no-verify` 绕过，CI 是最终守卫。
+- CI：`.github/workflows/verify.yml` 的聚合检查 `verify` 是唯一必需检查（纯文档改动走快速路径，跳过视为通过）；`.github/workflows/security.yml` 运行依赖审计、锁文件漂移、密钥扫描、actionlint、CodeQL 与提示式 knip。
 - 涉及运行时行为时，除类型检查和构建外，还要启动对应应用并验证真实入口。
 
 ## 架构边界
