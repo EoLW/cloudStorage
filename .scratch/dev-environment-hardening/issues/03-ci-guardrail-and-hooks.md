@@ -30,7 +30,7 @@ Status: resolved
 
 ### 证据
 
-- `bun run verify`：退出码 0，`验证摘要：通过 4/4 步，总耗时 169.1s`（lint 6.3s、check-types 53.8s（本地沙箱兜底）、test 96.5s、build 12.4s（兜底））；`Test Files 30 passed (30)`、`Tests 276 passed (276)`，其中 `tests/tools/workflows.test.ts (19 tests)`、`tests/tools/install-hooks.test.ts (7 tests)`。
+- `bun run verify`：退出码 0，`验证摘要：通过 4/4 步，总耗时 169.1s`（lint 6.3s、check-types 53.8s（本地沙箱兜底）、test 96.5s、build 12.4s（兜底））；`Test Files 30 passed (30)`、`Tests 276 passed (276)`，其中 `tests/tools/workflows.test.ts (19 tests)`、`tests/tools/install-hooks.test.ts (7 tests)`。合并集成分支（`7408724`，含工单 08）后 `bun install --frozen-lockfile` 退出码 0，在最终合并提交 `ef34d13` 上重跑 `bun run verify`：退出码 0，`通过 4/4 步，总耗时 128.3s`（lint 6.1s、check-types 27.7s（兜底）、test 85.7s、build 8.8s（兜底）），`Test Files 31 passed (31)`、`Tests 286 passed (286)`；actionlint 与 gitleaks 在合并树上重跑同样通过（退出码 0，`no leaks found`）。
 - `bun run lint`：`Checked 479 files`，0 诊断。
 - 工作流静态检查（本机 actionlint 1.7.12）：`actionlint -no-color -oneline .github/workflows/verify.yml .github/workflows/security.yml` → 退出码 0，无输出。
 - 密钥扫描（本机 gitleaks 8.30.1）：`gitleaks dir <git archive HEAD 展开目录> --redact --no-banner --max-target-megabytes 5` → `no leaks found`，退出码 0。
