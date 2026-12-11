@@ -26,18 +26,20 @@ Status: resolved
   - fork PR（head repo != base repo）：GITHUB_TOKEN 无 checks:write/actions:write，明确报错、写摘要说明与手动兜底命令。
 - `.github/workflows/e2e.yml`（真实栈，`workflow_dispatch` + `workflow_call`，输入 `sha`/必填 `segments`、可选 `check_run_id`/`pr_number`）：postgres:17-alpine + redis:7-alpine service（固定占位口令与健康检查）；写占位 `.env` 后 `bun install --frozen-lockfile`、安装 Playwright Chromium、`bun run db:migrate`、`bun run setup -- install --yes --skip-install`（非交互就地创建默认创始人，否则 `tests/e2e/reset.ts` 找不到创始人）、`nohup bun run dev` 后台启动 Web/API/Worker（日志落 `test-results/logs`）、轮询 API `/health` 与 Web 首页最多 180 秒、`bun run verify:e2e -- <段落...>`（`all` 对应 `-- --all`）。`if: always()` 上传 `test-results/**`（trace、JSON 报告、日志）与 `playwright-report/**`；失败时终端打印日志目录与尾部；`if: always()` 回写固定名称 `e2e-evidence`：有 `check_run_id` 就 PATCH，否则在 `sha` 上创建，消息含段落、运行链接、artifact 名称与手动重跑命令。权限 contents read、actions read、checks write，job 超时 60 分钟。
 - `.github/workflows/nightly-e2e.yml`：`schedule` UTC 18:00（北京 02:00）+ `workflow_dispatch`；`uses: ./.github/workflows/e2e.yml` 跑 `segments: all`；失败时 `report-failure` job 用 `gh run download` 取 artifact、`gh issue create --label needs-triage` 建 issue（正文含 run URL、artifact 名称、e2e.log 尾部）；权限 issues write。
+- 范围映射补充：`scripts/lib/e2e-scope-map.ts` 的测试基建规则由 `.github/workflows/e2e*.yml` 扩为 `.github/workflows/*e2e*.yml`，让新增的 `nightly-e2e.yml` 也要求全量 E2E；`tests/tools/e2e-scope.test.ts` 的测试基建用例加入 `e2e-evidence.yml` 与 `nightly-e2e.yml`。
 - 契约测试 `tests/tools/e2e-workflows.test.ts`（25 个）：解析真实 YAML，断言上面全部结构（无 paths 过滤、权限、check run 创建/PATCH 与命名、e2e:scope 与 dispatch、fork 说明、真实栈服务与步骤顺序、artifact、夜间全量、Playwright 本地/CI 重试与报告）；读 `playwright.config.ts` 文件断言，不 import `scripts/**`。
 - 文档：`AGENTS.md`（CI 必需检查改为 `verify` + `e2e-evidence`，新增证据门条目）与 `README.md`（新增「E2E 证据门」小节）写清必需检查、无需 E2E 直接通过、新提交使旧证据失效、手动兜底与 fork/夜间限制（完整测试文档留给工单 09）。
 
 ### 证据
 
-- 契约测试：`bun run test -- tests/tools/e2e-workflows.test.ts tests/tools/workflows.test.ts` → `Test Files 2 passed (2)`、`Tests 46 passed (46)`（新增 25 + 既有 21）。
+- 契约测试：`bun run test -- tests/tools/e2e-workflows.test.ts tests/tools/workflows.test.ts` → `Test Files 2 passed (2)`、`Tests 46 passed (46)`（新增 25 + 既有 21）。扩展范围映射后再跑 `bun run test -- tests/tools/e2e-scope.test.ts tests/tools/e2e-workflows.test.ts tests/tools/workflows.test.ts` → `Test Files 3 passed (3)`、`Tests 78 passed (78)`。
 - 工作流静态检查：actionlint v1.7.12（Windows 二进制从 rhysd/actionlint release 下载并校验 SHA256）+ shellcheck v0.12.0，在仓库根运行 `actionlint -shellcheck <shellcheck> -no-color` → 退出码 0（全部工作流零告警）；中途曾捕获 `runner` 上下文不允许出现在 job 级 env 的错误，已改为在步骤内用 `$RUNNER_TEMP`。
 - YAML 解析：`yaml` devDependency 解析三个新工作流均通过（e2e-evidence：1 job；e2e：1 job / 2 触发；nightly：2 job / 2 触发）。
-- e2e:scope 决策示例：`README.md` → `mode=none`；`packages/api/src/routers/shares.ts` → `mode=subset, segments=["04-share"]`；`.github/workflows/e2e.yml` → `mode=all`（10 段，测试基建规则 `e2e-infra`）。
+- e2e:scope 决策示例：`README.md` → `mode=none`；`packages/api/src/routers/shares.ts` → `mode=subset, segments=["04-share"]`；`.github/workflows/e2e.yml` → `mode=all`（10 段，测试基建规则 `e2e-infra`）；本分支相对 `integration/dev-environment-hardening` 实测 `mode=all`（8 个变更文件，其中 3 个 e2e 相关工作流/Playwright 配置命中 `e2e-infra`，文档与工单文件不要求 E2E），即本 PR 自身会触发全部 10 段。
 - `bun run lint`：Biome 只读检查新增测试与配置 0 诊断（本机沙箱拒绝 Biome 写文件，按建议手工格式化后只读复查）。
 - Playwright CI 配置实测：`CI=true bun scripts/run-playwright.ts test --list` → 退出码 0，列出 10 个文件 41 个测试；`test-results/e2e-report.json` 与 `playwright-report/index.html` 均生成，JSON 内的 reporter 为 `[list, json(outputFile=test-results/e2e-report.json), html(outputFolder=playwright-report, open=never)]`。
-- `bun run verify`（合并前）：退出码 0，`验证摘要：通过 5/5 步，总耗时 164.1s`（工单检查 3.3s；只读 lint 6.2s，0 诊断；类型检查 24.2s（本地沙箱逐工作区兜底）；单元测试 121.4s，35 文件 369 测试全过，含新增 25 个；构建 8.9s（本地沙箱逐工作区兜底））；轻预检 `PostgreSQL 16.16，数据库 cloudstorage；已应用 2 个迁移`。
+- `bun run verify`（合并前，实现提交 `5ba627a`）：退出码 0，`验证摘要：通过 5/5 步，总耗时 164.1s`（工单检查 3.3s；只读 lint 6.2s，0 诊断；类型检查 24.2s（本地沙箱逐工作区兜底）；单元测试 121.4s，35 文件 369 测试全过，含新增 25 个；构建 8.9s（本地沙箱逐工作区兜底））；轻预检 `PostgreSQL 16.16，数据库 cloudstorage；已应用 2 个迁移`。
+- 合并 `integration/dev-environment-hardening`：`Already up to date`（集成分支未前进，仍为 `16cf379`）；随后补 e2e 工作流范围映射并重跑 `bun run verify`：退出码 0，`验证摘要：通过 5/5 步，总耗时 163.7s`（工单检查 3.3s、只读 lint 6.1s、类型检查 24.3s（兜底）、单元测试 121.1s、构建 8.9s（兜底））。
 
 ### 偏离与已知限制
 
