@@ -1,0 +1,254 @@
+name: E2E
+
+# 真实栈 E2E：PostgreSQL + Redis service，Web / API / Worker 真实进程。
+# 触发方式：e2e-evidence.yml 通过 gh workflow run 自动触发；也可手动兜底。
+# 结束时（无论成败）在 inputs.sha 上回写固定名称 e2e-evidence 的 check run：
+# 有 check_run_id 时 PATCH 已有检查，否则在该 sha 上新建。
+# 所有环境值都是固定占位值，不引用 secrets。
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 要验证的提交 SHA
+        required: true
+        type: string
+      segments:
+        description: 逗号分隔的 E2E 段落 ID，或 all
+        required: true
+        type: string
+      check_run_id:
+        description: 要回写的 e2e-evidence check run id（可选）
+        required: false
+        type: string
+      pr_number:
+        description: PR 号（可选，仅用于摘要与日志）
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      sha:
+        description: 要验证的提交 SHA
+        required: true
+        type: string
+      segments:
+        description: 逗号分隔的 E2E 段落 ID，或 all
+        required: true
+        type: string
+      check_run_id:
+        description: 要回写的 e2e-evidence check run id（可选）
+        required: false
+        type: string
+      pr_number:
+        description: PR 号（可选，仅用于摘要与日志）
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  checks: write
+
+concurrency:
+  group: e2e-${{ inputs.sha }}-${{ inputs.segments }}
+  cancel-in-progress: true
+
+env:
+  TURBO_TELEMETRY_DISABLED: "1"
+  DO_NOT_TRACK: "1"
+  CI: "true"
+  CLOUDSTORAGE_LOG_DIR: ${{ github.workspace }}/test-results/logs
+  CLOUDSTORAGE_CI_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/cloudstorage
+  CLOUDSTORAGE_CI_REDIS_URL: redis://127.0.0.1:6379
+  CLOUDSTORAGE_CI_BETTER_AUTH_SECRET: ci-placeholder-better-auth-secret-0123456789
+  CLOUDSTORAGE_CI_STORAGE_ENCRYPTION_KEY: ci-placeholder-storage-encryption-key-012345
+
+jobs:
+  e2e:
+    name: 真实栈 E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cloudstorage
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cloudstorage"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: 检出代码（指定提交）
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
+      - name: 安装 Bun 1.4.5
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: 缓存 Bun 安装缓存与构建产物
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.bun/install/cache
+            .turbo
+            apps/web/.next/cache
+          key: bun-${{ runner.os }}-e2e-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-e2e-
+      - name: 写入占位 .env
+        shell: bash
+        run: |
+          cat > .env <<EOF
+          DATABASE_URL=$CLOUDSTORAGE_CI_DATABASE_URL
+          REDIS_URL=$CLOUDSTORAGE_CI_REDIS_URL
+          BETTER_AUTH_SECRET=$CLOUDSTORAGE_CI_BETTER_AUTH_SECRET
+          STORAGE_ENCRYPTION_KEY=$CLOUDSTORAGE_CI_STORAGE_ENCRYPTION_KEY
+          EOF
+      - name: 安装依赖
+        shell: bash
+        run: bun install --frozen-lockfile
+      - name: 安装 Playwright Chromium
+        shell: bash
+        run: bunx playwright install --with-deps chromium
+      - name: 应用数据库迁移
+        shell: bash
+        run: bun run db:migrate
+      - name: 初始化实例（默认创始人，供 E2E 重置使用）
+        shell: bash
+        run: bun run setup -- install --yes --skip-install
+      - name: 后台启动真实栈（Web、API、Worker）
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p test-results/logs
+          nohup bun run dev > test-results/logs/dev-console.log 2>&1 &
+          echo "$!" > test-results/logs/dev.pid
+          echo "已后台启动 bun run dev（pid $(cat test-results/logs/dev.pid)）"
+      - name: 等待 API 与 Web 就绪（最多 180 秒）
+        shell: bash
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 180))
+          until curl -fsS -o /dev/null http://127.0.0.1:3000/health; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::API /health 在 180 秒内未就绪"
+              tail -n 120 test-results/logs/dev-server.log || true
+              exit 1
+            fi
+            sleep 3
+          done
+          until curl -fsS -o /dev/null http://127.0.0.1:3001/; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::Web 首页在 180 秒内未就绪"
+              tail -n 120 test-results/logs/dev-web.log || true
+              exit 1
+            fi
+            sleep 3
+          done
+          echo "API 与 Web 已就绪"
+      - name: 运行映射出的 E2E 段落
+        id: e2e
+        shell: bash
+        env:
+          SEGMENTS: ${{ inputs.segments }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          echo "E2E 段落：$SEGMENTS（PR：${PR_NUMBER:-未提供}）"
+          if [ "$SEGMENTS" = "all" ]; then
+            bun run verify:e2e -- --all
+          else
+            IFS=',' read -r -a ids <<< "$SEGMENTS"
+            bun run verify:e2e -- "${ids[@]}"
+          fi
+      - name: 失败时打印日志路径与尾部
+        if: failure()
+        shell: bash
+        run: |
+          set -uo pipefail
+          echo "日志目录：${GITHUB_WORKSPACE}/test-results/logs"
+          ls -la test-results/logs || true
+          for log in test-results/logs/*.log; do
+            echo "===== $log ====="
+            tail -n 120 "$log" || true
+          done
+      - name: 上传 E2E 产物（trace、报告、日志）
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-evidence-results
+          path: |
+            test-results/**
+            playwright-report/**
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: 回写 e2e-evidence 检查结论
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ inputs.sha }}
+          SEGMENTS: ${{ inputs.segments }}
+          CHECK_RUN_ID: ${{ inputs.check_run_id }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          E2E_OUTCOME: ${{ steps.e2e.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$E2E_OUTCOME" = "success" ]; then
+            conclusion="success"
+            title="E2E 证据门：通过"
+          else
+            conclusion="failure"
+            title="E2E 证据门：未通过"
+          fi
+          summary="段落：$SEGMENTS；结果：$conclusion；运行：$RUN_URL；artifact：e2e-evidence-results"
+          if [ -n "${PR_NUMBER:-}" ]; then
+            summary="$summary；PR：#$PR_NUMBER"
+          fi
+          if [ "$conclusion" != "success" ]; then
+            summary="$summary；手动重跑：gh workflow run e2e.yml --ref <提交所在分支> -f sha=$SHA -f segments=$SEGMENTS"
+          fi
+          if [ -n "$CHECK_RUN_ID" ]; then
+            payload="$(jq -n \
+              --arg conclusion "$conclusion" \
+              --arg title "$title" \
+              --arg summary "$summary" \
+              '{status: "completed", conclusion: $conclusion, output: {title: $title, summary: $summary}}')"
+            gh api --method PATCH "repos/$REPO/check-runs/$CHECK_RUN_ID" --input - <<<"$payload" >/dev/null
+            echo "已更新 e2e-evidence（id=$CHECK_RUN_ID）：$conclusion"
+          else
+            payload="$(jq -n \
+              --arg sha "$SHA" \
+              --arg conclusion "$conclusion" \
+              --arg title "$title" \
+              --arg summary "$summary" \
+              '{name: "e2e-evidence", head_sha: $sha, status: "completed", conclusion: $conclusion, output: {title: $title, summary: $summary}}')"
+            gh api --method POST "repos/$REPO/check-runs" --input - <<<"$payload" >/dev/null
+            echo "已在 $SHA 上创建 e2e-evidence：$conclusion"
+          fi
+          {
+            echo "### E2E 证据门：$conclusion"
+            echo ""
+            echo "- 段落：$SEGMENTS"
+            echo "- 结果：$conclusion"
+            echo "- 运行：$RUN_URL"
+            echo "- artifact：e2e-evidence-results"
+          } >> "$GITHUB_STEP_SUMMARY"
