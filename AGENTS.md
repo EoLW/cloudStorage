@@ -19,6 +19,9 @@
 
 ## 验证
 
+- `bun run verify`：验证链唯一入口：轻预检 + 只读 lint + 类型检查 + 单测 + 构建，每步输出 OK/FAIL 与耗时；需要 PostgreSQL 可用且迁移已应用，不启动服务、不重置数据。
+- `bun run verify:e2e -- <段落ID...>|--all`：重预检（数据库、Redis、端口、API 健康、Web 首页、Worker 在线）后运行指定 E2E 段落；`--` 之后的参数透传给 Playwright。
+- `bun run doctor`：环境自检：运行时版本、环境变量必填项、数据库、缓存、端口、迁移、Playwright 浏览器；每项给修复命令，关键项缺失时退出码 1。
 - `bun run check-types`：执行全仓类型检查，不修改源码。
 - `bun run build`：构建受影响的工作区。
 - `bun run test`：Vitest 领域规则测试（路径、命名、分享、配额、适配器契约等）。
