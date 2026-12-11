@@ -97,6 +97,8 @@ pm2 start ecosystem.config.cjs
 
 ## 验证
 
+完整的测试说明（测试栈启动、命令语义、E2E 段落与证据门、冒烟、日志、跨平台注意）见 [TESTING.md](./TESTING.md)。
+
 ```bash
 bun run verify       # 一条命令：轻预检 + 只读 lint + 类型检查 + 单测 + 构建
 bun run verify:e2e   # 重预检后运行指定 E2E 段落（需先启动 Web/API/Worker）

@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: resolved
 
 # 开发环境与验证链加固
 
