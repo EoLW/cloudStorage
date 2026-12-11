@@ -136,8 +136,8 @@ bun run verify:e2e -- 01-auth -- --grep 登录
 
 - 不需要 E2E：直接创建 `success` 的 `e2e-evidence`，PR 可合并。
 - 需要 E2E：先创建 pending 检查，再以**本地复用工作流**（`uses: ./.github/workflows/e2e.yml`）在同一个
-  workflow run 里跑真实栈（PostgreSQL、Redis、Web、API、Worker）；`e2e.yml` 的只写 `report` job 在同一提交
-  回写 success/failure，并附带运行链接与 artifact 名称。
+  workflow run 里跑真实栈（PostgreSQL、Redis、Web、API、Worker）；`e2e.yml` 本身只读，
+  由证据门的 `finalize` job 依据它的结果在同一提交回写 success/failure，并附带运行链接与 artifact 名称。
 - 复用工作流不依赖默认分支上已存在 `e2e.yml`，所以首次引入证据门的 PR 也能自举；也不存在令牌触发的递归运行。
 - 新提交会重新判定并运行，旧提交上的证据自动失效；创建新检查前会把同一 SHA 上遗留的
   `in_progress` / `queued` 检查置为 neutral；复用工作流异常结束时 `finalize` job 会把未完成的检查置为 failure。

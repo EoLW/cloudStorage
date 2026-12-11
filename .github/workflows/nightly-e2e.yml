@@ -1,7 +1,7 @@
 name: Nightly E2E
 
 # 夜间全量 E2E：UTC 18:00（北京时间 02:00）定时运行全部段落；
-# 复用 e2e.yml 的真实栈与 check run 回写。失败时自动创建 needs-triage issue，
+# 复用只读的 e2e.yml 真实栈。失败时自动创建 needs-triage issue，
 # 正文带运行链接、artifact 名称与日志尾部。所有环境值都是固定占位值，不引用 secrets。
 
 on:
@@ -12,10 +12,8 @@ on:
 permissions:
   contents: read
   # gh run download（report-failure 下载附件）需要 actions: read；
-  # 被调用的 e2e.yml 要在同一 SHA 回写 e2e-evidence，需要 checks: write。
-  # 调用链上不能降级，否则复用工作流的回写会 403。
+  # 复用的 e2e.yml 只读，不需要 checks: write。
   actions: read
-  checks: write
   issues: write
 
 concurrency:
@@ -29,7 +27,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      checks: write
     with:
       sha: ${{ github.sha }}
       segments: all

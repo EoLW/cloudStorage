@@ -2,9 +2,8 @@ name: E2E
 
 # 真实栈 E2E：PostgreSQL + Redis service，Web / API / Worker 真实进程。
 # 触发方式：e2e-evidence.yml 以本地复用工作流（uses）调用；也可在 main 上手动 workflow_dispatch 兜底。
-# 权限最小化：跑测试的 e2e job 只读；回写检查的 report job 只有 checks: write 且不检出代码。
-# 结束时（无论成败）在 inputs.sha 上回写固定名称 e2e-evidence 的 check run：
-# 有 check_run_id 时 PATCH 已有检查，否则在该 sha 上新建。
+# 本工作流只读：检出并运行不可信提交的 job 不持有任何写权限；
+# e2e-evidence 的结论由调用方在 finalize job 里依据本工作流的结果回写。
 # 所有环境值都是固定占位值，不引用 secrets。
 
 on:
@@ -18,14 +17,6 @@ on:
         description: 逗号分隔的 E2E 段落 ID，或 all
         required: true
         type: string
-      check_run_id:
-        description: 要回写的 e2e-evidence check run id（可选）
-        required: false
-        type: string
-      pr_number:
-        description: PR 号（可选，仅用于摘要与日志）
-        required: false
-        type: string
   workflow_call:
     inputs:
       sha:
@@ -35,14 +26,6 @@ on:
       segments:
         description: 逗号分隔的 E2E 段落 ID，或 all
         required: true
-        type: string
-      check_run_id:
-        description: 要回写的 e2e-evidence check run id（可选）
-        required: false
-        type: string
-      pr_number:
-        description: PR 号（可选，仅用于摘要与日志）
-        required: false
         type: string
 
 concurrency:
@@ -155,10 +138,9 @@ jobs:
         shell: bash
         env:
           SEGMENTS: ${{ inputs.segments }}
-          PR_NUMBER: ${{ inputs.pr_number }}
         run: |
           set -euo pipefail
-          echo "E2E 段落：$SEGMENTS（PR：${PR_NUMBER:-未提供}）"
+          echo "E2E 段落：$SEGMENTS"
           if [ "$SEGMENTS" = "all" ]; then
             bun run verify:e2e -- --all
           else
@@ -187,67 +169,3 @@ jobs:
             playwright-report/**
           if-no-files-found: ignore
           retention-days: 14
-
-  report:
-    name: 回写证据门结论
-    needs: e2e
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    # 只写检查，不检出任何代码。
-    permissions:
-      checks: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      REPO: ${{ github.repository }}
-      SHA: ${{ inputs.sha }}
-      SEGMENTS: ${{ inputs.segments }}
-      CHECK_RUN_ID: ${{ inputs.check_run_id }}
-      PR_NUMBER: ${{ inputs.pr_number }}
-      E2E_RESULT: ${{ needs.e2e.result }}
-      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-    steps:
-      - name: 回写 e2e-evidence 检查结论
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "$E2E_RESULT" = "success" ]; then
-            conclusion="success"
-            title="E2E 证据门：通过"
-          else
-            conclusion="failure"
-            title="E2E 证据门：未通过"
-          fi
-          summary="段落：$SEGMENTS；结果：$conclusion；运行：$RUN_URL；artifact：e2e-evidence-results"
-          if [ -n "${PR_NUMBER:-}" ]; then
-            summary="$summary；PR：#$PR_NUMBER"
-          fi
-          if [ "$conclusion" != "success" ]; then
-            summary="$summary；手动重跑：gh workflow run e2e.yml --ref <提交所在分支> -f sha=$SHA -f segments=$SEGMENTS"
-          fi
-          if [ -n "$CHECK_RUN_ID" ]; then
-            payload="$(jq -n \
-              --arg conclusion "$conclusion" \
-              --arg title "$title" \
-              --arg summary "$summary" \
-              '{status: "completed", conclusion: $conclusion, output: {title: $title, summary: $summary}}')"
-            gh api --method PATCH "repos/$REPO/check-runs/$CHECK_RUN_ID" --input - <<<"$payload" >/dev/null
-            echo "已更新 e2e-evidence（id=$CHECK_RUN_ID）：$conclusion"
-          else
-            payload="$(jq -n \
-              --arg sha "$SHA" \
-              --arg conclusion "$conclusion" \
-              --arg title "$title" \
-              --arg summary "$summary" \
-              '{name: "e2e-evidence", head_sha: $sha, status: "completed", conclusion: $conclusion, output: {title: $title, summary: $summary}}')"
-            gh api --method POST "repos/$REPO/check-runs" --input - <<<"$payload" >/dev/null
-            echo "已在 $SHA 上创建 e2e-evidence：$conclusion"
-          fi
-          {
-            echo "### E2E 证据门：$conclusion"
-            echo ""
-            echo "- 段落：$SEGMENTS"
-            echo "- 结果：$conclusion"
-            echo "- 运行：$RUN_URL"
-            echo "- artifact：e2e-evidence-results"
-          } >> "$GITHUB_STEP_SUMMARY"

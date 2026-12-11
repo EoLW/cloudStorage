@@ -130,7 +130,7 @@ CI 在 PR 上运行 `.github/workflows/verify.yml`，其中聚合 job `verify` �
 需要 E2E 的改动必须在真实 E2E 通过后才能合并。`.github/workflows/e2e-evidence.yml` 在 PR 上始终运行（不加 paths 过滤），用 `bun run e2e:scope` 按变更路径判定：
 
 - 不需要 E2E：直接创建 success 的必需检查 `e2e-evidence`，PR 可以合并。
-- 需要 E2E：创建 pending 的 `e2e-evidence`，并用**本地复用工作流**（`uses: ./.github/workflows/e2e.yml`）在同一个 workflow run 里跑真实栈（PostgreSQL、Redis、Web、API、Worker）；`e2e.yml` 的只写 `report` job 在同一提交回写 success/failure，trace、JSON/HTML 报告与日志始终作为 artifact 上传。
+- 需要 E2E：创建 pending 的 `e2e-evidence`，并用**本地复用工作流**（`uses: ./.github/workflows/e2e.yml`）在同一个 workflow run 里跑真实栈（PostgreSQL、Redis、Web、API、Worker）；`e2e.yml` 只读，由证据门的 `finalize` job 在同一提交回写 success/failure，trace、JSON/HTML 报告与日志始终作为 artifact 上传。
 - 复用工作流不依赖默认分支上已有 `e2e.yml`，首次引入证据门的 PR 也能自举；不存在令牌触发的递归运行。
 - 新提交会让旧证据失效：每次 `synchronize` 都重新判定并运行，旧提交上的检查不再影响当前 HEAD。
 - 手动兜底（`e2e.yml` 合入 `main` 后可用）：`gh workflow run e2e.yml --ref <分支> -f sha=<提交> -f segments=<段落或 all>`。

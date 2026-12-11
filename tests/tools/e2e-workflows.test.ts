@@ -139,12 +139,12 @@ describe("e2e-evidence.yml 证据门契约", () => {
 			expect.arrayContaining(["scope", "prepare"]),
 		);
 		expect(jobs.e2e?.if ?? "").toContain("needed");
-		expect(jobs.e2e?.permissions).toMatchObject({ checks: "write" });
+		expect(jobs.e2e?.permissions).toMatchObject({ contents: "read" });
+		expect(jobs.e2e?.permissions).not.toHaveProperty("checks");
 		const withInputs = jobs.e2e?.with ?? {};
 		expect(withInputs.sha).toBeTruthy();
 		expect(withInputs.segments).toBeTruthy();
-		expect(withInputs.check_run_id).toBeTruthy();
-		expect(withInputs.pr_number).toBeTruthy();
+		expect(withInputs).not.toHaveProperty("check_run_id");
 		expect(runCommands(stepsOf(evidence, "prepare"))).not.toContain(
 			"gh workflow run",
 		);
@@ -153,17 +153,19 @@ describe("e2e-evidence.yml 证据门契约", () => {
 		);
 	});
 
-	it("复用工作流异常时由 finalize 把未完成证据置为 failure", () => {
+	it("由 finalize 依据复用工作流结果回写 success/failure", () => {
 		expect(jobs.finalize?.needs).toEqual(
 			expect.arrayContaining(["scope", "prepare", "e2e"]),
 		);
 		expect(jobs.finalize?.if ?? "").toContain("always()");
-		expect(jobs.finalize?.if ?? "").toContain("result != 'success'");
+		expect(jobs.finalize?.permissions).toMatchObject({ checks: "write" });
 		const run = runCommands(stepsOf(evidence, "finalize"));
 		expect(run).toContain("check-runs");
-		expect(run).toContain("in_progress");
 		expect(run).toContain("--method PATCH");
-		expect(run).toContain("failure");
+		expect(run).toContain('conclusion="success"');
+		expect(run).toContain('conclusion="failure"');
+		expect(JSON.stringify(jobs.finalize)).toContain("needs.e2e.result");
+		expect(run).toContain("::error::");
 	});
 
 	it("fork PR 明确说明无写权限并给出处理指针", () => {
@@ -191,10 +193,8 @@ describe("e2e.yml 真实栈契约", () => {
 			expect(inputs.segments?.required, `${trigger} 的 segments 必填`).toBe(
 				true,
 			);
-			expect(inputs.check_run_id, `${trigger} 缺少 check_run_id`).toBeTruthy();
-			expect(inputs.pr_number, `${trigger} 缺少 pr_number`).toBeTruthy();
-			expect(inputs.check_run_id?.required ?? false).toBe(false);
-			expect(inputs.pr_number?.required ?? false).toBe(false);
+			expect(inputs.check_run_id).toBeUndefined();
+			expect(inputs.pr_number).toBeUndefined();
 		}
 	});
 
@@ -300,27 +300,11 @@ describe("e2e.yml 真实栈契约", () => {
 		expect(logStep?.run ?? "").toContain("test-results/logs");
 	});
 
-	it("由独立的只写 report job 回写 e2e-evidence，PATCH 已有检查或新建", () => {
-		expect(jobs.report?.needs).toBe("e2e");
-		expect(jobs.report?.if).toBe("always()");
-		expect(jobs.report?.permissions).toMatchObject({ checks: "write" });
-		const reportSteps = stepsOf(e2e, "report");
-		expect(
-			reportSteps.some((step) => step.uses?.startsWith("actions/checkout")),
-		).toBe(false);
-		const writeback = findStep(
-			reportSteps,
-			(step) =>
-				(step.run ?? "").includes("check-runs") &&
-				(step.run ?? "").includes("e2e-evidence"),
-		);
-		expect(writeback, "缺少 check run 回写步骤").toBeTruthy();
-		const run = writeback?.run ?? "";
-		expect(run).toContain("--method PATCH");
-		expect(run).toContain("--method POST");
-		expect(run).toContain('status: "completed"');
-		expect(run).toContain("手动重跑");
-		expect(run).toContain("gh workflow run e2e.yml");
+	it("工作流只读，不持有任何 check run 写权限（回写由调用方负责）", () => {
+		expect(Object.keys(jobs)).toEqual(["e2e"]);
+		expect(jobs.e2e?.permissions).toMatchObject({ contents: "read" });
+		expect(jobs.e2e?.permissions).not.toHaveProperty("checks");
+		expect(allRunCommands(e2e)).not.toContain("check-runs");
 	});
 
 	it("不在工作流级授予写权限，且不引用 secrets", () => {
@@ -353,28 +337,27 @@ describe("nightly-e2e.yml 夜间全量契约", () => {
 		expect(job?.with?.segments).toBe("all");
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions 表达式必须原样保留
 		expect(job?.with?.sha).toBe("${{ github.sha }}");
-		expect(job?.permissions?.checks).toBe("write");
+		expect(job?.permissions?.checks).toBeUndefined();
 		expect(job?.permissions?.actions).toBe("read");
 		expect(job?.permissions?.contents).toBe("read");
 	});
 
-	it("工作流级权限覆盖 actions/checks/issues 且调用链不降级", () => {
+	it("工作流级权限覆盖 actions/issues 且不需要 checks 写权限", () => {
 		expect(nightly.workflow.permissions).toMatchObject({
 			contents: "read",
 			actions: "read",
-			checks: "write",
 			issues: "write",
 		});
+		expect(nightly.workflow.permissions).not.toHaveProperty("checks");
 		const report = jobsOf(nightly)["report-failure"];
 		expect(report?.permissions).toMatchObject({
 			contents: "read",
 			actions: "read",
 			issues: "write",
 		});
+		// 被复用的 e2e.yml 是只读工作流，没有任何 check run 写权限。
 		const called = loadWorkflow("e2e.yml");
-		expect(jobsOf(called).report?.permissions).toMatchObject({
-			checks: "write",
-		});
+		expect(JSON.stringify(jobsOf(called))).not.toContain('"checks":"write"');
 	});
 
 	it("失败时用 gh issue create 建 needs-triage issue，正文含运行、artifact 与日志尾部", () => {

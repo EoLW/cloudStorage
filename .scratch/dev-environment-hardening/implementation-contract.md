@@ -73,7 +73,7 @@ Status: ready-for-agent
 
 - `.github/workflows/verify.yml`：`pull_request`、`push: main`、`workflow_dispatch`；聚合 job 名 **`verify`**（`if: always()`，任一依赖失败/取消即失败，跳过的文档快速路径视为通过）。
 - `.github/workflows/e2e-evidence.yml`：`pull_request`，**不加路径过滤**；通过 Check Run API 写固定名称 `e2e-evidence` 的检查（不需要 E2E 时直接 success；需要时创建 pending，并用**本地复用工作流** `uses: ./.github/workflows/e2e.yml` 在同一个 run 里跑真实栈，**由 `e2e.yml` 的只写 report job 在同一 SHA 回写结果**；复用工作流异常时由 finalize job 置为 failure；创建新检查前把同一 SHA 上遗留的 in_progress/queued 检查置为 neutral）。不要用 `gh workflow run` 自触发：默认分支上没有该工作流时 dispatch 会 404，且会让首个 PR 无法自举。
-- `.github/workflows/e2e.yml`：`workflow_call` 供证据门复用；`workflow_dispatch`（`sha`、`segments`）供合入默认分支后的人工兜底；真实栈（Web/API/Worker/PostgreSQL/Redis）；只读的 e2e job 跑测试，只写的 report job 回写同一 SHA 的 `e2e-evidence`。
+- `.github/workflows/e2e.yml`：`workflow_call` 供证据门复用；`workflow_dispatch`（`sha`、`segments`）供合入默认分支后的人工兜底；真实栈（Web/API/Worker/PostgreSQL/Redis）；整个工作流只读，证据结论由调用方的 finalize job 依据其结果回写。
 - `.github/workflows/nightly-e2e.yml`：每日定时全量 E2E，失败自动 `gh issue create`（带日志与产物链接）。
 - `.github/workflows/security.yml`：`bun audit`、`bun install --frozen-lockfile` 漂移检查、gitleaks 密钥扫描、actionlint 工作流静态检查、CodeQL `languages: actions`。
 - 所有 CI 环境值使用固定占位值，不引用 secrets；unit job 只起 PostgreSQL service（单测不需要 Redis）。
