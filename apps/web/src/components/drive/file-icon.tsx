@@ -70,6 +70,7 @@ export function FileGlyph({
 			className={`relative grid ${box} border-border/70 bg-surface-secondary shrink-0 place-items-center overflow-hidden rounded-lg border`}
 		>
 			{showThumb ? (
+				// biome-ignore lint/performance/noImgElement: 缩略图来自跨源且依赖会话 Cookie 的数据面接口，next/image 优化器无法携带凭据获取
 				<img
 					alt=""
 					className="size-full object-cover"

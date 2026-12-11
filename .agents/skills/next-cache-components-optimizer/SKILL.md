@@ -1,14 +1,15 @@
 ---
+
 name: next-cache-components-optimizer
 description: >
-  Optimize the meaningful UI available immediately from a Next.js route on an
-  initial load (hard navigation) or named client-side navigation (soft
-  navigation). Encode the goal as a failing @next/playwright instant() e2e and
-  work it to green, one verified route and entry point at a time; the shipped
-  test then guards against regression. Use when asked to grow a static shell,
-  fix a slow first paint or non-instant navigation, diagnose which Suspense
-  boundary blocks useful UI, or add instant() regression coverage. Requires
-  Next.js 16.3+ with Cache Components already adopted.
+Optimize the meaningful UI available immediately from a Next.js route on an
+initial load (hard navigation) or named client-side navigation (soft
+navigation). Encode the goal as a failing @next/playwright instant() e2e and
+work it to green, one verified route and entry point at a time; the shipped
+test then guards against regression. Use when asked to grow a static shell,
+fix a slow first paint or non-instant navigation, diagnose which Suspense
+boundary blocks useful UI, or add instant() regression coverage. Requires
+Next.js 16.3+ with Cache Components already adopted.
 ---
 
 # next-cache-components-optimizer
@@ -336,12 +337,12 @@ now commits instantly. Verify:
 - **Side effects still fire.** A deferred `redirect()` or `notFound()` still
   happens at request time. Confirm unauthorized and missing-record behavior.
   If the route must preserve an HTTP status, account for [streaming status-code
-  behavior](https://nextjs.org/docs/app/guides/streaming#status-codes).
+behavior](https://nextjs.org/docs/app/guides/streaming#status-codes).
 - **Supported viewports reach the real UI** after the stream.
 - **Client state survives.** Because the layout UI is hoisted into the stable
   shell rather than swapped on resolve, open menus, scroll position, focus,
   and input state persist across the stream. See [Preserving UI
-  state](https://nextjs.org/docs/app/guides/preserving-ui-state).
+state](https://nextjs.org/docs/app/guides/preserving-ui-state).
 - **Pre-existing failures stay separate.** If the route errors after the
   change, reproduce it on the base branch. The same failure there is an
   environment or data problem, not an optimizer regression.
@@ -391,7 +392,7 @@ three hold, you are not done.
 - With parallel routes, only the slots that change re-render on a soft
   navigation; client-rendered navigation UI does not re-render at all. Do not
   chase a slot the navigation never touches. See [Loading and Error UI with
-  Parallel Routes](https://nextjs.org/docs/app/api-reference/file-conventions/parallel-routes#loading-and-error-ui).
+Parallel Routes](https://nextjs.org/docs/app/api-reference/file-conventions/parallel-routes#loading-and-error-ui).
 
 ## Files
 

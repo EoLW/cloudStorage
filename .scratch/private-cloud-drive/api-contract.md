@@ -16,69 +16,151 @@
 
 ```ts
 type AdminUser = {
-  id: string; name: string; username: string; email: string;
-  emailVerified: boolean;
-  role: "founder" | "admin";
-  mustChangePassword: boolean; disabled: boolean;
-  createdAt: string;
+	id: string;
+	name: string;
+	username: string;
+	email: string;
+	emailVerified: boolean;
+	role: "founder" | "admin";
+	mustChangePassword: boolean;
+	disabled: boolean;
+	createdAt: string;
 };
 type FileNode = {
-  id: string; parentId: string | null; name: string; type: "file" | "folder";
-  size: number; mimeType: string | null; extension: string | null;
-  checksum: string | null;
-  createdAt: string; updatedAt: string;
-  createdByName: string | null; updatedByName: string | null;
-  isFavorite: boolean;
-  childCount?: number;
-  storageConnectionName?: string | null;
+	id: string;
+	parentId: string | null;
+	name: string;
+	type: "file" | "folder";
+	size: number;
+	mimeType: string | null;
+	extension: string | null;
+	checksum: string | null;
+	createdAt: string;
+	updatedAt: string;
+	createdByName: string | null;
+	updatedByName: string | null;
+	isFavorite: boolean;
+	childCount?: number;
+	storageConnectionName?: string | null;
 };
 type Crumb = { id: string | null; name: string };
 type Paginated<T> = { items: T[]; total: number; nextCursor?: string | null };
 type UploadTask = {
-  id: string; parentId: string | null; name: string; relativePath: string | null;
-  size: number; uploadedBytes: number; status:
-  "queued"|"uploading"|"paused"|"resuming"|"processing"|"completed"|"failed"|"cancelled";
-  error: string | null; mimeType: string | null; connectionId: string;
-  connectionType: "local"|"s3"|"cos"|"oss"; mode: "local"|"cloud";
-  chunkSize: number; createdAt: string; updatedAt: string;
+	id: string;
+	parentId: string | null;
+	name: string;
+	relativePath: string | null;
+	size: number;
+	uploadedBytes: number;
+	status:
+		| "queued"
+		| "uploading"
+		| "paused"
+		| "resuming"
+		| "processing"
+		| "completed"
+		| "failed"
+		| "cancelled";
+	error: string | null;
+	mimeType: string | null;
+	connectionId: string;
+	connectionType: "local" | "s3" | "cos" | "oss";
+	mode: "local" | "cloud";
+	chunkSize: number;
+	createdAt: string;
+	updatedAt: string;
 };
 type ShareInfo = {
-  id: string; nodeId: string; nodeName: string; nodeType: "file"|"folder";
-  displayName: string | null; hasPassword: boolean;
-  expiresAt: string | null; expired: boolean; revokedAt: string | null;
-  accessCount: number; downloadCount: number;
-  lastAccessedAt: string | null; createdAt: string;
+	id: string;
+	nodeId: string;
+	nodeName: string;
+	nodeType: "file" | "folder";
+	displayName: string | null;
+	hasPassword: boolean;
+	expiresAt: string | null;
+	expired: boolean;
+	revokedAt: string | null;
+	accessCount: number;
+	downloadCount: number;
+	lastAccessedAt: string | null;
+	createdAt: string;
 };
 type StorageConnectionInfo = {
-  id: string; name: string; type: "local"|"s3"|"cos"|"oss";
-  isDefault: boolean; basePath: string; bucket: string | null; region: string | null;
-  endpoint: string | null; forcePathStyle: boolean;
-  accessKeyMasked: string | null; hasSecret: boolean;
-  quotaBytes: number | null; enabled: boolean; createdAt: string;
+	id: string;
+	name: string;
+	type: "local" | "s3" | "cos" | "oss";
+	isDefault: boolean;
+	basePath: string;
+	bucket: string | null;
+	region: string | null;
+	endpoint: string | null;
+	forcePathStyle: boolean;
+	accessKeyMasked: string | null;
+	hasSecret: boolean;
+	quotaBytes: number | null;
+	enabled: boolean;
+	createdAt: string;
 };
 type SyncTaskInfo = {
-  id: string; sourceConnectionId: string; targetConnectionId: string;
-  status: "queued"|"running"|"paused"|"completed"|"failed"|"cancelled";
-  total: number; completed: number; failed: number; conflicts: number;
-  progress: number; error: string | null; createdAt: string; updatedAt: string;
+	id: string;
+	sourceConnectionId: string;
+	targetConnectionId: string;
+	status:
+		| "queued"
+		| "running"
+		| "paused"
+		| "completed"
+		| "failed"
+		| "cancelled";
+	total: number;
+	completed: number;
+	failed: number;
+	conflicts: number;
+	progress: number;
+	error: string | null;
+	createdAt: string;
+	updatedAt: string;
 };
 type ArchiveTaskInfo = {
-  id: string; type: "zip"|"extract"; status: "queued"|"running"|"completed"|"failed"|"cancelled";
-  progress: number; name: string; resultNodeId: string | null; error: string | null;
-  createdAt: string; updatedAt: string;
+	id: string;
+	type: "zip" | "extract";
+	status: "queued" | "running" | "completed" | "failed" | "cancelled";
+	progress: number;
+	name: string;
+	resultNodeId: string | null;
+	error: string | null;
+	createdAt: string;
+	updatedAt: string;
 };
 type AuditLogInfo = {
-  id: string; actorId: string | null; actorName: string | null; action: string;
-  resourceType: string | null; resourceId: string | null;
-  metadata: Record<string, unknown> | null; ip: string | null; createdAt: string;
+	id: string;
+	actorId: string | null;
+	actorName: string | null;
+	action: string;
+	resourceType: string | null;
+	resourceId: string | null;
+	metadata: Record<string, unknown> | null;
+	ip: string | null;
+	createdAt: string;
 };
 type AppSettings = {
-  smtp: { host: string; port: number; secure: boolean; user: string;
-    fromEmail: string; fromName: string; configured: boolean };
-  quota: { systemQuotaBytes: number | null; maxFileSizeBytes: number | null;
-    maxConcurrentUploads: number; maxConcurrentChunks: number };
-  auditRetentionDays: number;
-  syncReadOnly: boolean;
+	smtp: {
+		host: string;
+		port: number;
+		secure: boolean;
+		user: string;
+		fromEmail: string;
+		fromName: string;
+		configured: boolean;
+	};
+	quota: {
+		systemQuotaBytes: number | null;
+		maxFileSizeBytes: number | null;
+		maxConcurrentUploads: number;
+		maxConcurrentChunks: number;
+	};
+	auditRetentionDays: number;
+	syncReadOnly: boolean;
 };
 ```
 

@@ -83,12 +83,16 @@ pm2 start ecosystem.config.cjs
 ## 验证
 
 ```bash
-bun run check-types  # 全仓类型检查
+bun run check-types  # 全仓类型检查（不修改文件）
 bun run test         # Vitest 领域规则测试
 bun run test:e2e     # Playwright 浏览器 E2E（需先启动 Web/API/Worker）
 bun run build        # 构建全部工作区
-bun run check        # Biome 格式化与修复
+bun run lint         # Biome 只读检查（CI 使用，不修改文件）
+bun run lint:fix     # Biome 自动修复（会写入文件）
+bun run check        # 兼容别名，等同 lint:fix，会写入文件
 ```
+
+`bun run lint` 是 CI 使用的只读检查；`lint:fix` 与 `check` 会写入文件，交付前检查它们产生的改动。
 
 E2E 会重置测试数据库中的文件空间与创始人密码（`E2eReset12345`），并自动完成首登改密流程，请勿对生产数据库运行。
 

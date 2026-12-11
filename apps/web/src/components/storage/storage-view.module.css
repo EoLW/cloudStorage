@@ -354,6 +354,7 @@
 
 @media (max-width: 900px) {
 	.desktopOnly {
+		/* biome-ignore lint/complexity/noImportantStyles: 窄屏隐藏需要压过使用处叠加的模块类与按钮组件的 display 声明 */
 		display: none !important;
 	}
 

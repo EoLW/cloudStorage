@@ -1,28 +1,28 @@
 {
-  "name": "@cloudstorage/api",
-  "type": "module",
-  "exports": {
-    ".": "./src/index.ts",
-    "./*": "./src/*.ts"
-  },
-  "scripts": {
-    "build": "tsc -b",
-    "check-types": "tsc -b"
-  },
-  "dependencies": {
-    "@cloudstorage/auth": "workspace:*",
-    "@cloudstorage/db": "workspace:*",
-    "@cloudstorage/storage": "workspace:*",
-    "@orpc/client": "catalog:",
-    "@orpc/openapi": "catalog:",
-    "@orpc/server": "catalog:",
-    "@orpc/zod": "catalog:",
-    "mime-types": "^3.0.2",
-    "zod": "catalog:"
-  },
-  "devDependencies": {
-    "@cloudstorage/config": "workspace:*",
-    "@types/mime-types": "^3.0.1",
-    "typescript": "catalog:"
-  }
+	"name": "@cloudstorage/api",
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts",
+		"./*": "./src/*.ts"
+	},
+	"scripts": {
+		"build": "tsc -b",
+		"check-types": "tsc -b"
+	},
+	"dependencies": {
+		"@cloudstorage/auth": "workspace:*",
+		"@cloudstorage/db": "workspace:*",
+		"@cloudstorage/storage": "workspace:*",
+		"@orpc/client": "catalog:",
+		"@orpc/openapi": "catalog:",
+		"@orpc/server": "catalog:",
+		"@orpc/zod": "catalog:",
+		"mime-types": "^3.0.2",
+		"zod": "catalog:"
+	},
+	"devDependencies": {
+		"@cloudstorage/config": "workspace:*",
+		"@types/mime-types": "^3.0.1",
+		"typescript": "catalog:"
+	}
 }

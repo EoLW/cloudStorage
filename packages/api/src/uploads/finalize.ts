@@ -409,7 +409,9 @@ export function createUploadFinalizer(
 			const offset = Number(part.offset);
 			const size = Number(part.size);
 			if (offset !== expectedOffset) {
-				throw invalidPart("分片偏移不连续，存在缺片或乱序，请重新上传缺少或乱序的分片");
+				throw invalidPart(
+					"分片偏移不连续，存在缺片或乱序，请重新上传缺少或乱序的分片",
+				);
 			}
 			if (!Number.isInteger(size) || size <= 0) {
 				throw invalidPart("分片大小不合法，请重新上传该分片");

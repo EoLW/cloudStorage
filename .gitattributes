@@ -1,0 +1,6 @@
+# 仓库文本文件统一使用 LF，避免 Windows 检出时产生整文件格式差异。
+# 仅 Windows 原生脚本保留 CRLF。
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

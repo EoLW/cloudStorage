@@ -180,7 +180,11 @@ describe.skipIf(!databaseUrl)("分享链接实时授权深模块（ShareAccess�
 			.from(shareLinks)
 			.where(eq(shareLinks.id, shareId))
 			.limit(1);
-		return rows[0]!;
+		const row = rows[0];
+		if (!row) {
+			throw new Error(`分享记录 ${shareId} 不存在`);
+		}
+		return row;
 	}
 
 	beforeAll(() => {
@@ -312,9 +316,9 @@ describe.skipIf(!databaseUrl)("分享链接实时授权深模块（ShareAccess�
 		// 1. 撤销立即失效
 		const fileA = await insertNode({ name: "撤销测试.txt", type: "file" });
 		const shareA = await insertShare({ nodeId: fileA });
-		expect((await shareAccess.inspectShare({ token: shareA.token })).nodeId).toBe(
-			fileA,
-		);
+		expect(
+			(await shareAccess.inspectShare({ token: shareA.token })).nodeId,
+		).toBe(fileA);
 		await db
 			.update(shareLinks)
 			.set({ revokedAt: currentTime })
@@ -375,7 +379,10 @@ describe.skipIf(!databaseUrl)("分享链接实时授权深模块（ShareAccess�
 			"NOT_FOUND",
 		);
 		await expectOrpcError(
-			shareAccess.authorizeNodeAccess({ token: shareC.token, kind: "download" }),
+			shareAccess.authorizeNodeAccess({
+				token: shareC.token,
+				kind: "download",
+			}),
 			"NOT_FOUND",
 		);
 	});
@@ -413,10 +420,7 @@ describe.skipIf(!databaseUrl)("分享链接实时授权深模块（ShareAccess�
 			}),
 			"FORBIDDEN",
 		);
-		await expectOrpcError(
-			shareAccess.listSharedFolder({ token }),
-			"FORBIDDEN",
-		);
+		await expectOrpcError(shareAccess.listSharedFolder({ token }), "FORBIDDEN");
 
 		// 连续 10 次错误密码触发同 IP 限流
 		for (let i = 0; i < 10; i += 1) {

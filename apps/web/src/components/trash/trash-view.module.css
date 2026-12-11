@@ -105,9 +105,9 @@
 	background: color-mix(in oklch, var(--accent) 7%, transparent);
 }
 
-.checkCell {
+.table .checkCell {
 	width: 2.4rem;
-	padding-right: 0 !important;
+	padding-right: 0;
 }
 
 .name {
