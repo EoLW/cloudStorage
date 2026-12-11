@@ -14,22 +14,22 @@ Status: ready-for-agent
 
 ## 根命令（package.json scripts 最终形态）
 
-| 命令 | 实现 | 语义 |
-| --- | --- | --- |
-| `verify` | `scripts/verify.ts` | 工单检查 + 只读 lint + 类型检查 + 单测 + 构建；开始前轻预检；不启动服务、不重置数据 |
-| `verify:e2e` | `scripts/verify-e2e.ts` | 重预检 + 运行指定 E2E 段落；参数透传给 Playwright |
-| `doctor` | `scripts/doctor.ts` | 环境自检：运行时、环境变量、数据库、缓存、端口、迁移、浏览器 |
-| `lint` | `biome check .` | 只读检查，CI 使用 |
-| `lint:fix` | `biome check --write .` | 自动修复 |
-| `check` | 等同 `lint:fix` | 兼容旧用法，文档标注「会写入文件」 |
-| `tracker:check` | `scripts/check-issues.ts` | 工单检查器；`--dir <feature>` 只看一个功能目录 |
-| `e2e:scope` | `scripts/e2e-scope.ts` | 输入变更路径，输出必须运行的 E2E 段落或「不需要」 |
-| `worktree:bootstrap` | `scripts/worktree.ts` | 从集成分支创建可编译工作树 |
-| `smoke` | `scripts/smoke.ts` | 功能冒烟（底层 `apps/server/tests/feature-smoke.ts`） |
-| `smoke:live` | `scripts/smoke-live.ts` | 实机冒烟（底层 `apps/server/tests/live-smoke.ts`） |
-| `prepare` | `scripts/install-hooks.ts` | 设置仓库内钩子路径；无 git 或 CI 环境静默跳过 |
-| `dev` | `scripts/dev.ts` | 带日志落盘与行首前缀的开发启动器 |
-| `test` / `test:e2e` / `build` / `check-types` | 保持现有语义 | `test:e2e` 由 `scripts/run-playwright.ts` 包装 |
+| 命令                                          | 实现                       | 语义                                                                                |
+| --------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------- |
+| `verify`                                      | `scripts/verify.ts`        | 工单检查 + 只读 lint + 类型检查 + 单测 + 构建；开始前轻预检；不启动服务、不重置数据 |
+| `verify:e2e`                                  | `scripts/verify-e2e.ts`    | 重预检 + 运行指定 E2E 段落；参数透传给 Playwright                                   |
+| `doctor`                                      | `scripts/doctor.ts`        | 环境自检：运行时、环境变量、数据库、缓存、端口、迁移、浏览器                        |
+| `lint`                                        | `biome check .`            | 只读检查，CI 使用                                                                   |
+| `lint:fix`                                    | `biome check --write .`    | 自动修复                                                                            |
+| `check`                                       | 等同 `lint:fix`            | 兼容旧用法，文档标注「会写入文件」                                                  |
+| `tracker:check`                               | `scripts/check-issues.ts`  | 工单检查器；`--dir <feature>` 只看一个功能目录                                      |
+| `e2e:scope`                                   | `scripts/e2e-scope.ts`     | 输入变更路径，输出必须运行的 E2E 段落或「不需要」                                   |
+| `worktree:bootstrap`                          | `scripts/worktree.ts`      | 从集成分支创建可编译工作树                                                          |
+| `smoke`                                       | `scripts/smoke.ts`         | 功能冒烟（底层 `apps/server/tests/feature-smoke.ts`）                               |
+| `smoke:live`                                  | `scripts/smoke-live.ts`    | 实机冒烟（底层 `apps/server/tests/live-smoke.ts`）                                  |
+| `prepare`                                     | `scripts/install-hooks.ts` | 设置仓库内钩子路径；无 git 或 CI 环境静默跳过                                       |
+| `dev`                                         | `scripts/dev.ts`           | 带日志落盘与行首前缀的开发启动器                                                    |
+| `test` / `test:e2e` / `build` / `check-types` | 保持现有语义               | `test:e2e` 由 `scripts/run-playwright.ts` 包装                                      |
 
 新增 `scripts/lib/` 公共模块：
 

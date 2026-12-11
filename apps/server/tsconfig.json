@@ -1,12 +1,12 @@
 {
-  "extends": "@cloudstorage/config/tsconfig.base.json",
-  "references": [{ "path": "../../packages/api" }],
-  "compilerOptions": {
-    "noEmit": true,
-    "paths": {
-      "@/*": ["./src/*"]
-    },
-    "jsx": "react-jsx",
-    "jsxImportSource": "hono/jsx"
-  }
+	"extends": "@cloudstorage/config/tsconfig.base.json",
+	"references": [{ "path": "../../packages/api" }],
+	"compilerOptions": {
+		"noEmit": true,
+		"paths": {
+			"@/*": ["./src/*"]
+		},
+		"jsx": "react-jsx",
+		"jsxImportSource": "hono/jsx"
+	}
 }
