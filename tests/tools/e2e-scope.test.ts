@@ -282,6 +282,8 @@ describe("映射分支", () => {
 				"scripts/run-playwright.ts",
 				"tsconfig.json",
 				".github/workflows/e2e.yml",
+				".github/workflows/e2e-evidence.yml",
+				".github/workflows/nightly-e2e.yml",
 			],
 			segments: SEGMENTS,
 		},

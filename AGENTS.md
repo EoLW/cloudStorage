@@ -33,7 +33,8 @@
 - `bun run lint:fix`：运行 Biome 格式化与安全修复，会直接写入文件；交付前检查它产生的改动。
 - `bun run check`：兼容旧用法的别名，等同 `lint:fix`，会写入文件。
 - `bun run prepare`：把仓库内 `.githooks` 设为 git 钩子目录；`bun install` 会自动执行，无 git 仓库或 CI 环境静默跳过。`pre-commit` 对暂存文件运行 Biome 并重新暂存，可用 `git commit --no-verify` 绕过，CI 是最终守卫。
-- CI：`.github/workflows/verify.yml` 的聚合检查 `verify` 是唯一必需检查（纯文档改动走快速路径，跳过视为通过）；`.github/workflows/security.yml` 运行依赖审计、锁文件漂移、密钥扫描、actionlint、CodeQL 与提示式 knip。
+- CI：必需检查是 `.github/workflows/verify.yml` 的聚合 job `verify`（纯文档改动走快速路径，跳过视为通过）与 `.github/workflows/e2e-evidence.yml` 写的 `e2e-evidence` 证据门；`.github/workflows/security.yml` 运行依赖审计、锁文件漂移、密钥扫描、actionlint、CodeQL 与提示式 knip。
+- E2E 证据门：`e2e-evidence` 在 PR 上始终运行（不加路径过滤），用 `bun run e2e:scope` 判定——不需要 E2E 时直接 success，PR 可合并；需要 E2E 时创建 pending 检查并触发 `.github/workflows/e2e.yml`，在真实栈（PostgreSQL、Redis、Web、API、Worker）上运行映射段落，成功后在同一提交回写 success，失败/取消回写 failure。新提交会重新触发判定与运行，旧证据自动失效。自动触发失败时证据门回写 failure 并打印手动命令，手动兜底：`gh workflow run e2e.yml --ref <分支> -f sha=<提交> -f segments=<段落或 all>`。夜间 `.github/workflows/nightly-e2e.yml` 每天 UTC 18:00（北京 02:00）全量运行，失败自动创建带运行链接、artifact 名称与日志尾部的 `needs-triage` issue。仓库所有者需在分支保护中把 `e2e-evidence` 设为 required 才能阻断合并；fork PR 没有 `checks: write`/`actions: write`，需维护者把分支推送到本仓库后重跑。
 - 日志：`bun run dev` 与 `bun run test:e2e` 的输出同时写入固定日志目录（默认 `<测试临时目录>/cloudstorage-logs`，Windows 即 `D:\tmp\cloudstorage-logs`，可用 `CLOUDSTORAGE_LOG_DIR` 覆盖）；文件为 `dev-web.log`、`dev-server.log`、`dev-worker.log`、`e2e.log`，行首带 `[web]`/`[server]`/`[worker]`/`[e2e]` 前缀，失败时终端末尾打印日志绝对路径。CI 把目录设为 `test-results/logs` 并以 `if: always()` 上传 artifact。需要落盘的新脚本复用 `scripts/lib/logs.ts` 与 `scripts/log-capture.ts` 的进程接缝。
 - 涉及运行时行为时，除类型检查和构建外，还要启动对应应用并验证真实入口。
 

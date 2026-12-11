@@ -1,0 +1,80 @@
+name: Nightly E2E
+
+# 夜间全量 E2E：UTC 18:00（北京时间 02:00）定时运行全部段落；
+# 复用 e2e.yml 的真实栈与 check run 回写。失败时自动创建 needs-triage issue，
+# 正文带运行链接、artifact 名称与日志尾部。所有环境值都是固定占位值，不引用 secrets。
+
+on:
+  schedule:
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: nightly-e2e
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    name: 夜间全量 E2E
+    uses: ./.github/workflows/e2e.yml
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    with:
+      sha: ${{ github.sha }}
+      segments: all
+  report-failure:
+    name: 失败时创建 issue
+    needs: e2e
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      ARTIFACT_NAME: e2e-evidence-results
+    steps:
+      - name: 下载 E2E artifact
+        shell: bash
+        run: |
+          set -uo pipefail
+          artifact_dir="$RUNNER_TEMP/e2e-artifacts"
+          gh run download "$GITHUB_RUN_ID" -R "$REPO" -n "$ARTIFACT_NAME" -D "$artifact_dir" || true
+          ls -la "$artifact_dir" || true
+      - name: 创建 needs-triage issue
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact_dir="$RUNNER_TEMP/e2e-artifacts"
+          log_file="$artifact_dir/test-results/logs/e2e.log"
+          {
+            echo "夜间全量 E2E 失败。"
+            echo ""
+            echo "- 运行：$RUN_URL"
+            echo "- artifact：$ARTIFACT_NAME"
+            echo "- 时间（UTC）：$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo ""
+            echo "## 日志尾部"
+            echo ""
+            echo '```text'
+            if [ -f "$log_file" ]; then
+              tail -n 80 "$log_file"
+            else
+              echo "artifact 中未找到 e2e.log，请到运行页面下载 artifact。"
+            fi
+            echo '```'
+          } > "$RUNNER_TEMP/issue-body.md"
+          gh issue create -R "$REPO" \
+            --title "夜间 E2E 失败：$(date -u +%Y-%m-%d)" \
+            --body-file "$RUNNER_TEMP/issue-body.md" \
+            --label needs-triage

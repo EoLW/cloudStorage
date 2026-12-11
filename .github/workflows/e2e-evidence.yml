@@ -1,0 +1,138 @@
+name: E2E Evidence
+
+# E2E 证据硬门禁：PR 上始终运行，按变更路径判定必须运行的段落。
+# - mode=none：直接创建 success 的 e2e-evidence check run，job 成功，无需跑 E2E。
+# - mode=subset/all：创建 in_progress 的 e2e-evidence check run，用 gh workflow run
+#   触发 e2e.yml；真实栈运行与结论回写由 e2e.yml 完成（同一提交）。
+# - dispatch 失败：把 check run 更新为 failure 并打印可照做的手动命令。
+# 两段式设计避免令牌触发的递归运行；job 名故意叫 scope（不是 e2e-evidence），
+# 避免与 API 创建的同名 check run 冲突。
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: write
+  actions: write
+
+concurrency:
+  group: e2e-evidence-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  scope:
+    name: 范围判定与证据门
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: 检出代码（完整历史以计算 merge-base）
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: 安装 Bun 1.4.5
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: 判定 E2E 范围
+        id: scope
+        shell: bash
+        env:
+          BASE_REF: origin/${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          json="$(bun run e2e:scope --base "$BASE_REF" --json 2>/dev/null)"
+          mode="$(jq -r '.mode' <<<"$json")"
+          segments="$(jq -r '.segments | join(",")' <<<"$json")"
+          count="$(jq -r '.segments | length' <<<"$json")"
+          files="$(jq -r '.files | length' <<<"$json")"
+          {
+            echo "## E2E 证据门"
+            echo ""
+            echo "- 变更文件：$files"
+            echo "- 判定：$mode"
+            if [ "$mode" = "none" ]; then
+              echo "- 结论：本次改动不需要 E2E，证据门直接通过。"
+            else
+              echo "- 必须运行的段落（$count）：$segments"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "mode=$mode"
+            echo "segments=$segments"
+          } >> "$GITHUB_OUTPUT"
+      - name: fork PR 无写权限说明
+        if: github.event.pull_request.head.repo.full_name != github.repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "### fork PR：无法自动写入 e2e-evidence"
+            echo ""
+            echo "fork PR 的 GITHUB_TOKEN 没有 checks:write / actions:write，无法创建检查或触发 e2e.yml。"
+            echo "请把分支推送到本仓库后重新提交 PR；或由维护者手动兜底："
+            echo ""
+            echo "    gh workflow run e2e.yml --ref <本仓库中的同名分支> -f sha=$SHA -f segments=all"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::fork PR 无 checks:write / actions:write，无法自动写入 e2e-evidence；需维护者手动兜底。"
+          exit 1
+      - name: 不需要 E2E：创建通过的 e2e-evidence
+        if: steps.scope.outputs.mode == 'none'
+        shell: bash
+        run: |
+          set -euo pipefail
+          payload="$(jq -n \
+            --arg sha "$SHA" \
+            --arg title "E2E 证据门：通过（无需 E2E）" \
+            --arg summary "变更不涉及需要 E2E 的路径，证据门直接通过（$RUN_URL）。" \
+            '{name: "e2e-evidence", head_sha: $sha, status: "completed", conclusion: "success", output: {title: $title, summary: $summary}}')"
+          gh api --method POST "repos/$REPO/check-runs" --input - <<<"$payload" >/dev/null
+          echo "已创建 e2e-evidence（success）：无需 E2E" >> "$GITHUB_STEP_SUMMARY"
+      - name: 需要 E2E：创建 pending 检查并触发 e2e.yml
+        if: steps.scope.outputs.mode != 'none'
+        shell: bash
+        env:
+          SEGMENTS: ${{ steps.scope.outputs.segments }}
+        run: |
+          set -euo pipefail
+          payload="$(jq -n \
+            --arg sha "$SHA" \
+            --arg title "E2E 证据门：等待真实 E2E" \
+            --arg summary "已触发 e2e.yml，段落：$SEGMENTS。" \
+            '{name: "e2e-evidence", head_sha: $sha, status: "in_progress", output: {title: $title, summary: $summary}}')"
+          check_id="$(gh api --method POST "repos/$REPO/check-runs" --input - <<<"$payload" --jq '.id')"
+          if [ -z "$check_id" ]; then
+            echo "::error::创建 e2e-evidence check run 失败（未返回 id）"
+            exit 1
+          fi
+          args=(-f "sha=$SHA" -f "segments=$SEGMENTS" -f "check_run_id=$check_id")
+          if [ -n "${PR_NUMBER:-}" ]; then
+            args+=(-f "pr_number=$PR_NUMBER")
+          fi
+          if gh workflow run e2e.yml --ref "$HEAD_REF" "${args[@]}"; then
+            {
+              echo "### E2E 证据门：已触发真实 E2E"
+              echo ""
+              echo "- 段落：$SEGMENTS"
+              echo "- 提交：$SHA"
+              echo "- check run：e2e-evidence（in_progress，id=$check_id）"
+              echo "- 等待 e2e.yml 运行结束后回写结论"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          failure="$(jq -n \
+            --arg summary "自动触发 e2e.yml 失败。手动兜底：gh workflow run e2e.yml --ref <提交所在分支> -f sha=$SHA -f segments=$SEGMENTS" \
+            '{status: "completed", conclusion: "failure", output: {title: "E2E 证据门：自动触发失败", summary: $summary}}')"
+          gh api --method PATCH "repos/$REPO/check-runs/$check_id" --input - <<<"$failure" >/dev/null || true
+          echo "::error::无法触发 e2e.yml；已把 e2e-evidence 置为 failure。手动兜底：gh workflow run e2e.yml --ref <提交所在分支> -f sha=$SHA -f segments=$SEGMENTS"
+          exit 1

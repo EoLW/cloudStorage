@@ -121,7 +121,20 @@ bun run check        # 兼容别名，等同 lint:fix，会写入文件
 
 E2E 会重置测试数据库中的文件空间与创始人密码（`E2eReset12345`），并自动完成首登改密流程，请勿对生产数据库运行。
 
-CI 在 PR 上运行 `.github/workflows/verify.yml`，其中聚合 job `verify` 是唯一必需检查（纯文档改动走快速路径）；`.github/workflows/security.yml` 负责依赖审计、锁文件漂移、密钥扫描、工作流静态检查与 CodeQL。 `.github/workflows/verify.yml` 的单元测试 job 把 `CLOUDSTORAGE_LOG_DIR` 设为 `test-results/logs`，运行结束后以 `if: always()` 上传日志 artifact（没有日志文件时忽略）。
+CI 在 PR 上运行 `.github/workflows/verify.yml`，其中聚合 job `verify` 是必需检查（纯文档改动走快速路径）；`.github/workflows/security.yml` 负责依赖审计、锁文件漂移、密钥扫描、工作流静态检查与 CodeQL。 `.github/workflows/verify.yml` 的单元测试 job 把 `CLOUDSTORAGE_LOG_DIR` 设为 `test-results/logs`，运行结束后以 `if: always()` 上传日志 artifact（没有日志文件时忽略）。
+
+### E2E 证据门
+
+需要 E2E 的改动必须在真实 E2E 通过后才能合并。`.github/workflows/e2e-evidence.yml` 在 PR 上始终运行（不加 paths 过滤），用 `bun run e2e:scope` 按变更路径判定：
+
+- 不需要 E2E：直接创建 success 的必需检查 `e2e-evidence`，PR 可以合并。
+- 需要 E2E：创建 pending 的 `e2e-evidence`，并用 `gh workflow run` 触发 `.github/workflows/e2e.yml`，在真实栈（PostgreSQL、Redis、Web、API、Worker）上运行映射出的段落；成功后在同一提交回写 success，失败或取消回写 failure，trace、JSON/HTML 报告与日志始终作为 artifact 上传。
+- 新提交会让旧证据失效：每次 `synchronize` 都重新判定并触发，旧提交上的检查不再影响当前 HEAD。
+- 手动兜底：`gh workflow run e2e.yml --ref <分支> -f sha=<提交> -f segments=<段落或 all>`；自动触发失败时证据门同样回写 failure 并打印该命令。
+- fork PR 没有 `checks: write`/`actions: write`，无法自动写入证据门，需要维护者把分支推送到本仓库后重新提交。
+- 夜间 `.github/workflows/nightly-e2e.yml` 每天 UTC 18:00（北京 02:00）全量运行，失败自动创建带运行链接、artifact 名称与日志尾部的 `needs-triage` issue。
+
+`e2e-evidence` 与 `verify` 一样，需要仓库所有者在分支保护里标记为 required，才能阻止未通过 E2E 的合并。
 
 ## 目录结构
 

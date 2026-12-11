@@ -64,7 +64,7 @@ export const E2E_SCOPE_RULES: readonly E2eScopeRule[] = [
 			"scripts/run-playwright.ts",
 			"scripts/verify-e2e.ts",
 			"**/tsconfig*.json",
-			".github/workflows/e2e*.yml",
+			".github/workflows/*e2e*.yml",
 		],
 		scope: "all",
 	},
