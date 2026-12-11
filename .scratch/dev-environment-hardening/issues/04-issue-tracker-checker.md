@@ -36,3 +36,11 @@ Status: resolved
 
 - “`Blocked by` 引用必须全部 `resolved`”按关闭语义执行：已 `resolved` 的议题不得保留未 `resolved` 的阻塞项；未完成议题允许带着未完成阻塞（进行中的 pm2 功能依赖此语义）。引用文件缺失一律报错。
 - 本机 DSH 沙箱继续拒绝 Biome 直接写工作区（`拒绝访问 (os error 5)`）；新增/改动 TS 文件通过 `biome check --stdin-file-path ... --write --unsafe` 格式化，并由只读 `bun run lint` 确认 0 诊断。CI/正常环境不受影响。
+- 合并后一次重跑出现与本工单无关的既有测试偶发失败（`tests/tools/worktree.test.ts` 30s 超时、`apps/server/tests/webdav-worker.test.ts` 因共享开发数据库里残留的同步任务返回 403）；单独重跑与随后全量重跑均通过，未修改这些测试。
+
+## 合并后复跑
+
+- 收尾时集成分支为 `fdc4bf8`（与本工单基点相同）；`git merge integration/dev-environment-hardening` → `Already up to date.`，最终实现提交 `cf4034d`。
+- `bun run tracker:check`：退出码 0，`✓ 工单检查通过：扫描 5 个功能目录、60 个文件`。
+- `bun run verify`：退出码 0，`验证摘要：通过 5/5 步，总耗时 141.8s`（工单检查 3.4s、只读 lint 6.9s、类型检查 34.3s（本地沙箱 turbo 兜底）、单元测试 88.0s（32 个文件 304 个测试）、构建 9.2s（兜底））。
+- 提交钩子实测：`git commit` 输出「pre-commit: 检测到 .scratch/ 变更，运行工单检查」，工单检查通过后提交成功；随后 Biome 自动修复阶段沿用本工单已知的沙箱限制输出 `拒绝访问 (os error 5)`（只读 lint 由 verify 保证）。
