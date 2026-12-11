@@ -3,10 +3,10 @@ import { join } from "node:path";
 
 import { expect, type Page, type Request } from "@playwright/test";
 
-export const WEB_URL = process.env.E2E_WEB_URL ?? "http://localhost:3001";
+export const WEB_URL = process.env.E2E_WEB_URL ?? "http://127.0.0.1:3001";
 export const API_URL = process.env.E2E_API_URL ?? `${WEB_URL}/api`;
 export const DIRECT_API_URL =
-	process.env.E2E_DIRECT_API_URL ?? "http://localhost:3000";
+	process.env.E2E_DIRECT_API_URL ?? "http://127.0.0.1:3000";
 
 export const FOUNDER = {
 	username: "endmyworld",
@@ -63,12 +63,25 @@ export function trackUnexpectedDirectApiRequests(page: Page) {
 	};
 }
 
+/**
+ * 等待客户端 hydration 完成：服务端渲染的登录按钮在 hydration 前点击会走
+ * 原生表单提交（GET，把密码带进 URL），CI 冷启动时这个竞态会稳定复现。
+ */
+export async function waitForHydration(page: Page) {
+	await page.waitForFunction(
+		() => document.documentElement.dataset.hydrated === "true",
+		undefined,
+		{ timeout: 30_000 },
+	);
+}
+
 export async function loginAs(
 	page: Page,
 	identifier: string,
 	password: string,
 ) {
 	await page.goto("/login");
+	await waitForHydration(page);
 	await expect(page.getByLabel("用户名或邮箱")).toBeVisible();
 	await page.getByLabel("用户名或邮箱").fill(identifier);
 	await page.getByLabel("密码", { exact: true }).fill(password);
@@ -110,6 +123,7 @@ export async function menuAction(page: Page, label: string | RegExp) {
 
 export async function ensureLoggedIn(page: Page) {
 	await page.goto("/login?next=%2Ffiles");
+	await waitForHydration(page);
 	await page.getByLabel("用户名或邮箱").fill(FOUNDER.username);
 	await page.getByLabel("密码", { exact: true }).fill(FOUNDER.password);
 	await page.getByRole("button", { name: "登录", exact: true }).click();

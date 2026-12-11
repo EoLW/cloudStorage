@@ -47,7 +47,7 @@ bun run dev
 ### 就绪判定
 
 - API：`http://127.0.0.1:3000/health` 返回 200 且 `status=ok`（数据库、Redis、存储目录与队列都通过时才为 `ok`，否则 503 `degraded`）。
-- Web：`http://localhost:3001/` 可访问。
+- Web：`http://127.0.0.1:3001/` 可访问（E2E 默认用 127.0.0.1，避免 localhost 解析到 IPv6）。
 - Worker：BullMQ 队列有在线 Worker 连接（`verify:e2e` 的重预检会检查）。
 - 需要更细的诊断时运行 `bun run doctor`，它始终打印全部检查项。
 
