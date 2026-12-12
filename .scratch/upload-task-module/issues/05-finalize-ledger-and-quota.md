@@ -4,7 +4,7 @@
 
 **Blocked by:** 04
 
-**Status:** resolved
+Status: resolved
 
 - [x] 本地与云端以策略分支实现，完成入口只有一个。
 - [x] 分片校验和由服务端计算并落库，不再采信客户端上报值。

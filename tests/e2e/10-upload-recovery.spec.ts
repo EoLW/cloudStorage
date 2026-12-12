@@ -1,7 +1,9 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+import { expect, test } from "./fixtures";
 
 import {
 	createFolder,
@@ -88,6 +90,7 @@ async function uploadIntoNewFolder(page: Page, prefix: string) {
 }
 
 async function expectNoRawJson(page: Page) {
+	// biome-ignore lint/performance/useDomNodeTextContent: body 的 textContent 会包含内联脚本与 RSC 载荷，只有可见文本才能判断界面是否泄漏原始 JSON
 	const text = await page.locator("body").innerText();
 	expect(text).not.toContain(RAW_JSON_FRAGMENT);
 }
@@ -254,7 +257,7 @@ test.describe
 				});
 				const reason = panel.getByText(/租约/).first();
 				await expect(reason).toBeVisible({ timeout: 15_000 });
-				const reasonText = await reason.innerText();
+				const reasonText = await reason.textContent();
 				expect(reasonText).toContain("租约");
 
 				// 恢复预算（MAX_PART_RECOVERIES=3）耗尽：至少 4 次可读的租约错误，全部是 403。
@@ -285,7 +288,7 @@ test.describe
 				});
 				const reason = panel.getByText(/偏移/).first();
 				await expect(reason).toBeVisible({ timeout: 15_000 });
-				const reasonText = await reason.innerText();
+				const reasonText = await reason.textContent();
 				expect(reasonText).toContain("偏移");
 
 				expect(upload.chunkStatuses.length).toBeGreaterThanOrEqual(4);

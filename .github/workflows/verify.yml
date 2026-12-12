@@ -1,0 +1,225 @@
+name: Verify
+
+# 唯一必需检查：聚合 job 「verify」。
+# - 代码改动在单个 verification job 里运行与本地完全相同的 `bun run verify`。
+# - 纯文档改动（.md / docs/ / .scratch/ / LICENSE）只跑 changes，代码 job 被跳过，聚合仍通过。
+# - windows job 只跑 lint/check-types/build，不连数据库，暴露行尾与路径回归。
+# - 任一上游 job failure/cancelled 时聚合失败。
+# - 所有环境值都是固定占位值，不引用任何 secrets。
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  TURBO_TELEMETRY_DISABLED: "1"
+  DO_NOT_TRACK: "1"
+  # 仅用于 varlock codegen 与构建的固定占位值；不是真实凭据。
+  CLOUDSTORAGE_CI_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/cloudstorage
+  CLOUDSTORAGE_CI_REDIS_URL: redis://127.0.0.1:6379
+  CLOUDSTORAGE_CI_BETTER_AUTH_SECRET: ci-placeholder-better-auth-secret-0123456789
+  CLOUDSTORAGE_CI_STORAGE_ENCRYPTION_KEY: ci-placeholder-storage-encryption-key-012345
+
+jobs:
+  changes:
+    name: 变更范围
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 判断是否纯文档改动
+        id: filter
+        uses: dorny/paths-filter@v4
+        with:
+          predicate-quantifier: some-with-excludes
+          filters: |
+            code:
+              - '**'
+              - '!**/*.md'
+              - '!docs/**'
+              - '!.scratch/**'
+              - '!LICENSE*'
+
+  e2e-scope:
+    name: E2E 范围判定
+    # PR 专属的提示性结论：不进聚合 verify 的失败判定，判定失败也不阻断合并。
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - name: 检出代码（完整历史以计算 merge-base）
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: 安装 Bun 1.4.5
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: 判定必须运行的 E2E 段落
+        shell: bash
+        env:
+          BASE_REF: origin/${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          bun scripts/e2e-scope.ts --base "$BASE_REF" --github-output | tee -a "$GITHUB_STEP_SUMMARY"
+
+  verification:
+    name: 验证链（与本地相同）
+    if: needs.changes.outputs.code == 'true'
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CLOUDSTORAGE_LOG_DIR: ${{ github.workspace }}/test-results/logs
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cloudstorage
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cloudstorage"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Bun 1.4.5
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: 缓存 Bun 安装缓存与构建产物
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.bun/install/cache
+            .turbo
+            apps/web/.next/cache
+          key: bun-${{ runner.os }}-verification-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-verification-
+      - name: 写入占位 .env
+        shell: bash
+        run: |
+          cat > .env <<EOF
+          DATABASE_URL=$CLOUDSTORAGE_CI_DATABASE_URL
+          REDIS_URL=$CLOUDSTORAGE_CI_REDIS_URL
+          BETTER_AUTH_SECRET=$CLOUDSTORAGE_CI_BETTER_AUTH_SECRET
+          STORAGE_ENCRYPTION_KEY=$CLOUDSTORAGE_CI_STORAGE_ENCRYPTION_KEY
+          EOF
+      - name: 安装依赖
+        shell: bash
+        run: bun install --frozen-lockfile
+      - name: 应用数据库迁移
+        shell: bash
+        run: bun run db:migrate
+      - name: 运行根验证命令（与本地同一条）
+        shell: bash
+        run: bun run verify
+      - name: 上传测试日志
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: verification-test-logs
+          path: test-results/logs
+          if-no-files-found: ignore
+          retention-days: 7
+
+  windows:
+    name: Windows 静态检查与构建
+    if: needs.changes.outputs.code == 'true'
+    needs: changes
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Bun 1.4.5
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: 缓存 Bun 安装缓存与构建产物
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.bun/install/cache
+            .turbo
+            apps/web/.next/cache
+          key: bun-${{ runner.os }}-windows-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-windows-
+      - name: 写入占位 .env
+        shell: bash
+        run: |
+          cat > .env <<EOF
+          DATABASE_URL=$CLOUDSTORAGE_CI_DATABASE_URL
+          REDIS_URL=$CLOUDSTORAGE_CI_REDIS_URL
+          BETTER_AUTH_SECRET=$CLOUDSTORAGE_CI_BETTER_AUTH_SECRET
+          STORAGE_ENCRYPTION_KEY=$CLOUDSTORAGE_CI_STORAGE_ENCRYPTION_KEY
+          EOF
+      - name: 安装依赖
+        shell: bash
+        run: bun install --frozen-lockfile
+      - name: 只读 lint
+        shell: bash
+        run: bun run lint
+      - name: 类型检查
+        shell: bash
+        run: bun run check-types
+      - name: 构建
+        shell: bash
+        run: bun run build
+
+  verify:
+    name: verify
+    if: always()
+    needs: [changes, verification, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 汇总上游结果
+        shell: bash
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          VERIFICATION: ${{ needs.verification.result }}
+          WINDOWS: ${{ needs.windows.result }}
+        run: |
+          set -euo pipefail
+          echo "changes=$CHANGES verification=$VERIFICATION windows=$WINDOWS"
+          failed=0
+          for result in "$CHANGES" "$VERIFICATION" "$WINDOWS"; do
+            case "$result" in
+              success)
+                ;;
+              skipped)
+                echo "跳过（纯文档改动的快速路径）"
+                ;;
+              *)
+                echo "::error::必需检查失败：$result（failure 或 cancelled 都会导致聚合失败）"
+                failed=1
+                ;;
+            esac
+          done
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+          echo "聚合检查通过"

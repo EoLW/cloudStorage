@@ -4,11 +4,10 @@
 
 **Blocked by:** 16（实现 ZIP 压缩、解压与文件夹打包）、21（实现 WebDAV 条件请求与锁）
 
-**Status:** resolved
+Status: resolved
 
 - [ ] S3 连接可配置 Endpoint、Region、Bucket、基础路径、路径样式和加密凭据。
 - [ ] 连接测试验证读写、删除测试对象和 CORS，失败信息不泄露密钥。
 - [ ] 管理员可通过签名分片直传文件，获得与本地一致的进度、暂停、恢复和中止行为。
 - [ ] 浏览、预览、XLSX/DOCX、ZIP 和 WebDAV 等既有能力可在 S3 连接上复用。
 - [ ] 系统只操作连接基础路径下的对象。
-

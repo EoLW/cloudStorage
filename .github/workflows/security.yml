@@ -1,0 +1,155 @@
+name: Security
+
+# 供应链与 CI 自身检查：依赖漏洞、锁文件漂移、密钥、工作流静态检查、CodeQL，
+# 以及只作提示的死代码/未用依赖报告。所有步骤不引用 secrets。
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  TURBO_TELEMETRY_DISABLED: "1"
+  DO_NOT_TRACK: "1"
+  CLOUDSTORAGE_CI_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/cloudstorage
+  CLOUDSTORAGE_CI_REDIS_URL: redis://127.0.0.1:6379
+  CLOUDSTORAGE_CI_BETTER_AUTH_SECRET: ci-placeholder-better-auth-secret-0123456789
+  CLOUDSTORAGE_CI_STORAGE_ENCRYPTION_KEY: ci-placeholder-storage-encryption-key-012345
+
+jobs:
+  audit:
+    name: 依赖漏洞审计
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Bun 1.4.5
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      # 已知基线：xlsx@0.18.5 有 2 个 high 告警（GHSA-4r6h-8v6p-xvw6、GHSA-5pgg-2g8v-p4x9）。
+      # SheetJS 新版本不在 npm registry，升级另开工单处理；这里显式 ignore 这两条已知基线，
+      # 其余 high 及以上一律阻断（verify 才是唯一必需检查）。
+      - name: 依赖漏洞扫描（高危及以上阻断，忽略 xlsx 已知基线）
+        shell: bash
+        run: bun audit --audit-level=high --ignore=GHSA-4r6h-8v6p-xvw6 --ignore=GHSA-5pgg-2g8v-p4x9
+
+  lockfile:
+    name: 锁文件漂移检查
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Bun 1.4.5
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: 写入占位 .env
+        shell: bash
+        run: |
+          cat > .env <<EOF
+          DATABASE_URL=$CLOUDSTORAGE_CI_DATABASE_URL
+          REDIS_URL=$CLOUDSTORAGE_CI_REDIS_URL
+          BETTER_AUTH_SECRET=$CLOUDSTORAGE_CI_BETTER_AUTH_SECRET
+          STORAGE_ENCRYPTION_KEY=$CLOUDSTORAGE_CI_STORAGE_ENCRYPTION_KEY
+          EOF
+      - name: 校验 bun.lock 与 package.json 一致
+        shell: bash
+        run: bun install --frozen-lockfile
+
+  gitleaks:
+    name: 密钥扫描
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装固定版本 gitleaks 并校验校验和
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=8.30.1
+          asset="gitleaks_${version}_linux_x64.tar.gz"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${version}"
+          curl -sSfL -o "$asset" "$base/$asset"
+          curl -sSfL -o gitleaks_checksums.txt "$base/gitleaks_${version}_checksums.txt"
+          grep "$asset$" gitleaks_checksums.txt | sha256sum -c -
+          tar -xzf "$asset" gitleaks
+          install -m 0755 gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+      - name: 扫描已跟踪文件中的密钥
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p gitleaks-target
+          git archive HEAD | tar -x -C gitleaks-target
+          gitleaks dir gitleaks-target --redact --no-banner --max-target-megabytes 5
+
+  actionlint:
+    name: 工作流静态检查
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: actionlint
+        uses: raven-actions/actionlint@v2
+        with:
+          fail-on-error: true
+
+  codeql:
+    name: CodeQL（actions）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 初始化 CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: actions
+      - name: 分析并上传结果
+        uses: github/codeql-action/analyze@v4
+
+  knip:
+    name: 死代码与未用依赖（提示）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Bun 1.4.5
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: 写入占位 .env
+        shell: bash
+        run: |
+          cat > .env <<EOF
+          DATABASE_URL=$CLOUDSTORAGE_CI_DATABASE_URL
+          REDIS_URL=$CLOUDSTORAGE_CI_REDIS_URL
+          BETTER_AUTH_SECRET=$CLOUDSTORAGE_CI_BETTER_AUTH_SECRET
+          STORAGE_ENCRYPTION_KEY=$CLOUDSTORAGE_CI_STORAGE_ENCRYPTION_KEY
+          EOF
+      - name: 安装依赖
+        shell: bash
+        run: bun install --frozen-lockfile
+      - name: 死代码与未用依赖报告
+        shell: bash
+        # 只提示，不阻断合并：结论需要人工判断，CI 不作为门禁。
+        # 固定版本，避免上游发布导致报告结果漂移。
+        continue-on-error: true
+        run: bunx knip@6.54.0

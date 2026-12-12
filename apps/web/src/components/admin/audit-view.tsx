@@ -77,6 +77,7 @@ export function AuditView() {
 		queryFn: () => api.audit.list({ ...filters, limit: PAGE_SIZE, cursor }),
 	});
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: 筛选条件变化时需要重置游标与页码，依赖被有意用作触发器
 	useEffect(() => {
 		setCursorStack([undefined]);
 		setPageIndex(0);

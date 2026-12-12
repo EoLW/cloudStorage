@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** resolved
+Status: resolved
 
 - [x] 创建、取租约、暂停、恢复、取消五个能力由模块实现，路由只做校验与委托。
 - [x] 取租约拒绝已完成与已取消的任务，终态任务不能再被置为上传中。

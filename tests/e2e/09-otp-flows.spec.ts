@@ -1,4 +1,6 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+import { expect, test } from "./fixtures";
 
 import { apiPath, ensureLoggedIn, FOUNDER, loginAs } from "./helpers";
 import { SmtpSink } from "./smtp-sink";

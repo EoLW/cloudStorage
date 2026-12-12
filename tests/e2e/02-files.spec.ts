@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 import {
 	blankContextMenu,
@@ -176,7 +176,9 @@ test.describe
 			await blankContextMenu(page);
 			const menu = page.getByRole("menu", { name: "文件操作" });
 			await expect(menu.getByRole("menuitem")).toHaveCount(2);
-			await expect(menu.getByRole("menuitem", { name: "新建文件夹" })).toBeVisible();
+			await expect(
+				menu.getByRole("menuitem", { name: "新建文件夹" }),
+			).toBeVisible();
 			await expect(
 				menu.getByRole("menuitem", { name: "上传文件到此处" }),
 			).toBeVisible();

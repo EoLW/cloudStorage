@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** resolved
+Status: resolved
 
 - [x] 分片请求携带租约标识；服务端当前忽略它，上传行为逐字节不变。
 - [x] 错误体按错误码解析；不是 JSON 或解析失败时退回原文，提示文案不变。

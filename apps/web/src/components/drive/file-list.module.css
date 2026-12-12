@@ -54,15 +54,15 @@
 	background: color-mix(in oklch, var(--accent) 10%, transparent);
 }
 
-.selectCell {
+.table .selectCell {
 	width: 2.4rem;
-	padding-right: 0 !important;
+	padding-right: 0;
 }
 
-.actionCell {
+.table .actionCell {
 	width: 2.4rem;
 	text-align: right;
-	padding-left: 0 !important;
+	padding-left: 0;
 }
 
 .nameButton {

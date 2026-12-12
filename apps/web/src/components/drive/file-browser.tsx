@@ -42,7 +42,7 @@ import {
 } from "lucide-react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { useUploads } from "@/components/upload/upload-provider";
@@ -363,6 +363,7 @@ export function FileBrowser({
 	const loading = sourceQuery.isPending && !sourceQuery.data;
 	const error = sourceQuery.isError;
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: 目录、浏览模式或搜索词变化时需要重置选择、游标与页码
 	useEffect(() => {
 		setSelected(new Set());
 		setCursorStack([undefined]);
@@ -370,11 +371,13 @@ export function FileBrowser({
 		setSearchTerm(searchQuery);
 	}, [folderId, mode, searchQuery]);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: 排序或类型变化时需要回到第一页
 	useEffect(() => {
 		setCursorStack([undefined]);
 		setPageIndex(0);
 	}, [sort, direction, type]);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: 翻页时需要清空已选项
 	useEffect(() => {
 		setSelected(new Set());
 	}, [pageIndex]);
@@ -609,7 +612,7 @@ export function FileBrowser({
 			: [node.id];
 	}
 
-	const nodeActions: ContextMenuAction[] = useMemo(() => {
+	function buildNodeActions(): ContextMenuAction[] {
 		if (!menu || !("node" in menu)) {
 			return [];
 		}
@@ -701,8 +704,9 @@ export function FileBrowser({
 				onSelect: () => setDeleteIds(ids),
 			},
 		];
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [menu, readOnly, selected]);
+	}
+
+	const nodeActions = buildNodeActions();
 
 	const blankActions: ContextMenuAction[] = useMemo(
 		() => [

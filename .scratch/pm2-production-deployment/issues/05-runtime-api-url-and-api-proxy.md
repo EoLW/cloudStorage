@@ -4,7 +4,7 @@
 
 **Blocked by:** 01: 单一根目录 `.env`、动态 `STORAGE_ROOT` 与环境 Schema 收敛, 02: 移除 `BETTER_AUTH_URL` 与直连认证路由，支持自适应 CORS 与 `COOKIE_SECURE`
 
-**Status:** ready-for-agent
+Status: ready-for-agent
 
 - [ ] 前端不再使用 `NEXT_PUBLIC_SERVER_URL`；修改根目录 `.env` 中的 `API_URL` 后重启 Web 服务即可生效，无需重新执行前端构建。
 - [ ] 未配置 `API_URL` 时，前端自动使用 `<当前访问源>/api` 发起控制面与数据面请求，并在设置页展示对应的 WebDAV 端点地址。

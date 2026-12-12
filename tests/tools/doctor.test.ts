@@ -1,0 +1,150 @@
+import { describe, expect, it } from "vitest";
+
+import {
+	cleanEnv,
+	parseLastJsonLine,
+	REPO_ROOT,
+	runTool,
+	runToolJson,
+	useTempDir,
+} from "./harness";
+
+interface DoctorCheck {
+	id: string;
+	label: string;
+	critical: boolean;
+	status: "ok" | "warn" | "fail";
+	detail: string;
+	fix?: string;
+}
+
+interface DoctorJson {
+	ok: boolean;
+	checks: DoctorCheck[];
+	summary: {
+		total: number;
+		ok: number;
+		warnings: number;
+		failed: number;
+	};
+}
+
+const CHECK_IDS = [
+	"runtime",
+	"env",
+	"database",
+	"cache",
+	"ports",
+	"migrations",
+	"playwright",
+];
+
+const REQUIRED_ENV_LINES = [
+	"DATABASE_URL=postgresql://fixture:fixture@127.0.0.1:1/cloudstorage",
+	"REDIS_URL=redis://127.0.0.1:1",
+	`BETTER_AUTH_SECRET=${"a".repeat(32)}`,
+	`STORAGE_ENCRYPTION_KEY=${"b".repeat(32)}`,
+];
+
+describe("doctor 环境自检命令", () => {
+	const temp = useTempDir("cloudstorage-doctor-");
+
+	it("拒绝未知参数：--json 下输出单行 JSON 并以 2 退出", () => {
+		const run = runTool("scripts/doctor.ts", ["--bogus", "--json"], {
+			cwd: temp.path,
+			env: cleanEnv(),
+		});
+		expect(run.status).toBe(2);
+		expect(run.stdout.trim().split(/\r?\n/)).toHaveLength(1);
+		const json = parseLastJsonLine<{ ok: boolean; error: string }>(run.stdout);
+		expect(json.ok).toBe(false);
+		expect(json.error).toContain("未知参数");
+		expect(json.error).toContain("--bogus");
+	});
+
+	it("缺少环境变量时仍报告全部检查项并给出修复命令", () => {
+		const { run, json } = runToolJson<DoctorJson>(
+			"scripts/doctor.ts",
+			["--json"],
+			{ cwd: temp.path, env: cleanEnv() },
+		);
+		expect(run.status).toBe(1);
+		expect(run.stdout.trim().split(/\r?\n/)).toHaveLength(1);
+		expect(json.ok).toBe(false);
+		const ids = json.checks.map((check) => check.id);
+		for (const id of CHECK_IDS) {
+			expect(ids).toContain(id);
+		}
+		const envCheck = json.checks.find((check) => check.id === "env");
+		expect(envCheck?.status).toBe("fail");
+		expect(envCheck?.fix).toContain("DATABASE_URL");
+		for (const check of json.checks) {
+			expect(check.label.length).toBeGreaterThan(0);
+			if (check.critical && check.status === "fail") {
+				expect(check.fix).toBeTruthy();
+			}
+		}
+		expect(json.summary.total).toBe(json.checks.length);
+	});
+
+	it("人类可读输出包含每项状态与修复命令，不打印连接堆栈", () => {
+		const run = runTool("scripts/doctor.ts", [], {
+			cwd: temp.path,
+			env: cleanEnv(),
+		});
+		expect(run.status).toBe(1);
+		for (const label of [
+			"运行时",
+			"环境变量",
+			"数据库",
+			"缓存",
+			"端口",
+			"迁移",
+			"Playwright",
+		]) {
+			expect(run.stdout).toContain(label);
+		}
+		expect(run.stdout).toContain("修复：");
+		expect(run.stdout).toContain("自检结果");
+		const combined = run.stdout + run.stderr;
+		expect(combined).not.toMatch(/^\s+at /m);
+		expect(combined).not.toContain("node_modules");
+	});
+
+	it("必填项齐全但服务不可达时区分数据库与缓存失败", async () => {
+		await temp.file(".env", `${REQUIRED_ENV_LINES.join("\n")}\n`);
+		const { run, json } = runToolJson<DoctorJson>(
+			"scripts/doctor.ts",
+			["--json"],
+			{ cwd: temp.path, env: cleanEnv() },
+		);
+		expect(run.status).toBe(1);
+		const envCheck = json.checks.find((check) => check.id === "env");
+		expect(envCheck?.status).toBe("ok");
+		const databaseCheck = json.checks.find((check) => check.id === "database");
+		expect(databaseCheck?.status).toBe("fail");
+		expect(databaseCheck?.fix).toContain("docker start pg-dev");
+		const cacheCheck = json.checks.find((check) => check.id === "cache");
+		expect(cacheCheck?.status).toBe("fail");
+		expect(cacheCheck?.fix).toContain("docker start redis-dev");
+		const migrationsCheck = json.checks.find(
+			(check) => check.id === "migrations",
+		);
+		expect(migrationsCheck?.status).toBe("fail");
+		expect(migrationsCheck?.detail).toContain("无法检查迁移");
+	});
+
+	it("在真实仓库根目录运行并输出完整检查项", () => {
+		const { run, json } = runToolJson<DoctorJson>(
+			"scripts/doctor.ts",
+			["--json"],
+			{ cwd: REPO_ROOT, timeoutMs: 90_000 },
+		);
+		expect([0, 1]).toContain(run.status);
+		expect(json.ok).toBe(run.status === 0);
+		const ids = json.checks.map((check) => check.id);
+		for (const id of CHECK_IDS) {
+			expect(ids).toContain(id);
+		}
+	});
+});

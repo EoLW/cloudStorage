@@ -60,11 +60,18 @@ bun run setup -- admin:password <username>
 ## 开发
 
 ```bash
-bun run dev          # Web :3001 + API :3000
-bun run dev:worker   # BullMQ Worker（上传后处理、ZIP、邮件、缩略图、同步、清理）
+bun run dev              # Web :3001 + API :3000 + BullMQ Worker（输出落盘）
+bun run dev --dry-run    # 只打印将启动的命令与日志路径
+bun run dev:web          # 只启动 Web（turbo，不落盘）
+bun run dev:server       # 只启动 API（turbo，不落盘）
+bun run dev:worker       # 只启动 BullMQ Worker（turbo，不落盘）
 ```
 
 Web 页面位于 http://localhost:3001，API 与 OpenAPI 页面位于 http://localhost:3000/api-reference，健康检查为 http://localhost:3000/health。
+
+`bun run dev` 会分别启动 Web、API 与 Worker（读取各 workspace 的真实开发脚本，不经过 turbo TUI），每个进程的输出同时转发终端并按行首前缀写入日志文件：`dev-web.log`、`dev-server.log`、`dev-worker.log`。Ctrl+C 会优雅结束全部子进程。
+
+日志目录默认是测试临时目录下的 `cloudstorage-logs`（Windows 即 `D:\tmp\cloudstorage-logs`），可用环境变量 `CLOUDSTORAGE_LOG_DIR` 覆盖；同一次运行里多个服务并发写文件也按行追加、不互相截断。
 
 ## 生产部署
 
@@ -80,17 +87,57 @@ pm2 start ecosystem.config.cjs
 - 修改根目录 `.env` 中的 `API_URL`、`API_INTERNAL_URL`、`CORS_ORIGIN`、`COOKIE_SECURE`、`PORT` 或 `WEB_PORT` 后，只需 `pm2 restart ecosystem.config.cjs` 即可生效，无需重新构建前端。
 - 完整的 PM2 运维命令、无域名直连模式与生产 Nginx 反向代理（`/api/` 去前缀与 `/webdav` 直通）配置请阅读 [docs/deployment.md](./docs/deployment.md)。
 
+## 提交钩子
+
+`bun install` 结束时会自动把仓库内的 `.githooks` 设为 git 钩子目录（也可手动运行 `bun run prepare`）：
+
+- `pre-commit` 只对本次暂存的文件运行 Biome 自动修复，并把修复后的文件重新加入暂存区；
+- 钩子可用 `git commit --no-verify` 绕过，CI 的只读 lint 是最终守卫；
+- 无 git 仓库或 CI 环境（`CI=true`）时安装脚本静默跳过，不会让 `bun install` 失败。
+
 ## 验证
 
+完整的测试说明（测试栈启动、命令语义、E2E 段落与证据门、冒烟、日志、跨平台注意）见 [TESTING.md](./TESTING.md)。
+
 ```bash
-bun run check-types  # 全仓类型检查
+bun run verify       # 一条命令：轻预检 + 工单检查 + 只读 lint + 类型检查 + 单测 + 构建 + 文档链接
+bun run verify:e2e   # 重预检后运行指定 E2E 段落（需先启动 Web/API/Worker）
+bun run e2e:scope    # 按变更路径判定必须运行的 E2E 段落（none / subset / all）
+bun run doctor       # 环境自检：运行时、环境变量、数据库、缓存、端口、迁移、浏览器
+bun run check-types  # 全仓类型检查（不修改文件）
 bun run test         # Vitest 领域规则测试
 bun run test:e2e     # Playwright 浏览器 E2E（需先启动 Web/API/Worker）
 bun run build        # 构建全部工作区
-bun run check        # Biome 格式化与修复
+bun run lint         # Biome 只读检查（CI 使用，不修改文件）
+bun run lint:fix     # Biome 自动修复（会写入文件）
+bun run check        # 兼容别名，等同 lint:fix，会写入文件
 ```
 
+`bun run lint` 是 CI 使用的只读检查；`lint:fix` 与 `check` 会写入文件，交付前检查它们产生的改动。
+
+- `bun run verify`：验证链唯一入口。**需要 PostgreSQL 可用且迁移已应用**（缺迁移先运行 `bun run db:migrate`）；开始前做只读轻预检，缺数据库/迁移时直接打印修复命令。它**不启动服务、不重置数据**，按「工单检查 → 只读 lint → 类型检查 → 单测 → 构建 → 文档链接」顺序执行并输出每步 OK/FAIL 与耗时，失败时退出码为 1。
+- `bun run verify:e2e -- 03-upload 04-share`：先做重预检（数据库、Redis、端口 3000/3001、API `/health`、Web 首页、BullMQ Worker 在线），再运行 `tests/e2e/<段落ID>.spec.ts`；`--all` 运行全部段落，`--` 之后的参数透传给 Playwright。需要先启动 Web、API 与 Worker。
+- `bun run doctor`：一次报告运行时版本、环境变量必填项、数据库、缓存、端口、迁移与 Playwright 浏览器状态；每项给出 OK/警告/失败与修复命令，关键项缺失时退出码为 1，但始终打印全部检查项。
+
+- 日志与失败诊断：`bun run test:e2e`（以及 `bun run verify:e2e`）的 Playwright 输出同时写入 `e2e.log`，行首带 `[e2e] ` 前缀；E2E 失败时终端末尾打印日志绝对路径，退出码原样透传。日志目录与开发服务共用同一约定（`CLOUDSTORAGE_LOG_DIR` 覆盖，默认测试临时目录下的 `cloudstorage-logs`）。
+
 E2E 会重置测试数据库中的文件空间与创始人密码（`E2eReset12345`），并自动完成首登改密流程，请勿对生产数据库运行。
+
+CI 在 PR 上运行 `.github/workflows/verify.yml`，其中聚合 job `verify` 是必需检查（纯文档改动走快速路径）；`.github/workflows/security.yml` 负责依赖审计、锁文件漂移、密钥扫描、工作流静态检查与 CodeQL。 `.github/workflows/verify.yml` 的验证链 job 运行与本地相同的 `bun run verify`，把 `CLOUDSTORAGE_LOG_DIR` 设为 `test-results/logs`，运行结束后以 `if: always()` 上传日志 artifact（没有日志文件时忽略）。
+
+### E2E 证据门
+
+需要 E2E 的改动必须在真实 E2E 通过后才能合并。`.github/workflows/e2e-evidence.yml` 在 PR 上始终运行（不加 paths 过滤），用 `bun run e2e:scope` 按变更路径判定：
+
+- 不需要 E2E：直接创建 success 的必需检查 `e2e-evidence`，PR 可以合并。
+- 需要 E2E：创建 pending 的 `e2e-evidence`，并用**本地复用工作流**（`uses: ./.github/workflows/e2e.yml`）在同一个 workflow run 里跑真实栈（PostgreSQL、Redis、Web、API、Worker）；`e2e.yml` 只读，由证据门的 `finalize` job 在同一提交回写 success/failure，trace、JSON/HTML 报告与日志始终作为 artifact 上传。
+- 复用工作流不依赖默认分支上已有 `e2e.yml`，首次引入证据门的 PR 也能自举；不存在令牌触发的递归运行。
+- 新提交会让旧证据失效：每次 `synchronize` 都重新判定并运行，旧提交上的检查不再影响当前 HEAD。
+- 手动兜底（`e2e.yml` 合入 `main` 后可用）：`gh workflow run e2e.yml --ref <分支> -f segments=<段落或 all>`；运行会检出该分支的 head。
+- fork PR 没有 `checks: write`，无法自动写入证据门，需要维护者把分支推送到本仓库后重新提交（步骤见 [TESTING.md](./TESTING.md)）。
+- 夜间 `.github/workflows/nightly-e2e.yml` 每天 UTC 18:00（北京 02:00）全量运行，失败自动创建带运行链接、artifact 名称与日志尾部的 `needs-triage` issue。
+
+仓库的 `main` 规则集已把 `e2e-evidence` 与 `verify` 设为 required（仅默认分支），未通过 E2E 的改动无法合并。
 
 ## 目录结构
 

@@ -372,22 +372,20 @@ export function PublicShareView({ token }: { token: string }) {
 												</td>
 												<td className={styles.actions}>
 													{node.type === "file" ? (
-														<>
-															<Tooltip>
-																<Tooltip.Trigger>
-																	<Button
-																		isIconOnly
-																		aria-label="下载"
-																		onPress={() => startDownload(node)}
-																		size="sm"
-																		variant="ghost"
-																	>
-																		<Download className="size-4" />
-																	</Button>
-																</Tooltip.Trigger>
-																<Tooltip.Content>下载</Tooltip.Content>
-															</Tooltip>
-														</>
+														<Tooltip>
+															<Tooltip.Trigger>
+																<Button
+																	isIconOnly
+																	aria-label="下载"
+																	onPress={() => startDownload(node)}
+																	size="sm"
+																	variant="ghost"
+																>
+																	<Download className="size-4" />
+																</Button>
+															</Tooltip.Trigger>
+															<Tooltip.Content>下载</Tooltip.Content>
+														</Tooltip>
 													) : (
 														<Button
 															onPress={() => setParentId(node.id)}

@@ -103,7 +103,6 @@ export function FileList({
 				{items.map((node) => {
 					const isSelected = selected.has(node.id);
 					return (
-						// biome-ignore lint/a11y/noStaticElementInteractions: 点击卡片切换选择，复选框提供键盘等价操作
 						// biome-ignore lint/a11y/useKeyWithClickEvents: 复选框已提供键盘选择
 						<li
 							className={`${styles.card} ${isSelected ? styles.cardSelected : ""} ${

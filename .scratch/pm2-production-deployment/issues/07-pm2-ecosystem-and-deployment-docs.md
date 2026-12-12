@@ -4,7 +4,7 @@
 
 **Blocked by:** 05: 运行时 `API_URL`、`/api` 同源转发与 WebDAV 地址自适应, 06: 交互式数据库/Redis 安装流程、注释化根 `.env` 模板与只读 `install.lock`
 
-**Status:** ready-for-agent
+Status: ready-for-agent
 
 - [ ] 根目录内置 PM2 配置文件，定义 `cloudstorage-web`（默认端口 `WEB_PORT=3001`）、`cloudstorage-server`（默认端口 `PORT=3000`）与 `cloudstorage-worker` 三个 `fork` 单实例进程及 `logs/` 日志输出。
 - [ ] 版本控制忽略规则包含 `install.lock` 与 PM2 运行日志目录 `logs/`。

@@ -1,4 +1,6 @@
-import { request as apiRequest, expect, test } from "@playwright/test";
+import { request as apiRequest } from "@playwright/test";
+
+import { expect, test } from "./fixtures";
 
 import { API_URL, ensureLoggedIn, WEB_URL } from "./helpers";
 

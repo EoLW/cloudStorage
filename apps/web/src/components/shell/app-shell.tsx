@@ -260,6 +260,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 		retry: false,
 	});
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: 路由变化时需要收起移动端导航，pathname 被有意用作触发器
 	useEffect(() => {
 		setMobileNavOpen(false);
 	}, [pathname]);

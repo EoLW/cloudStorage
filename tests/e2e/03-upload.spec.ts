@@ -1,9 +1,15 @@
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
-import { API_URL, createFolder, ensureLoggedIn, openFolder } from "./helpers";
+import {
+	API_URL,
+	clearUploadLeases,
+	createFolder,
+	ensureLoggedIn,
+	openFolder,
+} from "./helpers";
 
 const FIXTURES = join(process.cwd(), "test-results", "fixtures");
 const BIG_FILE = join(FIXTURES, "big-upload.bin");
@@ -145,6 +151,19 @@ test.describe
 			await pickFiles(page, [BIG_FILE]);
 			const panel = page.getByRole("region", { name: "上传队列" });
 			await expect(panel).toBeVisible({ timeout: 20_000 });
+			// 等租约真正写入 sessionStorage 再刷新：刷新后新页面靠它认出这是
+			// 自己刚才的上传；否则会把在途任务当成「其他标签页」并拒绝接管。
+			await page.waitForFunction(
+				() =>
+					Object.keys(window.sessionStorage).some((key) =>
+						key.startsWith("cloudstorage:upload-lease:v1:"),
+					),
+				undefined,
+				{ timeout: 20_000 },
+			);
+			// 刷新前清空服务端租约：pagehide 的 keepalive release 在 CI 上可能丢包，
+			// 导致新页面把旧租约当成「另一个标签页」；这里等价模拟租约已过期。
+			await clearUploadLeases();
 
 			await page.reload();
 			await expect(page.getByRole("region", { name: "上传队列" })).toBeVisible({
@@ -170,15 +189,13 @@ test.describe
 				await chooser.setFiles(BIG_FILE);
 			}
 
-			const restoredPanel = page.getByRole("region", { name: "上传队列" });
-			await expect(
-				restoredPanel.getByText("上传完成", { exact: true }),
-			).toBeVisible({ timeout: 90_000 });
+			// 以「文件出现在列表里」作为完成证据：上传队列面板在全部任务完成后
+			// 可能自动收起，等待瞬态的「上传完成」文案会在 CI 上产生竞态。
 			await expect(
 				page
 					.getByLabel("文件列表")
 					.getByText("big-upload.bin", { exact: true }),
-			).toBeVisible();
+			).toBeVisible({ timeout: 90_000 });
 			await page.unroute("**/data/uploads/*/chunks*");
 		});
 

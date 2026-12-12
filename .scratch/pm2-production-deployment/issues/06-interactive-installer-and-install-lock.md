@@ -4,7 +4,7 @@
 
 **Blocked by:** 01: 单一根目录 `.env`、动态 `STORAGE_ROOT` 与环境 Schema 收敛, 02: 移除 `BETTER_AUTH_URL` 与直连认证路由，支持自适应 CORS 与 `COOKIE_SECURE`, 04: 管理员邀请改为 6 位数字验证码并彻底移除 `APP_URL`, 05: 运行时 `API_URL`、`/api` 同源转发与 WebDAV 地址自适应
 
-**Status:** ready-for-agent
+Status: ready-for-agent
 
 - [ ] 交互模式下，**安装** 在依赖安装完成后、数据库迁移前提示输入 PostgreSQL 与 Redis 连接参数（密码掩码输入），特殊字符密码被正确 URL 编码，连通性检测失败时允许原地重新输入直至成功。
 - [ ] 非交互模式（`--yes` 或非 TTY）跳过提示并沿用已有环境变量或本地默认值，保证自动化流程可用。

@@ -30,7 +30,7 @@
 	},
 	"type": "module",
 	"scripts": {
-		"dev": "turbo run dev dev:worker",
+		"dev": "bun scripts/dev.ts",
 		"build": "turbo run build",
 		"check-types": "turbo run check-types",
 		"dev:web": "turbo run dev -F web --",
@@ -40,14 +40,26 @@
 		"setup": "bun run apps/server/src/cli.ts",
 		"test": "vitest run",
 		"test:e2e": "bun scripts/run-playwright.ts test",
+		"verify": "bun scripts/verify.ts",
+		"verify:e2e": "bun scripts/verify-e2e.ts",
+		"tracker:check": "bun scripts/check-issues.ts",
+		"docs:links": "bun scripts/check-docs-links.ts",
+		"e2e:scope": "bun scripts/e2e-scope.ts",
+		"smoke": "bun scripts/smoke.ts",
+		"smoke:live": "bun scripts/smoke-live.ts",
+		"doctor": "bun scripts/doctor.ts",
+		"worktree:bootstrap": "bun scripts/worktree.ts",
 		"db:push": "turbo run db:push -F @cloudstorage/db --",
 		"db:studio": "turbo run db:studio -F @cloudstorage/db --",
 		"db:generate": "turbo run db:generate -F @cloudstorage/db --",
 		"db:migrate": "turbo run db:migrate -F @cloudstorage/db --",
 		"env:generate": "varlock codegen --path ./apps/web/ && varlock codegen --path ./apps/server/ && varlock codegen --path ./packages/db/",
 		"postinstall": "varlock codegen --path ./apps/web/ && varlock codegen --path ./apps/server/ && varlock codegen --path ./packages/db/",
+		"prepare": "bun scripts/install-hooks.ts",
 		"auth:generate": "cd apps/server && bun run auth:generate",
-		"check": "biome check --write ."
+		"lint": "biome check .",
+		"lint:fix": "biome check --write .",
+		"check": "bun run lint:fix"
 	},
 	"dependencies": {
 		"zod": "catalog:"
@@ -63,7 +75,8 @@
 		"turbo": "^2.11.11",
 		"typescript": "catalog:",
 		"varlock": "catalog:",
-		"vitest": "^5.1.2"
+		"vitest": "^5.1.2",
+		"yaml": "^2.9.1"
 	},
 	"overrides": {
 		"@next/env": "npm:@varlock/nextjs-integration@2.0.1"
