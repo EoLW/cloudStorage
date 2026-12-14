@@ -1,3 +1,4 @@
+export { mapOrpcErrorToResponse } from "./errors";
 export {
 	createWebdavProtocolHandler,
 	type WebdavProtocolHandler,
@@ -19,6 +20,9 @@ export {
 } from "./paths";
 export type {
 	LockStore,
+	WebdavAuditEntry,
+	WebdavAuditPort,
+	WebdavFileSpaceFactory,
 	WebdavProtocolDeps,
 	WebdavRequestContext,
 	WebdavStreamFileInput,

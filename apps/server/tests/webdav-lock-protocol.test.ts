@@ -66,6 +66,16 @@ const testUser = {
 	updatedAt: "2026-12-01T00:00:00.000Z",
 };
 
+// 写方法端口：LOCK/UNLOCK 路径不应触碰，注入抛错桩以证明不依赖文件空间与审计。
+const unusedWritePorts = {
+	createFileSpace: () => {
+		throw new Error("LOCK/UNLOCK 协议不应创建文件空间");
+	},
+	audit: async () => {
+		throw new Error("LOCK/UNLOCK 协议不应写审计");
+	},
+};
+
 const testContext = {
 	db: undefined,
 	auth: undefined,
@@ -122,6 +132,7 @@ describe("WebDAV LOCK/UNLOCK 协议（直调处理器 + 内存 LockStore）", ()
 		now = 1_000_000;
 		lockStore = createMemoryLockStore({ now: () => now });
 		handler = createWebdavProtocolHandler({
+			...unusedWritePorts,
 			lockStore,
 			streamFile: async () => {
 				throw new Error("LOCK/UNLOCK 协议不应调用流式读取端口");
@@ -381,6 +392,7 @@ describe("WebDAV LOCK/UNLOCK 协议（直调处理器 + 内存 LockStore）", ()
 				lockStore.compareAndDelete(lockKeyValue, expectedToken),
 		};
 		const racedHandler = createWebdavProtocolHandler({
+			...unusedWritePorts,
 			lockStore: racedStore,
 			streamFile: async () => {
 				throw new Error("LOCK/UNLOCK 协议不应调用流式读取端口");
@@ -565,12 +577,14 @@ describe("WebDAV LOCK/UNLOCK 协议（直调处理器 + 内存 LockStore）", ()
 
 	it("锁存储缺失（null 或未注入）：LOCK/UNLOCK 返回纯文本 500，不静默放行", async () => {
 		const nullStoreHandler = createWebdavProtocolHandler({
+			...unusedWritePorts,
 			lockStore: null,
 			streamFile: async () => {
 				throw new Error("LOCK/UNLOCK 协议不应调用流式读取端口");
 			},
 		});
 		const omittedStoreHandler = createWebdavProtocolHandler({
+			...unusedWritePorts,
 			streamFile: async () => {
 				throw new Error("LOCK/UNLOCK 协议不应调用流式读取端口");
 			},
@@ -634,6 +648,7 @@ describe("WebDAV LOCK/UNLOCK 协议（直调处理器 + 内存 LockStore）", ()
 			compareAndDelete: down,
 		};
 		const allThrowingHandler = createWebdavProtocolHandler({
+			...unusedWritePorts,
 			lockStore: allThrowingStore,
 			streamFile: async () => {
 				throw new Error("LOCK/UNLOCK 协议不应调用流式读取端口");
@@ -670,6 +685,7 @@ describe("WebDAV LOCK/UNLOCK 协议（直调处理器 + 内存 LockStore）", ()
 				base.compareAndDelete(key, expectedToken),
 		};
 		const setFailingHandler = createWebdavProtocolHandler({
+			...unusedWritePorts,
 			lockStore: setFailingStore,
 			streamFile: async () => {
 				throw new Error("LOCK/UNLOCK 协议不应调用流式读取端口");
@@ -703,6 +719,7 @@ describe("WebDAV LOCK/UNLOCK 协议（直调处理器 + 内存 LockStore）", ()
 				base.compareAndDelete(key, expectedToken),
 		};
 		const getFailingHandler = createWebdavProtocolHandler({
+			...unusedWritePorts,
 			lockStore: getFailingStore,
 			streamFile: async () => {
 				throw new Error("LOCK/UNLOCK 协议不应调用流式读取端口");
@@ -729,6 +746,7 @@ describe("WebDAV LOCK/UNLOCK 协议（直调处理器 + 内存 LockStore）", ()
 				base.compareAndDelete(key, expectedToken),
 		};
 		const renewFailingHandler = createWebdavProtocolHandler({
+			...unusedWritePorts,
 			lockStore: renewFailingStore,
 			streamFile: async () => {
 				throw new Error("LOCK/UNLOCK 协议不应调用流式读取端口");
@@ -759,6 +777,7 @@ describe("WebDAV LOCK/UNLOCK 协议（直调处理器 + 内存 LockStore）", ()
 			compareAndDelete: down,
 		};
 		const deleteFailingHandler = createWebdavProtocolHandler({
+			...unusedWritePorts,
 			lockStore: deleteFailingStore,
 			streamFile: async () => {
 				throw new Error("LOCK/UNLOCK 协议不应调用流式读取端口");

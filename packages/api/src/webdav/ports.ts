@@ -1,4 +1,5 @@
 import type { Context as ApiContext } from "@cloudstorage/api/context";
+import type { FileSpace } from "@cloudstorage/api/file-space";
 
 /**
  * 已认证的 WebDAV 请求上下文。
@@ -48,11 +49,39 @@ export type LockStore = {
 };
 
 /**
+ * 文件空间工厂端口：由接入层注入真实 `createFileSpace`。
+ * 协议模块只通过该工厂取得文件空间、编排写方法，不自行构造数据库/存储依赖；
+ * 时钟随已认证上下文 `context.now` 传入文件空间，不再单设时钟端口。
+ */
+export type WebdavFileSpaceFactory = (
+	context: WebdavRequestContext,
+) => FileSpace;
+
+/** 写操作审计条目；actor、IP 与 requestId 由上下文提供，与既有 writeAudit 输入一致。 */
+export type WebdavAuditEntry = {
+	action: "webdav.write";
+	resourceType: "node";
+	resourceId: string;
+	metadata: Record<string, unknown>;
+};
+
+/**
+ * 审计端口：由接入层注入真实 `writeAudit`（内部吞错并记录日志，不改变写操作响应）。
+ * 协议模块只在写操作业务成功后、返回响应前调用一次。
+ */
+export type WebdavAuditPort = (
+	context: WebdavRequestContext,
+	entry: WebdavAuditEntry,
+) => Promise<void>;
+
+/**
  * 协议处理器依赖端口。
- * 05-06 会在这里追加文件空间、审计与时钟端口，并在接入层用服务实现注入；
- * 锁存储缺失或为 null 表示锁存储不可用：LOCK/UNLOCK 与写锁门据此返回 500，绝不静默放行。
+ * 文件空间工厂与审计端口由接入层用服务实现注入；锁存储缺失或为 null
+ * 表示锁存储不可用：LOCK/UNLOCK 与写锁门据此返回 500，绝不静默放行。
  */
 export type WebdavProtocolDeps = {
 	streamFile: WebdavStreamFilePort;
+	createFileSpace: WebdavFileSpaceFactory;
+	audit: WebdavAuditPort;
 	lockStore?: LockStore | null;
 };
