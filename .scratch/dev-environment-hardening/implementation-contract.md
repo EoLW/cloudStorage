@@ -10,7 +10,6 @@ Status: ready-for-agent
 - 本地数据库与缓存由 Docker 容器提供：`pg-dev`（127.0.0.1:5432）与 `redis-dev`（127.0.0.1:6379），连接串在根 `.env`。
 - 测试临时目录统一为 `D:\tmp`（由 `test-temp.ts` 解析）。
 - Playwright 浏览器已安装（chromium-1255）。
-- 未提交的学习文件（`MISSION.md`、`RESOURCES.md`、`assets/`、`lessons/`、`reference/`、`learning-records/`）不属于本规格，不得修改或提交。
 
 ## 根命令（package.json scripts 最终形态）
 
