@@ -641,7 +641,6 @@ describe("storage sync oRPC router", () => {
 		});
 
 		clock.advance(500);
-		const resumeTs = clock.now().getTime();
 		const resumedRes = await call(
 			storageRouter.sync.resume,
 			{ id: queued.id },
@@ -657,7 +656,7 @@ describe("storage sync oRPC router", () => {
 			{
 				name: "sync.run",
 				payload: { taskId: queued.id },
-				options: { jobId: `sync_${queued.id}_${resumeTs}` },
+				options: { jobId: `sync_${queued.id}` },
 			},
 		]);
 		await expect(
@@ -723,7 +722,7 @@ describe("storage sync oRPC router", () => {
 		});
 	});
 
-	it("sync.retryFailed 返回 { task }，只重置 failed 条目并重算计数/进度，使用带时间戳 jobId", async () => {
+	it("sync.retryFailed 返回 { task }，只重置 failed 条目并重算计数/进度，并以 sync_<taskId> 入队", async () => {
 		const failed = await insertTask({
 			status: "failed",
 			total: 3,
@@ -746,7 +745,6 @@ describe("storage sync oRPC router", () => {
 			error: "旧错误",
 		});
 		clock.advance(2000);
-		const retryTs = clock.now().getTime();
 		const result = await call(
 			storageRouter.sync.retryFailed,
 			{ id: failed.id },
@@ -770,7 +768,7 @@ describe("storage sync oRPC router", () => {
 			{
 				name: "sync.run",
 				payload: { taskId: failed.id },
-				options: { jobId: `sync_${failed.id}_${retryTs}` },
+				options: { jobId: `sync_${failed.id}` },
 			},
 		]);
 		const items = await itemRows(failed.id);

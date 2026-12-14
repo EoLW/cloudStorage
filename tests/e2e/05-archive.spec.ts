@@ -19,7 +19,7 @@ test.describe
 			const folder = `E2E 压缩 ${Date.now()}`;
 			await createFolder(page, folder);
 			await openFolder(page, folder);
-			await createTextFile(page, "压缩内容.txt", "压缩任务测试内容");
+			await createTextFile(page, "压缩内容.txt", "归档任务测试内容");
 
 			await openContextMenu(page, "压缩内容.txt");
 			await menuAction(page, "压缩为 ZIP");

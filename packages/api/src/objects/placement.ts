@@ -4,6 +4,7 @@ import {
 	type DriveNodeRow,
 	driveNodes,
 	eq,
+	isNull,
 	type ObjectPlacementRow,
 	objectPlacements,
 	type StorageConnectionRow,
@@ -19,6 +20,11 @@ export type ObjectPlacementWithConnection = {
 
 export type ResolvedFile = ObjectPlacementWithConnection & {
 	node: DriveNodeRow;
+};
+
+export type ActiveFilePlacement = {
+	node: DriveNodeRow;
+	placement: ObjectPlacementRow;
 };
 
 /**
@@ -47,6 +53,28 @@ export async function findActivePlacement(
 	const first = rows[0];
 	if (!first) return null;
 	return { placement: first.placement, connection: first.connection };
+}
+
+/**
+ * 某存储连接上全部活跃对象放置及其未删除节点（含节点自身与放置行）。
+ * 结果保留数据库返回顺序；调用方按节点首次出现去重，供同步任务收集源条目。
+ */
+export async function listActiveFilePlacements(
+	db: Database,
+	connectionId: string,
+): Promise<ActiveFilePlacement[]> {
+	const rows = await db
+		.select({ node: driveNodes, placement: objectPlacements })
+		.from(objectPlacements)
+		.innerJoin(driveNodes, eq(objectPlacements.nodeId, driveNodes.id))
+		.where(
+			and(
+				eq(objectPlacements.connectionId, connectionId),
+				eq(objectPlacements.status, "active"),
+				isNull(driveNodes.deletedAt),
+			),
+		);
+	return rows;
 }
 
 /**

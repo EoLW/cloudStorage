@@ -205,7 +205,7 @@ async function main(): Promise<void> {
 		nodeId: archiveResult.resultNodeId,
 	});
 	const extractResult = await waitArchive(extract.task.id);
-	if (!extractResult.resultNodeId) throw new Error("解压任务未生成文件夹");
+	if (!extractResult.resultNodeId) throw new Error("解压归档未生成文件夹");
 	const extracted = await rpc<{ items: { name: string }[] }>("files/list", {
 		parentId: extractResult.resultNodeId,
 	});

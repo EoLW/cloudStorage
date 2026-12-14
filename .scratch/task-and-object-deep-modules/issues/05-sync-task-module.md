@@ -51,3 +51,14 @@ Status: resolved
 - **无真实 Redis/BullMQ 集成测试**：模块与适配器测试使用内存队列端口；真实队列去重修复的端到端效果由既有冒烟/E2E 与 06 最终全链证据覆盖（本轮未启动 Web/API/Worker/Redis 测试栈，未运行 E2E 与冒烟）。
 - **测试文件组织**：Worker 适配器用例单独放在 `apps/server/tests/sync-worker.test.ts`（未并入模块或路由文件）。
 - **额外覆盖**：在工单列出的用例外补充了写入失败、放置登记异常与并发取消用例；未发现契约/响应/队列字段/数据库结构偏离。
+
+### 代码评审修复更正（2026-12-15）
+
+- **更正 jobId 规则（恢复冻结契约）**：上文「resume/retryFailed 使用唯一 `sync_<taskId>_<now 毫秒>`」的修复偏离 spec「任务标识规则保持不变」与契约 §4/§5「jobId 不变」。现更正为 `start`/`resume`/`retryFailed` 一律使用 `sync_<taskId>`；去重问题改在 `apps/server/src/services.ts` 的 `BullQueueAdapter.enqueue` 解决：传入 jobId 且同 id 既有 BullMQ job 状态为 `completed`/`failed` 时先 `remove` 再 `add`；`waiting`/`active`/`delayed` 保持 BullMQ 原生去重语义。暂停后恢复、失败后重试在不改 jobId 规则的前提下仍能真正重新执行。
+- **测试与路由断言**：`apps/server/tests/sync-task-module.test.ts` 与 `apps/server/tests/storage-sync-router.test.ts` 中 resume/retryFailed 的 jobId 断言已改为 `sync_<taskId>`；保留「恢复与重试可再次入队」断言（每次调用都以同 id 重新入队，由适配器清理终态 job）。
+- **错误分类更正**：`sync/execute` 的条目 catch 仅在 `isObjectError(error)` 时记条目 failed；数据库/基础设施异常（含 `ensureTargetPlacement` 的 DB 写入失败、`requireConnection` 的 DB 错误）向上抛出，不再吞成条目失败或任务失败。`apps/server/tests/sync-task-module.test.ts` 中「目标放置登记遇数据库故障」用例改为断言 `execute` 拒绝、条目保持 pending、任务保持 running 且未写 failed；原有对象读取失败/写入失败（`ObjectError`）用例仍按条目失败处理。`objects/content.hashStream` 的流错误包装为 `ObjectError("object_read_failed")`，因此目标流哈希失败仍属条目业务失败。
+- **源放置扫描归位**：`sync.start` 改用对象模块 `listActiveFilePlacements(connectionId)` 查询源连接上 `status=active` 且节点未删除的 `{ node, placement }`，再按节点首次出现去重；条目全集、去重与顺序语义不变，`sync/commands.ts` 不再直接查询 `objectPlacements`/`driveNodes`。
+- **真实 Redis 手工验证（临时脚本不提交）**：
+  - 命令：在 `apps/server` 下运行临时脚本 `bun verify-bullmq.tmp.ts`（用后已删除）。脚本通过 `createServices({ ...ENV, REDIS_URL })` 构造 `BullQueueAdapter`，并创建临时 BullMQ `Worker` 消费同一队列 `cloudstorage`；为避开主工作区运行中的 dev worker 对 Redis DB 0 队列的争抢，验证使用 `REDIS_URL` 的 DB 15 隔离。先以 `jobId = sync_verify_<uuid>` 入队 `{ marker: "first" }`，待 Worker 执行且 job 状态为 `completed` 后，再以**同一 `jobId`** 入队 `{ marker: "second" }`。
+  - 结果：退出码 0；第一次执行后 job 状态 `completed`、data.marker=`first`；第二次同 jobId 入队后 Worker 再次执行（`seen` 依次为 `sync_verify_...:first`、`sync_verify_...:second`，`executions=2`），最终 job 状态 `completed`、data.marker=`second`，`pass: true`。证明适配器清理同 id 的已完成 job 后，同一 jobId 的第二次入队确实重新执行。
+  - 说明：数据库结构、队列名、载荷、jobId 规则均无变更；适配器清理逻辑只在既有 job 状态为 completed/failed 时 remove，waiting/active/delayed 仍走 BullMQ 原生去重。此前「无真实 Redis/BullMQ 集成测试」的限制由本次手工验证补充，模块测试仍使用内存队列端口。

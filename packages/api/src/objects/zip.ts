@@ -69,7 +69,8 @@ function asError(error: unknown): Error {
  *
  * 收集阶段（返回流之前）：按根顺序 + DFS 收集条目并解析放置；根缺失/已删、已删除子节点
  * （不下钻）与无活跃放置的文件通过 onSkipped 报告并跳过，跳过项计入 total/processed。
- * 进入打包的条目先 statObject 预检，对象不存在或 stat 失败直接 reject object_read_failed，
+ * 进入打包的条目先 statObjectByKey 预检：对象不存在或适配器 stat 失败直接 reject
+ * object_read_failed（已由 statObjectByKey 包装）；数据库/连接/适配器初始化等普通错误原样上抛，
  * 不返回流也不触发 onProgress。
  *
  * 打包阶段（返回流之后）：每个条目边界（含目录条）先调用 shouldContinue，返回 false 时
@@ -136,18 +137,14 @@ export async function packZip(
 	}
 
 	// 预检在返回流之前完成：数据面据此在发响应前把读取失败映射为 500。
+	// statObjectByKey 已自行包装适配器错误；普通 DB/连接/适配器初始化错误不在这里吞成读取失败。
 	for (const file of files) {
-		let stat: ObjectStat | null;
-		try {
-			stat = await statObjectByKey(
-				db,
-				storage,
-				file.connectionId,
-				file.objectKey,
-			);
-		} catch (error) {
-			throw wrapReadError(error);
-		}
+		const stat: ObjectStat | null = await statObjectByKey(
+			db,
+			storage,
+			file.connectionId,
+			file.objectKey,
+		);
 		if (!stat) {
 			throw new ObjectError(
 				"object_read_failed",
@@ -262,7 +259,8 @@ export async function packZip(
 						file.objectKey,
 					);
 				} catch (error) {
-					fail(wrapReadError(error));
+					// readObjectByKey 已包装适配器读取错误；DB/连接等普通错误保持原样上抛。
+					fail(error);
 					return;
 				}
 				if (failed || archive.destroyed) {

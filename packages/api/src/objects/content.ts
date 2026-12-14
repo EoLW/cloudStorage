@@ -196,11 +196,15 @@ export async function writeObject(
 	return { size, checksum: hash.digest("hex") };
 }
 
-/** 流式读取并计算 SHA-256（十六进制）；不缓存整段内容。 */
+/** 流式读取并计算 SHA-256（十六进制）；不缓存整段内容，流报错包装为 object_read_failed。 */
 export async function hashStream(stream: Readable): Promise<string> {
 	const hash = createHash("sha256");
-	for await (const chunk of stream) {
-		hash.update(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+	try {
+		for await (const chunk of stream) {
+			hash.update(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+		}
+	} catch (error) {
+		throw wrapReadError(error);
 	}
 	return hash.digest("hex");
 }

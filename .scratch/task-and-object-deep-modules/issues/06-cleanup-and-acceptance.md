@@ -56,3 +56,26 @@ Status: ready-for-agent
 
 - 在合并后的主工作区：执行 `bun install` 后运行 `bun run check-types`、`bun run build`、`bun run verify`；启动测试栈运行 `bun run verify:e2e -- 05-archive` 与 `bun run smoke`，记录命令、退出码与证据。
 - 复核并勾选工单第 4 项（E2E/冒烟）与第 5 项（数据库结构、队列任务名与载荷、oRPC/HTTP 响应形状、ZIP 命名与缩略图路径无非预期变化、无新增迁移），确认后将 `spec.md` 置 `resolved` 并关闭工单 06。
+
+### 代码评审修复补充（2026-12-15）
+
+本工单**未关闭**，`Status` 保持 `ready-for-agent`，验收项与 `spec.md` 未改；以下为代码评审修复后的补充记录。
+
+- **文档与契约同步**：`implementation-contract.md` 已更新 `PackZipRoot.name` 可选、同步 jobId 规则与 BullMQ 适配器终态清理、错误分类（`ObjectError`=业务失败，DB/基础设施普通异常上抛，`hashStream` 流错误归 `ObjectError`）、e2e-scope 实际映射与已知限制；issue 05 Comments 已追加 jobId 更正与真实 Redis 验证。
+- **残留清理**：原型 HTML 已从 `packages/api` 下的原型目录移到 `.scratch/task-and-object-deep-modules/prototype/worker-object-unification.html`（`git mv`，空目录删除；全仓无旧路径引用）；`biome.json` 移除原型目录的独立排除规则（`.scratch` 已排除）；`.gitignore` 撤销「本地临时产物」段，`biome.json` 保留 `!_tmp`/`!tmp-list*.txt`；`routers/storage.ts` 末尾无引用的 `export { inArray }` 已删除。
+- **重复实现与边界归位**：归档失败辅助（`tagInfra`/`isInfraError`/`isControlPlaneRejection`/`markFailed`）集中到 `packages/api/src/archives/failure.ts`，`zip.ts` 与 `extract.ts` 共用；`truncateTaskError` 移到 `packages/api/src/lib/task-errors.ts`，archives 与 sync 的 state/execute 共用，sync 不依赖 archives；`sync.start` 的源放置扫描改走对象模块 `listActiveFilePlacements(connectionId)`，不再直接查询 `objectPlacements`/`driveNodes`。
+- **错误分类与测试**：`objects/content.hashStream` 流错误包装为 `object_read_failed`；`objects/zip.packZip` 预检直接调用 `statObjectByKey`、不再二次包装普通 DB/连接/`adapterFor` 错误，`readObjectByKey` catch 直接 `fail(error)`；`archives/zip` 仅在 `isObjectError` 时记业务失败（`pack_aborted` 返回当前行，其余 `ObjectError` → failed），普通/基础设施异常上抛；`sync/execute` 仅 `isObjectError` 记条目 failed。`sync-task-module.test.ts` 放置 insert DB 故障用例改为断言 execute 拒绝、条目保持 pending、任务不写 failed；`archive-task-module.test.ts` 新增 zip 预检 `adapterFor` 抛普通 Error 的上抛用例与 stat 适配器错误按业务失败记 failed 用例。
+- **术语与小修**：按 GLOSSARY 统一新增代码/测试/工单中的归档术语为「归档任务」「解压归档」等（技术词「压缩比」保留，`spec.md` 未改；issue 04 标题改为「解压归档迁入归档深模块」）；`ArchiveErrorCode` 新增 `create_failed`，路由映射 `internalError`，文案为「归档任务创建失败」/「解压归档创建失败」。
+- **e2e-scope 实际映射**：`packages/api/src/archives.ts`/`archives/**`/`sync.ts`/`sync/**` → `05-archive`；`packages/api/src/objects.ts`/`objects/**` 本次未单独映射，继续全量兜底 `all`；`apps/server/src/data-plane.ts` 等保持既有 `03-upload`/`08-domain-free-proxy`/`10-upload-recovery` 映射（本次不扩范围）；`packages/api/src/routers/storage.ts` 由 `storage` 规则独立映射 `07-admin-storage`。`tests/tools/e2e-scope.test.ts` 32 例通过。
+- **已知限制补充**：
+  - 归档任务 cancel 后立即 retry 时，旧执行面可能在新任务 queued 状态下继续到下一个条目边界并与新 job 并行（无运行代际隔离、无 schema 变更；可能多产出一个结果节点或重复解压产物），与 sync pause→resume 同类。
+  - 真实 ZIP 符号链接条目沿用旧基线：`unzipper@0.12.5` 的 `Parse({ forceStream: true })` 不产出 `SymbolicLink`（流式解析只读本地头，不读中央目录 external attributes），防御分支用解析流桩测试（详见 04 Comments）。
+  - ZIP 提交期取消可能留下已提交结果节点/孤儿对象（任务仍保持 cancelled、`resultNodeId` 不写）；extract 取消/失败后已创建的部分目录与文件保留。
+- **本次代码评审修复验证（工作树内，未跑 turbo/verify/build/E2E）**：
+  - `bunx tsc -b packages/api` → 退出码 0。
+  - `cd apps/server && bunx tsc --noEmit` → 退出码 0。
+  - `bun run lint` → 退出码 0（`Checked 493 files in 2s. No fixes applied.`）。
+  - `bun run test -- apps/server/tests` → 退出码 0（34 文件 428 例全部通过）。
+  - `bun run test -- tests/tools/e2e-scope.test.ts` → 退出码 0（32 例通过）。
+  - `bun run tracker:check --dir task-and-object-deep-modules` → 退出码 0（扫描 1 个功能目录、7 个文件）。
+  - 真实 Redis 手工验证见 05 Comments「代码评审修复更正」：同 jobId 第二次入队经适配器清理已完成 job 后由临时 Worker 再次执行（退出码 0，`executions=2`）。

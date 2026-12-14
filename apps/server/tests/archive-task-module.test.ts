@@ -887,7 +887,7 @@ describe("archive task module", () => {
 			expect(queue.jobs).toHaveLength(0);
 		});
 
-		it("创建解压任务：名称取源 ZIP 去后缀、载荷与 jobId 与返回行", async () => {
+		it("创建解压归档：名称取源 ZIP 去后缀、载荷与 jobId 与返回行", async () => {
 			const zipFile = await insertNode({ name: "data.zip", type: "file" });
 			const bareZip = await insertNode({ name: ".zip", type: "file" });
 
@@ -932,7 +932,7 @@ describe("archive task module", () => {
 			});
 		});
 
-		it("创建解压任务：非 ZIP 或文件夹按 invalid_source 拒绝，缺失/已删除按 node_not_found 拒绝，只读拒绝", async () => {
+		it("创建解压归档：非 ZIP 或文件夹按 invalid_source 拒绝，缺失/已删除按 node_not_found 拒绝，只读拒绝", async () => {
 			const textFile = await insertNode({ name: "note.txt", type: "file" });
 			const folder = await insertNode({ name: "folder.zip", type: "folder" });
 			const deletedZip = await insertNode({
@@ -982,7 +982,7 @@ describe("archive task module", () => {
 			expect(queue.jobs).toHaveLength(0);
 		});
 
-		it("创建解压任务：入队失败把任务记为失败并抛 queue_unavailable", async () => {
+		it("创建解压归档：入队失败把任务记为失败并抛 queue_unavailable", async () => {
 			const zipFile = await insertNode({ name: "data.zip", type: "file" });
 			queue.failNext();
 
@@ -1780,10 +1780,79 @@ describe("archive task module", () => {
 			expect(await resultNodeNamed("infra.zip")).toBeNull();
 			expect(queue.jobs).toHaveLength(0);
 		});
+
+		it("执行 ZIP 任务：预检阶段基础设施异常（adapterFor 抛普通 Error）向上抛出且任务不写成 failed", async () => {
+			const file = await createStoredFile(
+				"preflight-infra.txt",
+				"preflight-infra",
+			);
+			const task = await insertArchiveTask({
+				nodeIds: [file.id],
+				name: "preflight-infra.zip",
+			});
+			const failingStorage: StorageService = {
+				...storage,
+				adapterFor() {
+					throw new Error("simulated adapter init failure");
+				},
+			};
+			const exec = createArchiveTaskModule({
+				db,
+				storage: failingStorage,
+				queue,
+				now: clock.now,
+			});
+
+			await expect(exec.execute(task.id)).rejects.toThrow(
+				"simulated adapter init failure",
+			);
+
+			const row = await taskRow(task.id);
+			expect(row).toMatchObject({
+				status: "running",
+				progress: 5,
+				error: null,
+				resultNodeId: null,
+				finishedAt: null,
+			});
+			expect(await resultNodeNamed("preflight-infra.zip")).toBeNull();
+			expect(queue.jobs).toHaveLength(0);
+		});
+
+		it("执行 ZIP 任务：stat 适配器错误包装为 object_read_failed，按业务失败记为 failed", async () => {
+			const file = await createStoredFile("stat-fail.txt", "stat-fail");
+			const task = await insertArchiveTask({
+				nodeIds: [file.id],
+				name: "stat-fail.zip",
+			});
+			const wrapped = wrapStorage(storage, {
+				statObject: async () => {
+					throw new Error("simulated stat failure");
+				},
+			});
+			const exec = createArchiveTaskModule({
+				db,
+				storage: wrapped,
+				queue,
+				now: clock.now,
+			});
+
+			const result = await exec.execute(task.id);
+
+			expect(result).toMatchObject({
+				id: task.id,
+				status: "failed",
+				resultNodeId: null,
+			});
+			expect(result?.error).toContain("对象读取失败");
+			expect(result?.error).toContain("simulated stat failure");
+			expect((await taskRow(task.id)).status).toBe("failed");
+			expect(await resultNodeNamed("stat-fail.zip")).toBeNull();
+		});
 	});
 
-	describe("执行解压任务", () => {
-		it("执行解压任务：嵌套目录、根目录命名、内容/哈希/放置与完成态", async () => {
+	describe("执行解压归档", () => {
+		it("执行解压归档：嵌套目录、根目录命名、内容/哈希/放置与完成态", async () => {
 			const zip = await buildZip([
 				{ name: "root.txt", content: "root-content" },
 				{ name: "nested/hello.txt", content: "hello world" },
@@ -1907,7 +1976,7 @@ describe("archive task module", () => {
 			expect(queue.jobs).toHaveLength(0);
 		});
 
-		it("执行解压任务：zip-slip 条目跳过，合法条目仍解压并反斜杠归一化", async () => {
+		it("执行解压归档：zip-slip 条目跳过，合法条目仍解压并反斜杠归一化", async () => {
 			const zip = buildRawZip([
 				{ name: "../escape.txt", content: "escape" },
 				{ name: "dir/../../escape2.txt", content: "escape2" },
@@ -1964,7 +2033,7 @@ describe("archive task module", () => {
 			expect(await resultNodeNamed("bad:name.txt")).toBeNull();
 		});
 
-		it("执行解压任务：SymbolicLink 条目跳过，不创建链接内容文件", async () => {
+		it("执行解压归档：SymbolicLink 条目跳过，不创建链接内容文件", async () => {
 			const source = await createStoredFile("fake.zip", "not-a-real-zip");
 			const task = await insertArchiveTask({
 				type: "extract",
@@ -2007,7 +2076,7 @@ describe("archive task module", () => {
 			}
 		});
 
-		it("执行解压任务：压缩比超过上限拒绝解压并记为 failed", async () => {
+		it("执行解压归档：压缩比超过上限拒绝解压并记为 failed", async () => {
 			// 用本地头写明真实大小 + raw deflate 构造高压缩比条目（archiver 走 data descriptor，本地头大小为 0）。
 			const zip = buildRawZip([
 				{ name: "bomb.txt", content: Buffer.alloc(200_000, 0x61), method: 8 },
@@ -2036,7 +2105,7 @@ describe("archive task module", () => {
 			expect(row.error).toBe("ZIP 压缩比异常，已拒绝解压");
 		});
 
-		it("执行解压任务：条目数超过上限记为 failed 并停止解析", async () => {
+		it("执行解压归档：条目数超过上限记为 failed 并停止解析", async () => {
 			const entries = Array.from({ length: 10_001 }, (_, index) => ({
 				name: `../skip-${index}.txt`,
 				content: "",
@@ -2065,7 +2134,7 @@ describe("archive task module", () => {
 			expect(row.error).toBe("ZIP 条目数超过限制");
 		});
 
-		it("执行解压任务：解压总量超过上限记为 failed 并拒绝解压", async () => {
+		it("执行解压归档：解压总量超过上限记为 failed 并拒绝解压", async () => {
 			const zip = buildRawZip([
 				{
 					name: "huge.bin",
@@ -2096,7 +2165,7 @@ describe("archive task module", () => {
 			expect(row.error).toBe("ZIP 解压总量超过限制");
 		});
 
-		it("执行解压任务：空 ZIP 仍创建根文件夹并完成", async () => {
+		it("执行解压归档：空 ZIP 仍创建根文件夹并完成", async () => {
 			const zip = await buildZip([]);
 			const source = await createStoredZip("empty.zip", zip);
 			const task = await insertArchiveTask({
@@ -2121,7 +2190,7 @@ describe("archive task module", () => {
 			expect(await resultNodeNamed("empty")).not.toBeNull();
 		});
 
-		it("执行解压任务：根目录同名追加唯一后缀并去掉任务名残留的 .zip", async () => {
+		it("执行解压归档：根目录同名追加唯一后缀并去掉任务名残留的 .zip", async () => {
 			const existing = await insertNode({ name: "docs", type: "folder" });
 			const zip = await buildZip([{ name: "inside.txt", content: "inside" }]);
 			const source = await createStoredZip("docs.zip", zip);
@@ -2149,7 +2218,7 @@ describe("archive task module", () => {
 			expect(await childrenOf(existing.id)).toEqual([]);
 		});
 
-		it("执行解压任务：同名文件 keepBoth 保留两份内容与校验和", async () => {
+		it("执行解压归档：同名文件 keepBoth 保留两份内容与校验和", async () => {
 			const zip = buildRawZip([
 				{ name: "dup.txt", content: "first" },
 				{ name: "dup.txt", content: "second" },
@@ -2197,7 +2266,7 @@ describe("archive task module", () => {
 			).toBe("second");
 		});
 
-		it("执行解压任务：running 视为队列重试继续执行并完成", async () => {
+		it("执行解压归档：running 视为队列重试继续执行并完成", async () => {
 			const zip = await buildZip([{ name: "retry.txt", content: "retry" }]);
 			const source = await createStoredZip("retry.zip", zip);
 			const task = await insertArchiveTask({
@@ -2222,7 +2291,7 @@ describe("archive task module", () => {
 			).not.toBeNull();
 		});
 
-		it("执行解压任务：源节点/放置缺失与对象读取失败均记为 failed 且不抛错", async () => {
+		it("执行解压归档：源节点/放置缺失与对象读取失败均记为 failed 且不抛错", async () => {
 			const noPlacement = await insertNode({
 				name: "noplace.zip",
 				type: "file",
@@ -2299,7 +2368,7 @@ describe("archive task module", () => {
 			expect(queue.jobs).toHaveLength(0);
 		});
 
-		it("执行解压任务：默认连接缺失属业务失败，记为 failed 且不抛错", async () => {
+		it("执行解压归档：默认连接缺失属业务失败，记为 failed 且不抛错", async () => {
 			const zip = await buildZip([{ name: "a.txt", content: "alpha" }]);
 			const source = await createStoredZip("nodefault.zip", zip);
 			const task = await insertArchiveTask({
@@ -2331,7 +2400,7 @@ describe("archive task module", () => {
 			}
 		});
 
-		it("执行解压任务：条目边界取消保持 cancelled，后续条目不提交且不写 failed", async () => {
+		it("执行解压归档：条目边界取消保持 cancelled，后续条目不提交且不写 failed", async () => {
 			const zip = await buildZip([
 				{ name: "first.txt", content: "first" },
 				{ name: "second.txt", content: "second" },
@@ -2391,7 +2460,7 @@ describe("archive task module", () => {
 			expect(queue.jobs).toHaveLength(0);
 		});
 
-		it("解压任务已完成时不能取消或重试，执行入口原样返回终态", async () => {
+		it("解压归档已完成时不能取消或重试，执行入口原样返回终态", async () => {
 			const PAST = new Date("2026-01-01T00:00:00.000Z");
 			const task = await insertArchiveTask({
 				type: "extract",
@@ -2437,7 +2506,7 @@ describe("archive task module", () => {
 			expect(queue.jobs).toHaveLength(0);
 		});
 
-		it("执行解压任务：failed/cancelled 终态原样返回，不执行也不覆盖", async () => {
+		it("执行解压归档：failed/cancelled 终态原样返回，不执行也不覆盖", async () => {
 			const PAST = new Date("2026-01-01T00:00:00.000Z");
 			const cases = [
 				{ status: "failed", error: "旧失败原因", progress: 42 },
@@ -2472,7 +2541,7 @@ describe("archive task module", () => {
 			expect(queue.jobs).toHaveLength(0);
 		});
 
-		it("执行解压任务：业务失败收尾遇到并发取消时条件更新不覆盖 cancelled", async () => {
+		it("执行解压归档：业务失败收尾遇到并发取消时条件更新不覆盖 cancelled", async () => {
 			const dangling = await insertNode({
 				name: "cancel-fail.zip",
 				type: "file",
@@ -2527,7 +2596,7 @@ describe("archive task module", () => {
 			expect(queue.jobs).toHaveLength(0);
 		});
 
-		it("执行解压任务：取消发生在最后一个条目期间时收尾不覆盖 cancelled 且不写 resultNodeId", async () => {
+		it("执行解压归档：取消发生在最后一个条目期间时收尾不覆盖 cancelled 且不写 resultNodeId", async () => {
 			const zip = await buildZip([{ name: "only.txt", content: "only" }]);
 			const source = await createStoredZip("last-cancel.zip", zip);
 			const task = await insertArchiveTask({

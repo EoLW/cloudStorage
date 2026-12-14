@@ -462,5 +462,3 @@ export const storageRouter = {
 			}),
 	},
 };
-
-export { inArray };
