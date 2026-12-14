@@ -5,8 +5,10 @@ export {
 export {
 	type CheckLockResult,
 	checkLock,
+	checkWriteLock,
 	LOCK_KEY_PREFIX,
 	lockKey,
+	type WriteLockGateResult,
 } from "./lock";
 export {
 	hasInvalidWebdavSegments,

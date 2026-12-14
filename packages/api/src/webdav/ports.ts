@@ -49,8 +49,8 @@ export type LockStore = {
 
 /**
  * 协议处理器依赖端口。
- * 03-06 会在这里追加文件空间、审计与时钟端口，并在接入层用服务实现注入；
- * 锁存储从 03 起可注入（04 起 LOCK/UNLOCK 迁入模块后使用），缺失或为 null 表示锁存储不可用。
+ * 05-06 会在这里追加文件空间、审计与时钟端口，并在接入层用服务实现注入；
+ * 锁存储缺失或为 null 表示锁存储不可用：LOCK/UNLOCK 与写锁门据此返回 500，绝不静默放行。
  */
 export type WebdavProtocolDeps = {
 	streamFile: WebdavStreamFilePort;
