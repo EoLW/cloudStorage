@@ -11,11 +11,21 @@ import {
 } from "@cloudstorage/api/lib/names";
 import {
 	assertUploadAllowed,
-	findActiveChildByName,
-	getChildren,
 	getDefaultConnection,
 } from "@cloudstorage/api/lib/nodes";
-import { type DriveNodeRow, eq, webdavCredentials } from "@cloudstorage/db";
+import {
+	buildLockResponse,
+	createWebdavProtocolHandler,
+	hasInvalidWebdavSegments,
+	hrefFor,
+	parentForSegments,
+	parseDestinationSegments,
+	parseSegments,
+	resolveForwardedPrefix,
+	resolvePath,
+	type WebdavRequestContext,
+} from "@cloudstorage/api/webdav";
+import { eq, webdavCredentials } from "@cloudstorage/db";
 import { generateObjectKey, verifyPasswordHash } from "@cloudstorage/storage";
 import { ORPCError } from "@orpc/server";
 import type { Hono, Context as HonoContext } from "hono";
@@ -24,74 +34,8 @@ import { createUserContext, loadApiUser } from "./context";
 import { streamNodeContent } from "./data-plane";
 import type { Services } from "./services";
 
-type NodeRow = DriveNodeRow;
-
-function escapeXml(value: string): string {
-	return value
-		.replace(/&/g, "&amp;")
-		.replace(/</g, "&lt;")
-		.replace(/>/g, "&gt;")
-		.replace(/"/g, "&quot;")
-		.replace(/'/g, "&apos;");
-}
-
-function rfc1123(date: Date): string {
-	return date.toUTCString();
-}
-
-export function resolveForwardedPrefix(raw?: string | null): string {
-	if (!raw) return "";
-	const first = raw.split(",")[0]?.trim() ?? "";
-	if (!first || first === "/") return "";
-	const normalized = first.replace(/\/+$/, "");
-	if (!normalized || normalized === "/") return "";
-	// 仅接受安全的路径段前缀（例如 /api、/v1/api），拒绝协议、主机、空白或路径穿越。
-	if (!/^(\/[A-Za-z0-9._~-]+)+$/.test(normalized)) return "";
-	if (
-		normalized.split("/").some((segment) => segment === "." || segment === "..")
-	) {
-		return "";
-	}
-	return normalized;
-}
-
-function hrefFor(
-	segments: string[],
-	isCollection = false,
-	forwardedPrefix = "",
-): string {
-	const root = `${forwardedPrefix}/webdav`;
-	const base = segments.length
-		? `${root}/${segments.map((segment) => encodeURIComponent(segment)).join("/")}`
-		: `${root}/`;
-	// RFC 4918 要求集合的 href 以斜杠结尾，Windows 重定向器据此判断能否展开子项。
-	return isCollection && !base.endsWith("/") ? `${base}/` : base;
-}
-
-function parseSegments(pathname: string): string[] {
-	const relative = pathname.replace(/^\/webdav\/?/, "");
-	if (!relative) return [];
-	return relative
-		.split("/")
-		.filter(Boolean)
-		.map((segment) => decodeURIComponent(segment));
-}
-
-function parseDestinationSegments(
-	pathname: string,
-	forwardedPrefix = "",
-): string[] | null {
-	if (forwardedPrefix) {
-		const prefixedRoot = `${forwardedPrefix}/webdav`;
-		if (pathname === prefixedRoot || pathname.startsWith(`${prefixedRoot}/`)) {
-			return parseSegments(pathname.slice(forwardedPrefix.length));
-		}
-	}
-	if (pathname === "/webdav" || pathname.startsWith("/webdav/")) {
-		return parseSegments(pathname);
-	}
-	return null;
-}
+// 兼容契约：既有单测直接 import 该辅助；实现已迁入协议模块，这里保留再导出。
+export { resolveForwardedPrefix };
 
 function unauthorized(): Response {
 	return new Response("需要 WebDAV 认证", {
@@ -131,7 +75,7 @@ function mapOrpcErrorToResponse(c: HonoContext, error: unknown): Response {
 async function authenticate(
 	deps: Services,
 	c: { req: { header: (name: string) => string | undefined; raw: Request } },
-): Promise<{ context: ApiContext } | { error: Response }> {
+): Promise<{ context: WebdavRequestContext } | { error: Response }> {
 	const header = c.req.header("authorization");
 	if (!header?.startsWith("Basic ")) return { error: unauthorized() };
 	let decoded: string;
@@ -172,45 +116,7 @@ async function authenticate(
 		ip: c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ?? "127.0.0.1",
 		requestId: c.req.header("x-request-id") ?? crypto.randomUUID(),
 	});
-	return { context };
-}
-
-async function resolvePath(
-	context: ApiContext,
-	segments: string[],
-): Promise<{ node: NodeRow | null; parent: NodeRow | null }> {
-	let parent: NodeRow | null = null;
-	let currentId: string | null = null;
-	for (const segment of segments) {
-		const found = await findActiveChildByName(context.db, currentId, segment);
-		if (!found) return { node: null, parent };
-		parent = found;
-		currentId = found.id;
-	}
-	return { node: parent, parent: null };
-}
-
-async function parentForSegments(
-	context: ApiContext,
-	segments: string[],
-): Promise<{
-	parent: NodeRow | null;
-	name: string | null;
-	existing: NodeRow | null;
-}> {
-	if (!segments.length) return { parent: null, name: null, existing: null };
-	const name = segments[segments.length - 1] ?? "";
-	const parentSegments = segments.slice(0, -1);
-	const { node: parent } = await resolvePath(context, parentSegments);
-	if (parentSegments.length > 0 && !parent) {
-		return { parent: null, name, existing: null };
-	}
-	const existing = await findActiveChildByName(
-		context.db,
-		parent?.id ?? null,
-		name,
-	);
-	return { parent, name, existing };
+	return { context: { ...context, user } };
 }
 
 function lockKey(segments: string[]): string {
@@ -248,56 +154,42 @@ async function checkLock(
 	}
 }
 
-function propfindResponse(
-	rows: { node: NodeRow | null; hrefSegments: string[] }[],
-	forwardedPrefix = "",
-): string {
-	const responses = rows
-		.map(({ node, hrefSegments }) => {
-			const isFolder = !node || node.type === "folder";
-			const displayName = node?.name ?? "云端文件";
-			const size = node ? Number(node.size) : 0;
-			const mime =
-				node?.mimeType ??
-				(isFolder ? "httpd/unix-directory" : "application/octet-stream");
-			const etag = node
-				? `"${node.checksum ?? `${node.id}-${size}`}"`
-				: `"root"`;
-			const modified = node ? rfc1123(node.updatedAt) : rfc1123(new Date());
-			return [
-				"<D:response>",
-				`<D:href>${escapeXml(hrefFor(hrefSegments, isFolder, forwardedPrefix))}</D:href>`,
-				"<D:propstat><D:prop>",
-				`<D:displayname>${escapeXml(displayName)}</D:displayname>`,
-				`<D:resourcetype>${isFolder ? "<D:collection/>" : ""}</D:resourcetype>`,
-				`<D:getcontentlength>${size}</D:getcontentlength>`,
-				`<D:getcontenttype>${escapeXml(mime)}</D:getcontenttype>`,
-				`<D:getlastmodified>${modified}</D:getlastmodified>`,
-				`<D:getetag>${escapeXml(etag)}</D:getetag>`,
-				"<D:supportedlock><D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock>",
-				"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>",
-				"</D:response>",
-			].join("");
-		})
-		.join("");
-	return `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">${responses}</D:multistatus>`;
-}
-
-async function lockResponse(
-	segments: string[],
-	token: string,
-	timeoutSeconds: number,
-	forwardedPrefix = "",
-): Promise<string> {
-	const href = hrefFor(segments, false, forwardedPrefix);
-	return `<?xml version="1.0" encoding="utf-8"?><D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>infinity</D:depth><D:timeout>Second-${timeoutSeconds}</D:timeout><D:locktoken><D:href>${escapeXml(token)}</D:href></D:locktoken><D:lockroot><D:href>${escapeXml(href)}</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>`;
-}
-
 export function registerWebdav(app: Hono, deps: Services): void {
+	const protocol = createWebdavProtocolHandler({
+		streamFile: ({
+			context,
+			nodeId,
+			mode,
+			extraHeaders,
+			rangeHeader,
+			ifNoneMatch,
+		}) =>
+			streamNodeContent(
+				context,
+				nodeId,
+				mode,
+				extraHeaders,
+				rangeHeader,
+				ifNoneMatch,
+			),
+	});
 	const handler = async (c: HonoContext) => {
 		const auth = await authenticate(deps, c);
 		if ("error" in auth) return auth.error;
 		const context = auth.context;
+		const method = c.req.method.toUpperCase();
+
+		// 只读方法交给协议模块；认证、凭据与路由注册留在接入层。
+		if (
+			method === "OPTIONS" ||
+			method === "PROPFIND" ||
+			method === "GET" ||
+			method === "HEAD"
+		) {
+			return protocol(c.req.raw, context);
+		}
+
+		// 以下为尚未迁入协议模块的写与锁方法（03-05 迁移）。
 		const forwardedPrefix = resolveForwardedPrefix(
 			c.req.header("x-forwarded-prefix"),
 		);
@@ -307,85 +199,9 @@ export function registerWebdav(app: Hono, deps: Services): void {
 		} catch {
 			return c.text("路径不合法", 400);
 		}
-		if (
-			segments.some((segment) => segment === ".." || segment.includes("\0"))
-		) {
+		if (hasInvalidWebdavSegments(segments)) {
 			return c.text("路径不合法", 400);
 		}
-		const method = c.req.method.toUpperCase();
-
-		if (method === "OPTIONS") {
-			return new Response(null, {
-				status: 200,
-				headers: {
-					DAV: "1, 2",
-					Allow:
-						"OPTIONS, PROPFIND, MKCOL, GET, HEAD, PUT, DELETE, COPY, MOVE, LOCK, UNLOCK",
-					"MS-Author-Via": "DAV",
-				},
-			});
-		}
-
-		if (method === "PROPFIND") {
-			const { node } = await resolvePath(context, segments);
-			if (segments.length && !node) return c.text("资源不存在", 404);
-			const depth = c.req.header("depth") ?? "1";
-			const rows: { node: NodeRow | null; hrefSegments: string[] }[] = [
-				{ node, hrefSegments: segments },
-			];
-			if (depth !== "0") {
-				const children = node
-					? await getChildren(context.db, node.id)
-					: await getChildren(context.db, null);
-				if (!node || node.type === "folder") {
-					for (const child of children) {
-						rows.push({ node: child, hrefSegments: [...segments, child.name] });
-					}
-				}
-			}
-			return new Response(propfindResponse(rows, forwardedPrefix), {
-				status: 207,
-				headers: {
-					"Content-Type": "application/xml; charset=utf-8",
-					"X-Robots-Tag": "noindex",
-				},
-			});
-		}
-
-		if (method === "GET" || method === "HEAD") {
-			const { node } = await resolvePath(context, segments);
-			if (!node) {
-				if (!segments.length) {
-					return c.text(
-						"这是 WebDAV 挂载地址。浏览器无法浏览 WebDAV 目录，请使用 Finder、资源管理器或第三方客户端连接。",
-						405,
-					);
-				}
-				return c.text("资源不存在", 404);
-			}
-			if (node.type === "folder") return c.text("不能直接读取文件夹", 405);
-			try {
-				const response = await streamNodeContent(
-					context,
-					node.id,
-					"inline",
-					{ "X-Robots-Tag": "noindex" },
-					c.req.header("range"),
-					c.req.header("if-none-match"),
-				);
-				if (method === "HEAD") {
-					return new Response(null, {
-						status: response.status,
-						headers: response.headers,
-					});
-				}
-				return response;
-			} catch {
-				return c.text("文件内容不存在", 404);
-			}
-		}
-
-		// 以下均为写操作
 		if (method === "LOCK") {
 			if (!(await redisAvailable(context))) {
 				return c.text("Redis 不可用，无法提供 WebDAV 锁", 500);
@@ -410,7 +226,7 @@ export function registerWebdav(app: Hono, deps: Services): void {
 					px: seconds * 1000,
 				});
 				return new Response(
-					await lockResponse(segments, existingToken, seconds, forwardedPrefix),
+					buildLockResponse(segments, existingToken, seconds, forwardedPrefix),
 					{
 						status: 200,
 						headers: {
@@ -428,7 +244,7 @@ export function registerWebdav(app: Hono, deps: Services): void {
 			);
 			if (!acquired) return c.text("资源已被锁定", 423);
 			return new Response(
-				await lockResponse(segments, token, seconds, forwardedPrefix),
+				buildLockResponse(segments, token, seconds, forwardedPrefix),
 				{
 					status: 200,
 					headers: {
