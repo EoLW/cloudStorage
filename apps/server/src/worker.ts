@@ -5,21 +5,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createArchiveTaskModule } from "@cloudstorage/api/archives";
 import type { Context as ApiContext } from "@cloudstorage/api/context";
 import { createFileSpace } from "@cloudstorage/api/file-space";
-import { getConnection } from "@cloudstorage/api/lib/objects";
 import { getAuditRetentionDays } from "@cloudstorage/api/lib/settings";
 import {
 	createObjectModule,
 	type ObjectModule,
 } from "@cloudstorage/api/objects";
+import { createSyncTaskModule } from "@cloudstorage/api/sync";
 import { createUploadTaskModule } from "@cloudstorage/api/uploads";
-import {
-	auditLogs,
-	driveNodes,
-	eq,
-	lt,
-	syncItems,
-	syncTasks,
-} from "@cloudstorage/db";
+import { auditLogs, driveNodes, lt } from "@cloudstorage/db";
 import { type Job, Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
 
@@ -41,176 +34,6 @@ function archiveTaskModule(context: ApiContext) {
 		queue: context.queue,
 		now: context.now,
 	});
-}
-
-async function runSyncTask(deps: Services, taskId: string): Promise<void> {
-	const context = systemContext(deps);
-	const rows = await context.db
-		.select()
-		.from(syncTasks)
-		.where(eq(syncTasks.id, taskId))
-		.limit(1);
-	const task = rows[0];
-	if (!task || ["cancelled", "completed"].includes(task.status)) return;
-	await context.db
-		.update(syncTasks)
-		.set({ status: "running", updatedAt: new Date() })
-		.where(eq(syncTasks.id, task.id));
-	const source = await getConnection(context.db, task.sourceConnectionId);
-	const target = await getConnection(context.db, task.targetConnectionId);
-	if (!source || !target) {
-		await context.db
-			.update(syncTasks)
-			.set({
-				status: "failed",
-				error: "同步连接不存在",
-				updatedAt: new Date(),
-				finishedAt: new Date(),
-			})
-			.where(eq(syncTasks.id, task.id));
-		return;
-	}
-	const objects = objectModule(context);
-	const items = await context.db
-		.select()
-		.from(syncItems)
-		.where(eq(syncItems.taskId, task.id));
-	let completed = task.completed;
-	let failed = task.failed;
-	let conflicts = task.conflicts;
-
-	for (const item of items) {
-		if (item.status !== "pending") continue;
-		const latest = await context.db
-			.select({ status: syncTasks.status })
-			.from(syncTasks)
-			.where(eq(syncTasks.id, task.id))
-			.limit(1);
-		const status = latest[0]?.status;
-		if (status === "paused" || status === "cancelled") break;
-		try {
-			const targetStat = await objects.statObjectByKey(
-				target.id,
-				item.objectKey,
-			);
-			if (targetStat) {
-				if (item.checksum) {
-					const existing = await objects.readObjectByKey(
-						target.id,
-						item.objectKey,
-					);
-					const existingHash = await objects.hashStream(existing.stream);
-					if (existingHash !== item.checksum) {
-						conflicts += 1;
-						await context.db
-							.update(syncItems)
-							.set({
-								status: "conflict",
-								error: "目标对象校验和不一致，未自动覆盖",
-								updatedAt: new Date(),
-							})
-							.where(eq(syncItems.id, item.id));
-						continue;
-					}
-				}
-				completed += 1;
-				await context.db
-					.update(syncItems)
-					.set({ status: "copied", error: null, updatedAt: new Date() })
-					.where(eq(syncItems.id, item.id));
-				await objects.ensureTargetPlacement({
-					nodeId: item.nodeId,
-					connectionId: target.id,
-					objectKey: item.objectKey,
-					size: targetStat.size,
-					checksum: item.checksum,
-				});
-				continue;
-			}
-			const sourceObject = await objects.readObjectByKey(
-				source.id,
-				item.objectKey,
-			);
-			const written = await objects.writeObject({
-				connectionId: target.id,
-				objectKey: item.objectKey,
-				body: sourceObject.stream,
-				contentLength: sourceObject.size,
-			});
-			if (item.checksum && written.checksum !== item.checksum) {
-				conflicts += 1;
-				await context.db
-					.update(syncItems)
-					.set({
-						status: "conflict",
-						error: "复制后校验和不一致",
-						updatedAt: new Date(),
-					})
-					.where(eq(syncItems.id, item.id));
-				continue;
-			}
-			completed += 1;
-			await objects.ensureTargetPlacement({
-				nodeId: item.nodeId,
-				connectionId: target.id,
-				objectKey: item.objectKey,
-				size: written.size,
-				checksum: item.checksum,
-			});
-			await context.db
-				.update(syncItems)
-				.set({ status: "copied", error: null, updatedAt: new Date() })
-				.where(eq(syncItems.id, item.id));
-		} catch (error) {
-			failed += 1;
-			await context.db
-				.update(syncItems)
-				.set({
-					status: "failed",
-					error: (error as Error).message.slice(0, 500),
-					updatedAt: new Date(),
-				})
-				.where(eq(syncItems.id, item.id));
-		} finally {
-			const total = Math.max(1, task.total);
-			const progress = Math.min(
-				99,
-				Math.floor(((completed + failed + conflicts) / total) * 100),
-			);
-			await context.db
-				.update(syncTasks)
-				.set({ completed, failed, conflicts, progress, updatedAt: new Date() })
-				.where(eq(syncTasks.id, task.id))
-				.catch(() => undefined);
-		}
-	}
-
-	const latest = await context.db
-		.select({ status: syncTasks.status })
-		.from(syncTasks)
-		.where(eq(syncTasks.id, task.id))
-		.limit(1);
-	const statusNow = latest[0]?.status;
-	const finalStatus =
-		statusNow === "paused" || statusNow === "cancelled"
-			? statusNow
-			: failed > 0
-				? "failed"
-				: "completed";
-	await context.db
-		.update(syncTasks)
-		.set({
-			status: finalStatus,
-			completed,
-			failed,
-			conflicts,
-			progress: finalStatus === "completed" ? 100 : Math.min(99, task.progress),
-			error:
-				finalStatus === "failed" ? "部分文件同步失败，请查看逐项诊断" : null,
-			updatedAt: new Date(),
-			finishedAt: finalStatus === "paused" ? null : new Date(),
-		})
-		.where(eq(syncTasks.id, task.id));
 }
 
 export async function runTrashCleanup(deps: Services): Promise<void> {
@@ -278,10 +101,16 @@ export async function handleWorkerJob(
 			);
 			return;
 		}
-		case "sync.run":
-			// 同步执行由工单 05 迁入同步模块；当前暂留旧执行函数。
-			await runSyncTask(deps, String(data?.taskId));
+		case "sync.run": {
+			const context = systemContext(deps);
+			await createSyncTaskModule({
+				db: context.db,
+				storage: context.storage,
+				queue: context.queue,
+				now: context.now,
+			}).execute(String(data?.taskId));
 			return;
+		}
 		case "thumbnail.generate": {
 			const context = systemContext(deps);
 			await objectModule(context).generateThumbnail(String(data?.nodeId));
