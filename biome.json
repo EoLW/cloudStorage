@@ -35,7 +35,9 @@
 			"!coverage",
 			"!apps/server/storage",
 			"!assets",
-			"!packages/api/prototypes"
+			"!packages/api/prototypes",
+			"!_tmp",
+			"!tmp-list*.txt"
 		]
 	},
 	"formatter": {

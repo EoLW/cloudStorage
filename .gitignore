@@ -68,3 +68,6 @@ blob-report/
 .cache
 tmp
 temp
+# 本地临时产物
+_tmp/
+tmp-list.*.txt
