@@ -66,3 +66,7 @@ R1 决策（410 触发面）：
 - 抽 `data-plane.ts` 的 `goneJson(c)` 统一 410 JSON（节点读取、缩略图、批量下载共用）。
 - R1 不变：share-access 对软删/撤销/过期目标仍抛 NOT_FOUND→404，既有 `share-access.test.ts` 断言不改；WebDAV 按路径软删仍 404；410 仅由 `gone()` 经共享表触发。
 - 本工单 Status 与勾选不变；验证见 `spec.md` 的「评审修复」小节。
+
+### 最终验收（lead，`a66ab13`）
+
+- 合入评审修复后，`bun run verify` 退出码 0（6/6 步、45 个测试文件全部通过）；`bun run verify:e2e -- 06-webdav` 退出码 0、Playwright 2 passed；覆盖工单 01–07。证据与日志见 `spec.md` 的「最终验收证据」。

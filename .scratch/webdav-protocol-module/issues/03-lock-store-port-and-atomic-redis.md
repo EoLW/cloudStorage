@@ -53,3 +53,7 @@ TDD 红绿记录：
 - 无 ioredis 客户端时的 `RedisPort` 回退实现（`get` 后 `set`/`del`）非原子，仅用于既有测试/降级场景；生产路径（`redisClient` 非空）始终走 Lua，真实 Redis 原子性由 E2E/冒烟守住。
 - 锁存储存在但 Redis 操作抛错时，写方法统一返回 500 `Redis 不可用，无法校验 WebDAV 锁`（旧实现在 ping 失败分支返回 `无法安全执行 WebDAV 写操作`，且 `set`/`del` 异常会落到 `app.onError`）；两处均 500、不静默放行，文案仍属既有文案集合。
 - 未修改 `.scratch/dev-environment-hardening/implementation-contract.md` 及其他工单文件；未 push。
+
+### 最终验收（lead，`a66ab13`）
+
+- 合入评审修复后，`bun run verify` 退出码 0（6/6 步、45 个测试文件全部通过）；`bun run verify:e2e -- 06-webdav` 退出码 0、Playwright 2 passed；覆盖工单 01–07。证据与日志见 `spec.md` 的「最终验收证据」。

@@ -70,3 +70,7 @@ TDD 红绿记录（工作树根 `D:\tmp\webdav-worktrees\ticket-05`）：
 - 术语修正：上文「预置文件锁」改为「预置 WebDAV 锁」（GLOSSARY 避免词：文件锁）。
 - 公共写门与 COPY/MOVE 目标锁门的 500/423 文案与映射抽为 `write.ts` 的 `lockGateResponse()` 共用；`LOCKED` 文案收口到 `lock.ts` 的 `LOCKED_MESSAGE`；5 处审计调用收口为 `recordWebdavWrite()`。写方法业务语义与审计动作名未变。
 - COPY/MOVE 写前顺序经评审修复调整（目标锁改为位于源 404、目标父 409、Overwrite F 412 之后），当前顺序与语义以 `issues/06` 的「评审修复补充」与 `spec.md` 的「评审修复」为准；本工单验收项与 Status 不变。
+
+### 最终验收（lead，`a66ab13`）
+
+- 合入评审修复后，`bun run verify` 退出码 0（6/6 步、45 个测试文件全部通过）；`bun run verify:e2e -- 06-webdav` 退出码 0、Playwright 2 passed；覆盖工单 01–07。证据与日志见 `spec.md` 的「最终验收证据」。

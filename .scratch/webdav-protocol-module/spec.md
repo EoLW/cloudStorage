@@ -167,3 +167,11 @@ Status: resolved
 - `bun run lint` → 退出码 0。
 - `bun run tracker:check --dir webdav-protocol-module` → 退出码 0。
 - 未启动 dev 服务、未跑 E2E、未 push。
+
+### 2026-12-15 最终验收证据（lead / verifier-final-2）
+
+- 集成分支 `integration/webdav-protocol-module` 最终提交：`a66ab13`（`merge: 评审修复（锁规范化、目标锁顺序与错误映射收尾）`；含工单 01–07 与评审修复）。
+- `bun run verify`：退出码 0，6/6 步通过，总耗时 208.6s（工单检查 3.5s、只读 lint 6.9s、类型检查 3.6s、单元测试 171.4s（45 个测试文件全部通过）、构建 16.1s、文档链接 7.1s（25 文件 21 链接））。日志：`D:\tmp\cloudstorage-logs\verify-final2.out.log` / `.err.log`。
+- `bun run verify:e2e -- 06-webdav`：退出码 0，耗时 15.7s；重预检通过（PostgreSQL 16.16 + 2 个迁移、Redis PING、API `/health`、Web 首页、BullMQ Worker 在线）；Playwright `2 passed (8.1s)`（凭据挂载/读写/复制移动/锁/撤销 6.6s；错误凭据 401 14ms）。日志：`D:\tmp\cloudstorage-logs\e2e-final2.out.log` / `.err.log`。
+- 此前阶段验收：工单 02 合并后（`ff9679e`）与工单 06 合并后（`d322374`）各运行过 `06-webdav` E2E，均退出码 0、2 passed。
+- 本证据覆盖工单 01–07 的最终集成验收；`webdav-worker.test.ts`、`webdav-prefix.test.ts`、`shared-child-lookup.test.ts`、`tests/e2e/06-webdav.spec.ts` 等既有断言未改，E2E 断言文件未改。

@@ -47,3 +47,7 @@ TDD 红绿记录：
 - 现有 `webdav-worker.test.ts`、`webdav-prefix.test.ts`、`shared-child-lookup.test.ts` 与 E2E 断言未改动；前三个已随验证命令通过。按本轮工作树约定未启动 dev 服务，`06-webdav` E2E 段落未在本工单执行，留待 lead 在集成验收阶段运行。
 - `streamNodeContent` 在基线 `apps/server/src/data-plane.ts` 末尾已导出，本工单直接复用，未改数据面文件。
 - 未修改 `.scratch/dev-environment-hardening/implementation-contract.md` 及其他工单文件。
+
+### 最终验收（lead，`a66ab13`）
+
+- 合入评审修复后，`bun run verify` 退出码 0（6/6 步、45 个测试文件全部通过）；`bun run verify:e2e -- 06-webdav` 退出码 0、Playwright 2 passed；覆盖工单 01–07。证据与日志见 `spec.md` 的「最终验收证据」。

@@ -55,3 +55,7 @@ TDD 红绿记录（均在工作树根 `D:\tmp\webdav-worktrees\ticket-04`，`bun
 - 新增 `checkWriteLock` 为写门 helper（服务层当前写方法与 05 可复用）；未提前迁移五个写方法。
 - 模块仍只依赖 `LockStore` 端口；`lockKey` 规范化、祖先检查语义、错误文案与响应体形状未变。
 - 未修改 `.scratch/dev-environment-hardening/implementation-contract.md` 及其他工单文件；未 push。
+
+### 最终验收（lead，`a66ab13`）
+
+- 合入评审修复后，`bun run verify` 退出码 0（6/6 步、45 个测试文件全部通过）；`bun run verify:e2e -- 06-webdav` 退出码 0、Playwright 2 passed；覆盖工单 01–07。证据与日志见 `spec.md` 的「最终验收证据」。
