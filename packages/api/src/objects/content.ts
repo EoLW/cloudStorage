@@ -179,6 +179,10 @@ export async function writeObject(
 			callback(null, buffer);
 		},
 	});
+	// 源流报错时转发给计量流：pipe 自身不转发 error，否则下游会等待到永不结束。
+	source.on("error", (error) => {
+		meter.destroy(error instanceof Error ? error : new Error(String(error)));
+	});
 	const metered = source.pipe(meter);
 	try {
 		await adapter.putObject(input.objectKey, metered, {
