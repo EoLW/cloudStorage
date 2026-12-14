@@ -2,6 +2,7 @@ import {
 	and,
 	asc,
 	type Database,
+	type DriveNodeRow,
 	desc,
 	driveNodes,
 	eq,
@@ -13,6 +14,7 @@ import {
 } from "@cloudstorage/db";
 
 import { badRequest, notFound } from "./errors";
+import { normalizeNameKey } from "./names";
 import { evaluateQuota, type QuotaEvaluation } from "./quota";
 import { getQuotaSettings } from "./settings";
 
@@ -43,6 +45,33 @@ export async function getChildren(db: Database, parentId: string | null) {
 		? and(eq(driveNodes.parentId, parentId), isNull(driveNodes.deletedAt))
 		: and(isNull(driveNodes.parentId), isNull(driveNodes.deletedAt));
 	return db.select().from(driveNodes).where(condition);
+}
+
+/**
+ * 按父节点与规范化名查活跃子节点。
+ * 名称先经 normalizeNameKey（NFC + 小写）规范化，大小写与 Unicode 等价写法命中同一行；
+ * 已删除节点不计入。文件空间与 WebDAV 路径解析共用这一份实现。
+ */
+export async function findActiveChildByName(
+	db: Pick<Database, "select">,
+	parentId: string | null,
+	name: string,
+): Promise<DriveNodeRow | null> {
+	const parentCondition = parentId
+		? eq(driveNodes.parentId, parentId)
+		: isNull(driveNodes.parentId);
+	const rows = await db
+		.select()
+		.from(driveNodes)
+		.where(
+			and(
+				parentCondition,
+				eq(driveNodes.nameNormalized, normalizeNameKey(name)),
+				isNull(driveNodes.deletedAt),
+			),
+		)
+		.limit(1);
+	return rows[0] ?? null;
 }
 
 export type Crumb = { id: string | null; name: string };

@@ -29,6 +29,7 @@ import {
 	normalizeNameKey,
 	validateNodeName,
 } from "./lib/names";
+import { findActiveChildByName } from "./lib/nodes";
 
 export type FileSpaceDeps = {
 	db: Database;
@@ -248,28 +249,6 @@ async function getActiveChildren(
 		.where(and(parentCondition, isNull(driveNodes.deletedAt)));
 }
 
-async function findActiveSibling(
-	executor: DbExecutor,
-	parentId: string | null,
-	nameNormalized: string,
-): Promise<DriveNodeRow | null> {
-	const parentCondition = parentId
-		? eq(driveNodes.parentId, parentId)
-		: isNull(driveNodes.parentId);
-	const rows = await executor
-		.select()
-		.from(driveNodes)
-		.where(
-			and(
-				parentCondition,
-				eq(driveNodes.nameNormalized, nameNormalized),
-				isNull(driveNodes.deletedAt),
-			),
-		)
-		.limit(1);
-	return rows[0] ?? null;
-}
-
 async function collectSubtreeIds(
 	executor: DbExecutor,
 	rootIds: string[],
@@ -485,7 +464,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 		const { name, normalized } = validateNodeName(input.name);
 		const parentId = input.parentId ?? null;
 		if (parentId) await getActiveFolder(db, parentId);
-		const existing = await findActiveSibling(db, parentId, normalized);
+		const existing = await findActiveChildByName(db, parentId, name);
 		if (existing) {
 			throw conflict("同一文件夹内已存在同名文件或文件夹");
 		}
@@ -521,7 +500,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 		const created: DriveNodeRow[] = [];
 		for (const rawSegment of input.segments) {
 			const { name, normalized } = validateNodeName(rawSegment);
-			const existing = await findActiveSibling(db, currentParentId, normalized);
+			const existing = await findActiveChildByName(db, currentParentId, name);
 			if (existing) {
 				if (existing.type !== "folder") {
 					throw conflict(`路径冲突：${existing.name} 是文件而非文件夹`);
@@ -596,11 +575,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 
 			// 对于 skip / fail，先做一次前置检查避免无谓写入物理对象
 			if (conflictPolicy === "skip" || conflictPolicy === "fail") {
-				const existing = await findActiveSibling(
-					db,
-					parentId,
-					initialNormalized,
-				);
+				const existing = await findActiveChildByName(db, parentId, validName);
 				if (existing) {
 					if (conflictPolicy === "skip") {
 						if (input.source.kind === "object") {
@@ -664,11 +639,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 			}
 
 			result = await db.transaction(async (tx) => {
-				const existing = await findActiveSibling(
-					tx,
-					parentId,
-					initialNormalized,
-				);
+				const existing = await findActiveChildByName(tx, parentId, validName);
 				let finalName = validName;
 				let finalNormalized = initialNormalized;
 				let overwrittenNodeIds: string[] = [];
@@ -763,7 +734,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 		await assertWritable();
 		const node = await getActiveNode(db, input.nodeId);
 		const { name, normalized } = validateNodeName(input.name);
-		const clash = await findActiveSibling(db, node.parentId, normalized);
+		const clash = await findActiveChildByName(db, node.parentId, name);
 		if (clash && clash.id !== node.id) {
 			throw conflict("同一文件夹内已存在同名文件或文件夹");
 		}
@@ -810,10 +781,10 @@ export function createFileSpace(deps: FileSpaceDeps) {
 						? validateNodeName(input.newName)
 						: { name: node.name, normalized: node.nameNormalized };
 
-				const clash = await findActiveSibling(
+				const clash = await findActiveChildByName(
 					tx,
 					targetParentId,
-					targetNameInfo.normalized,
+					targetNameInfo.name,
 				);
 				if (clash && clash.id !== node.id) {
 					if (!input.overwrite) {
@@ -941,10 +912,10 @@ export function createFileSpace(deps: FileSpaceDeps) {
 						} else if (conflictPolicy === "fail") {
 							throw conflict(`目标文件夹中已存在同名项目：${rawBaseName}`);
 						} else if (conflictPolicy === "overwrite") {
-							const clash = await findActiveSibling(
+							const clash = await findActiveChildByName(
 								tx,
 								targetParentId,
-								rootFinalNormalized,
+								rootFinalName,
 							);
 							if (clash) {
 								const deletedIds = await softDeleteSubtree(

@@ -11,6 +11,7 @@ import {
 } from "@cloudstorage/api/lib/names";
 import {
 	assertUploadAllowed,
+	findActiveChildByName,
 	getChildren,
 	getDefaultConnection,
 } from "@cloudstorage/api/lib/nodes";
@@ -181,10 +182,7 @@ async function resolvePath(
 	let parent: NodeRow | null = null;
 	let currentId: string | null = null;
 	for (const segment of segments) {
-		const children = await getChildren(context.db, currentId);
-		const found = children.find(
-			(row) => row.nameNormalized === normalizeNameKey(segment),
-		);
+		const found = await findActiveChildByName(context.db, currentId, segment);
 		if (!found) return { node: null, parent };
 		parent = found;
 		currentId = found.id;
@@ -207,10 +205,11 @@ async function parentForSegments(
 	if (parentSegments.length > 0 && !parent) {
 		return { parent: null, name, existing: null };
 	}
-	const children = await getChildren(context.db, parent?.id ?? null);
-	const existing =
-		children.find((row) => row.nameNormalized === normalizeNameKey(name)) ??
-		null;
+	const existing = await findActiveChildByName(
+		context.db,
+		parent?.id ?? null,
+		name,
+	);
 	return { parent, name, existing };
 }
 
