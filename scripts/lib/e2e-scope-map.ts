@@ -181,9 +181,14 @@ export const E2E_SCOPE_RULES: readonly E2eScopeRule[] = [
 	},
 	{
 		id: "archive",
-		description: "后台任务：Worker（ZIP、缩略图、同步、清理）与归档任务 UI。",
+		description:
+			"后台任务：Worker（ZIP、缩略图、同步、清理）、归档/同步深模块与归档任务 UI。",
 		patterns: [
 			"apps/server/src/worker.ts",
+			"packages/api/src/archives.ts",
+			"packages/api/src/archives/**",
+			"packages/api/src/sync.ts",
+			"packages/api/src/sync/**",
 			"packages/api/src/routers/archives.ts",
 			"apps/web/src/components/drive/archive-tasks.*",
 		],
