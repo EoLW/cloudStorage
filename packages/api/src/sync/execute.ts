@@ -2,7 +2,11 @@ import type { StorageConnectionRow, SyncTaskRow } from "@cloudstorage/db";
 import { and, eq, inArray, syncItems, syncTasks } from "@cloudstorage/db";
 
 import { getConnection } from "../lib/objects";
-import { createObjectModule, type ObjectModule } from "../objects";
+import {
+	createObjectModule,
+	isObjectError,
+	type ObjectModule,
+} from "../objects";
 import type { SyncTaskModuleDeps } from "./index";
 import {
 	ACTIVE_SYNC_STATUSES,
@@ -180,6 +184,8 @@ export async function executeSyncTask(
 		try {
 			outcome = await processItem(objects, item, source, target);
 		} catch (error) {
+			// 仅对象模块的业务失败（ObjectError）记为条目失败；数据库等基础设施异常上抛给队列。
+			if (!isObjectError(error)) throw error;
 			outcome = { status: "failed", error: truncateTaskError(error) };
 		}
 		await deps.db

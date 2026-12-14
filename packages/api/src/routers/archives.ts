@@ -41,6 +41,7 @@ function mapArchiveError(error: ArchiveError) {
 		case "status_not_allowed":
 			return conflictError(error.message);
 		case "queue_unavailable":
+		case "create_failed":
 			return internalError(error.message);
 	}
 }

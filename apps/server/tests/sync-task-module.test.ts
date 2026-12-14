@@ -721,7 +721,7 @@ describe("sync task module", () => {
 	});
 
 	describe("resume", () => {
-		it("resume 仅 paused 可恢复：置 queued、清错误与完成时间，并入队带毫秒时间戳的 jobId", async () => {
+		it("resume 仅 paused 可恢复：置 queued、清错误与完成时间，并以 sync_<taskId> 入队", async () => {
 			const paused = await insertTask({
 				status: "paused",
 				progress: 40,
@@ -743,7 +743,7 @@ describe("sync task module", () => {
 					name: "sync.run",
 					payload: { taskId: paused.id },
 					options: {
-						jobId: `sync_${paused.id}_${clock.now().getTime()}`,
+						jobId: `sync_${paused.id}`,
 					},
 				},
 			]);
@@ -771,22 +771,23 @@ describe("sync task module", () => {
 			);
 		});
 
-		it("resume/retryFailed 的 jobId 带时间戳且彼此不同，也不同于 start 的 sync_<taskId>", async () => {
+		it("resume/retryFailed 恢复与重试都以 sync_<taskId> 重新入队（可再次入队，终态 job 清理由 BullMQ 适配器负责）", async () => {
 			const task = await startTask();
+			const startJobId = queue.jobs[0]?.options?.jobId;
+			expect(startJobId).toBe(`sync_${task.id}`);
 			queue.clear();
-			await module.pause({ taskId: task.id });
-			clock.advance(10);
-			const firstTs = clock.now().getTime();
-			await module.resume({ taskId: task.id });
-			const firstJobId = queue.jobs[0]?.options?.jobId;
-			expect(firstJobId).toBe(`sync_${task.id}_${firstTs}`);
 
 			await module.pause({ taskId: task.id });
 			clock.advance(10);
-			const secondTs = clock.now().getTime();
+			await module.resume({ taskId: task.id });
+			const firstJobId = queue.jobs[0]?.options?.jobId;
+			expect(firstJobId).toBe(`sync_${task.id}`);
+
+			await module.pause({ taskId: task.id });
+			clock.advance(10);
 			await module.resume({ taskId: task.id });
 			const secondJobId = queue.jobs[1]?.options?.jobId;
-			expect(secondJobId).toBe(`sync_${task.id}_${secondTs}`);
+			expect(secondJobId).toBe(`sync_${task.id}`);
 
 			await db
 				.update(syncTasks)
@@ -794,14 +795,14 @@ describe("sync task module", () => {
 				.where(eq(syncTasks.id, task.id));
 			await insertItem(task.id, { status: "failed", error: "失败" });
 			clock.advance(10);
-			const retryTs = clock.now().getTime();
 			await module.retryFailed({ taskId: task.id });
 			const retryJobId = queue.jobs[2]?.options?.jobId;
-			expect(retryJobId).toBe(`sync_${task.id}_${retryTs}`);
+			expect(retryJobId).toBe(`sync_${task.id}`);
 
-			expect(
-				new Set([firstJobId, secondJobId, retryJobId, `sync_${task.id}`]).size,
-			).toBe(4);
+			expect(queue.jobs).toHaveLength(3);
+			expect(new Set([firstJobId, secondJobId, retryJobId])).toEqual(
+				new Set([startJobId]),
+			);
 		});
 
 		it("resume 入队失败：任务置 failed 并记录错误，抛 queue_unavailable", async () => {
@@ -889,7 +890,7 @@ describe("sync task module", () => {
 	});
 
 	describe("retryFailed", () => {
-		it("retryFailed 仅 failed 可重试：重置 failed 条目并重算计数/进度，清错误与完成时间并入队唯一 jobId", async () => {
+		it("retryFailed 仅 failed 可重试：重置 failed 条目并重算计数/进度，清错误与完成时间并以 sync_<taskId> 入队", async () => {
 			const task = await insertTask({
 				status: "failed",
 				total: 4,
@@ -939,7 +940,7 @@ describe("sync task module", () => {
 				{
 					name: "sync.run",
 					payload: { taskId: task.id },
-					options: { jobId: `sync_${task.id}_${clock.now().getTime()}` },
+					options: { jobId: `sync_${task.id}` },
 				},
 			]);
 
@@ -1505,7 +1506,7 @@ describe("sync task module", () => {
 			).toBe(true);
 		});
 
-		it("暂停在条目边界生效：后续 pending 不处理、任务 paused、计数/进度一致且 finishedAt 维持；恢复后只处理 pending 并入队唯一 jobId", async () => {
+		it("暂停在条目边界生效：后续 pending 不处理、任务 paused、计数/进度一致且 finishedAt 维持；恢复后只处理 pending 并以 sync_<taskId> 入队", async () => {
 			const fileA = await createSourceFile({
 				name: "pause-a.txt",
 				content: "pause-a",
@@ -1561,7 +1562,6 @@ describe("sync task module", () => {
 			expect(putCalls).toHaveLength(1);
 
 			clock.advance(2000);
-			const resumeTs = clock.now().getTime();
 			const resumed = await module.resume({ taskId: task.id });
 			expect(resumed).toMatchObject({
 				status: "queued",
@@ -1571,7 +1571,7 @@ describe("sync task module", () => {
 			expect(queue.jobs.at(-1)).toEqual({
 				name: "sync.run",
 				payload: { taskId: task.id },
-				options: { jobId: `sync_${task.id}_${resumeTs}` },
+				options: { jobId: `sync_${task.id}` },
 			});
 
 			clock.advance(500);
@@ -1699,7 +1699,7 @@ describe("sync task module", () => {
 			expect(await targetPlacements(file.node.id)).toHaveLength(0);
 		});
 
-		it("目标放置登记异常记为条目失败", async () => {
+		it("目标放置登记遇数据库故障：基础设施异常上抛，条目与任务都不写 failed", async () => {
 			const file = await createSourceFile({
 				name: "placement-fail.txt",
 				content: "placement-fail",
@@ -1722,17 +1722,19 @@ describe("sync task module", () => {
 				queue,
 				now: clock.now,
 			});
-			const result = await executeTask(task.id);
+			await expect(module.execute(task.id)).rejects.toThrow("注入的放置故障");
 			expect((await itemRows(task.id))[0]).toMatchObject({
-				status: "failed",
-				error: expect.stringContaining("注入的放置故障"),
+				status: "pending",
+				error: null,
 			});
-			expect(result).toMatchObject({
-				status: "failed",
-				failed: 1,
-				completed: 0,
-				error: "部分文件同步失败，请查看逐项诊断",
+			const row = await taskRow(task.id);
+			expect(row).toMatchObject({
+				status: "running",
+				failed: 0,
+				error: null,
+				finishedAt: null,
 			});
+			// 目标对象已写入但未登记放置；基础设施异常不把它记成业务失败。
 			expect(storage.hasObject(targetConn.id, file.objectKey)).toBe(true);
 			expect(await targetPlacements(file.node.id)).toHaveLength(0);
 		});

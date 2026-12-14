@@ -1,17 +1,9 @@
 import type { SyncTaskRow } from "@cloudstorage/db";
-import {
-	and,
-	driveNodes,
-	eq,
-	inArray,
-	isNull,
-	objectPlacements,
-	syncItems,
-	syncTasks,
-} from "@cloudstorage/db";
+import { and, eq, inArray, syncItems, syncTasks } from "@cloudstorage/db";
 
 import { newId } from "../lib/audit";
 import { getConnection } from "../lib/objects";
+import { createObjectModule } from "../objects";
 import { SyncError } from "./errors";
 import type { SyncTaskModuleDeps } from "./index";
 import {
@@ -76,17 +68,13 @@ export async function start(
 		throw new SyncError("invalid_connection", "源连接和目标连接不能相同");
 	}
 
-	const rows = await deps.db
-		.select({ node: driveNodes, placement: objectPlacements })
-		.from(objectPlacements)
-		.innerJoin(driveNodes, eq(objectPlacements.nodeId, driveNodes.id))
-		.where(
-			and(
-				eq(objectPlacements.connectionId, source.id),
-				eq(objectPlacements.status, "active"),
-				isNull(driveNodes.deletedAt),
-			),
-		);
+	// 源条目定位归对象模块：取源连接上活跃放置且节点未删除的节点，按节点首次出现去重。
+	const objects = createObjectModule({
+		db: deps.db,
+		storage: deps.storage,
+		now: deps.now,
+	});
+	const rows = await objects.listActiveFilePlacements(source.id);
 	const unique = new Map<
 		string,
 		{ nodeId: string; name: string; objectKey: string; checksum: string | null }
@@ -181,8 +169,8 @@ export async function pause(
 }
 
 /**
- * 恢复：仅 paused；条件更新回 queued，并使用带毫秒时间戳的唯一 jobId，
- * 避免 BullMQ 对已存在的 sync_<taskId> 已完成/失败 job 去重导致恢复后永不执行。
+ * 恢复：仅 paused；条件更新回 queued，jobId 保持 sync_<taskId>。
+ * 同 id 的已完成/失败 job 由 BullMQ 适配器在入队前清理，避免原生去重导致恢复后永不执行。
  */
 export async function resume(
 	deps: SyncTaskModuleDeps,
@@ -208,7 +196,7 @@ export async function resume(
 		await deps.queue.enqueue(
 			"sync.run",
 			{ taskId: updated.id },
-			{ jobId: `sync_${updated.id}_${at.getTime()}` },
+			{ jobId: `sync_${updated.id}` },
 		);
 	} catch {
 		await markQueueUnavailable(deps, updated.id);
@@ -251,7 +239,8 @@ const RETRY_STATUS_CONFLICT = Symbol("sync.retryFailed.statusConflict");
 
 /**
  * 重试失败项：仅 failed。事务内把 failed 条目重置为 pending 并清空错误，
- * 从条目重算计数与进度，再把任务置回 queued 并用唯一 jobId 入队。
+ * 从条目重算计数与进度，再把任务置回 queued 并以 sync_<taskId> 入队；
+ * 同 id 的已完成/失败 job 由 BullMQ 适配器在入队前清理。
  */
 export async function retryFailed(
 	deps: SyncTaskModuleDeps,
@@ -301,7 +290,7 @@ export async function retryFailed(
 		await deps.queue.enqueue(
 			"sync.run",
 			{ taskId: updated.id },
-			{ jobId: `sync_${updated.id}_${at.getTime()}` },
+			{ jobId: `sync_${updated.id}` },
 		);
 	} catch {
 		await markQueueUnavailable(deps, updated.id);

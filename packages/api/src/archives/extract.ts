@@ -8,12 +8,17 @@ import { createFileSpace } from "../file-space";
 import { appendUniqueSuffix, extensionOf, guessMimeType } from "../lib/names";
 import { getChildren, getDefaultConnection } from "../lib/nodes";
 import { createObjectModule, isObjectError } from "../objects";
+import {
+	isControlPlaneRejection,
+	isInfraError,
+	markFailed,
+	tagInfra,
+} from "./failure";
 import type { ArchiveTaskModuleDeps } from "./index";
 import {
 	ACTIVE_ARCHIVE_STATUSES,
 	isActiveArchiveStatus,
 	readArchiveTask,
-	truncateTaskError,
 } from "./state";
 
 /** 解压限制与错误文案保持旧实现不变。 */
@@ -21,45 +26,6 @@ const MAX_ENTRIES = 10_000;
 const MAX_TOTAL_BYTES = 50 * 1024 * 1024 * 1024;
 const MAX_RATIO = 100;
 const SOURCE_MISSING_MESSAGE = "ZIP 文件内容不存在";
-
-/**
- * 基础设施异常标记：数据库读写等底层故障需要向上抛给 BullMQ 重试，
- * 与任务内业务失败（记为 failed 并正常返回）区分。由模块自身数据库调用处打标。
- */
-const INFRA_TAG: unique symbol = Symbol("archive.extract.infrastructure");
-type InfraTaggedError = Error & { [INFRA_TAG]?: true };
-
-function tagInfra(error: unknown): Error {
-	const normalized = error instanceof Error ? error : new Error(String(error));
-	(normalized as InfraTaggedError)[INFRA_TAG] = true;
-	return normalized;
-}
-
-function isInfraError(error: unknown): boolean {
-	return (
-		error instanceof Error && (error as InfraTaggedError)[INFRA_TAG] === true
-	);
-}
-
-/**
- * FileSpace 的业务拒绝沿用控制面错误码；模块不依赖 oRPC，只按稳定 code 识别为业务失败。
- * 其余提交异常（数据库等）视为基础设施异常继续上抛。
- */
-const CONTROL_PLANE_REJECTION_CODES = new Set([
-	"BAD_REQUEST",
-	"UNAUTHORIZED",
-	"FORBIDDEN",
-	"NOT_FOUND",
-	"CONFLICT",
-	"GONE",
-	"TOO_MANY_REQUESTS",
-]);
-
-function isControlPlaneRejection(error: unknown): error is Error {
-	if (!(error instanceof Error)) return false;
-	const code = (error as { code?: unknown }).code;
-	return typeof code === "string" && CONTROL_PLANE_REJECTION_CODES.has(code);
-}
 
 /** 对象模块调用：ObjectError 属业务失败原样上抛，其余（数据库等）按基础设施异常打标。 */
 async function objectStep<T>(step: () => Promise<T>): Promise<T> {
@@ -113,32 +79,6 @@ async function getDefaultConnectionOrInfra(
 	}
 }
 
-async function markFailed(
-	deps: ArchiveTaskModuleDeps,
-	taskId: string,
-	error: unknown,
-): Promise<ArchiveTaskRow | null> {
-	const at = deps.now();
-	const rows = await deps.db
-		.update(archiveTasks)
-		.set({
-			status: "failed",
-			error: truncateTaskError(error),
-			updatedAt: at,
-			finishedAt: at,
-		})
-		.where(
-			and(
-				eq(archiveTasks.id, taskId),
-				inArray(archiveTasks.status, [...ACTIVE_ARCHIVE_STATUSES]),
-			),
-		)
-		.returning();
-	if (rows[0]) return rows[0];
-	// 条件未命中（被取消或已收尾）：绝不覆盖终态，重读返回当前行。
-	return readArchiveTask(deps.db, taskId);
-}
-
 async function writeProgress(
 	deps: ArchiveTaskModuleDeps,
 	taskId: string,
@@ -160,7 +100,7 @@ async function writeProgress(
 }
 
 /**
- * 执行解压任务（整任务）：读取源 ZIP 对象，逐条创建目录/写入解压对象/提交文件节点。
+ * 执行解压归档（整任务）：读取源 ZIP 对象，逐条创建目录/写入解压对象/提交文件节点。
  *
  * - 保持旧 runExtractTask 的解压语义：根目录命名与去 .zip 后缀、zip-slip 与符号链接跳过、
  *   条目数/总量/压缩比上限与文案、同名 keepBoth；对象读写与哈希都走对象模块。

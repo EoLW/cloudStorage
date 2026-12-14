@@ -11,85 +11,20 @@ import { generateObjectKey } from "@cloudstorage/storage";
 import { createFileSpace } from "../file-space";
 import { getDefaultConnection } from "../lib/nodes";
 import { createObjectModule, isObjectError } from "../objects";
+import { isControlPlaneRejection, markFailed, tagInfra } from "./failure";
 import type { ArchiveTaskModuleDeps } from "./index";
 import {
 	ACTIVE_ARCHIVE_STATUSES,
 	isActiveArchiveStatus,
 	readArchiveTask,
-	truncateTaskError,
 } from "./state";
-
-/**
- * 基础设施异常标记：数据库读写等底层故障需要向上抛给 BullMQ 重试，
- * 与任务内业务失败（记为 failed 并正常返回）区分。由模块自身数据库调用处打标。
- */
-const INFRA_TAG: unique symbol = Symbol("archive.infrastructure");
-type InfraTaggedError = Error & { [INFRA_TAG]?: true };
-
-function tagInfra(error: unknown): Error {
-	const normalized = error instanceof Error ? error : new Error(String(error));
-	(normalized as InfraTaggedError)[INFRA_TAG] = true;
-	return normalized;
-}
-
-function isInfraError(error: unknown): boolean {
-	return (
-		error instanceof Error && (error as InfraTaggedError)[INFRA_TAG] === true
-	);
-}
-
-/**
- * FileSpace 的业务拒绝沿用控制面错误码；模块不依赖 oRPC，只按稳定 code 识别为业务失败。
- * 其余提交异常（数据库等）视为基础设施异常继续上抛。
- */
-const CONTROL_PLANE_REJECTION_CODES = new Set([
-	"BAD_REQUEST",
-	"UNAUTHORIZED",
-	"FORBIDDEN",
-	"NOT_FOUND",
-	"CONFLICT",
-	"GONE",
-	"TOO_MANY_REQUESTS",
-]);
-
-function isControlPlaneRejection(error: unknown): error is Error {
-	if (!(error instanceof Error)) return false;
-	const code = (error as { code?: unknown }).code;
-	return typeof code === "string" && CONTROL_PLANE_REJECTION_CODES.has(code);
-}
-
-async function markFailed(
-	deps: ArchiveTaskModuleDeps,
-	taskId: string,
-	error: unknown,
-): Promise<ArchiveTaskRow | null> {
-	const at = deps.now();
-	const rows = await deps.db
-		.update(archiveTasks)
-		.set({
-			status: "failed",
-			error: truncateTaskError(error),
-			updatedAt: at,
-			finishedAt: at,
-		})
-		.where(
-			and(
-				eq(archiveTasks.id, taskId),
-				inArray(archiveTasks.status, [...ACTIVE_ARCHIVE_STATUSES]),
-			),
-		)
-		.returning();
-	if (rows[0]) return rows[0];
-	// 条件未命中（被取消或已收尾）：绝不覆盖终态，重读返回当前行。
-	return readArchiveTask(deps.db, taskId);
-}
 
 /**
  * 执行 ZIP 归档任务（整任务）：打包到临时文件、上传默认连接、提交结果节点。
  *
  * - 条目边界经 shouldContinue 重读任务状态，取消在边界生效；进度由本模块单调写回。
- * - 业务失败（对象读取/打包失败、缺默认连接、提交跳过）记为 failed 并正常返回。
- * - 基础设施异常（结果对象写入失败、数据库错误等）向上抛出，交给队列重试策略。
+ * - 仅对象模块的 ObjectError 业务失败（读取/打包失败、缺默认连接、提交跳过）记为 failed 并正常返回。
+ * - 结果对象写入失败、数据库错误等基础设施异常（非 ObjectError）向上抛出，交给队列重试策略。
  */
 export async function executeZipTask(
 	deps: ArchiveTaskModuleDeps,
@@ -155,8 +90,9 @@ export async function executeZipTask(
 				onSkipped: () => undefined,
 			});
 		} catch (error) {
-			if (isInfraError(error)) throw error;
-			if (isObjectError(error) && error.code === "pack_aborted") {
+			// 仅 ObjectError 属业务失败；对象模块未包装的底层异常与数据库错误向上抛出。
+			if (!isObjectError(error)) throw error;
+			if (error.code === "pack_aborted") {
 				// 打包因任务离开非终态而中止：返回当前行，不写 failed。
 				return await readArchiveTask(db, taskId);
 			}
@@ -166,8 +102,9 @@ export async function executeZipTask(
 		try {
 			await pipeline(stream, createWriteStream(zipPath));
 		} catch (error) {
-			if (isInfraError(error)) throw error;
-			if (isObjectError(error) && error.code === "pack_aborted") {
+			// 管道错误同样只把 ObjectError 视为业务失败，其余基础设施异常上抛。
+			if (!isObjectError(error)) throw error;
+			if (error.code === "pack_aborted") {
 				// 取消在条目边界生效：保持 cancelled 与既有错误信息，不记失败。
 				return await readArchiveTask(db, taskId);
 			}

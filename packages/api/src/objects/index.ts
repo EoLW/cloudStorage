@@ -23,7 +23,9 @@ import {
 	writeObject,
 } from "./content";
 import {
+	type ActiveFilePlacement,
 	findActivePlacement,
+	listActiveFilePlacements,
 	type ObjectPlacementWithConnection,
 	type ResolvedFile,
 	resolveFile,
@@ -77,6 +79,9 @@ export type ObjectModule = {
 	findActivePlacement(
 		nodeId: string,
 	): Promise<ObjectPlacementWithConnection | null>;
+	listActiveFilePlacements(
+		connectionId: string,
+	): Promise<ActiveFilePlacement[]>;
 	resolveFile(nodeId: string): Promise<ResolvedFile>;
 	statFile(nodeId: string): Promise<
 		ResolvedFile & {
@@ -128,6 +133,8 @@ export function createObjectModule(deps: ObjectModuleDeps): ObjectModule {
 	const now = deps.now ?? (() => new Date());
 	return {
 		findActivePlacement: (nodeId) => findActivePlacement(db, nodeId),
+		listActiveFilePlacements: (connectionId) =>
+			listActiveFilePlacements(db, connectionId),
 		resolveFile: (nodeId) => resolveFile(db, nodeId),
 		statFile: (nodeId) => statFile(db, storage, nodeId),
 		readObject: (nodeId, range) => readObject(db, storage, nodeId, range),
@@ -148,6 +155,7 @@ export function createObjectModule(deps: ObjectModuleDeps): ObjectModule {
 }
 
 export type {
+	ActiveFilePlacement,
 	DriveNodeRow,
 	ObjectPlacementRow,
 	ResolvedFile,

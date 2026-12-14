@@ -170,9 +170,29 @@ class BullQueueAdapter implements QueuePort {
 	): Promise<void> {
 		try {
 			await withTimeout(this.queue.waitUntilReady(), 5000, "队列连接");
+			const jobId = options?.jobId;
+			if (jobId) {
+				// jobId 规则保持不变：同 id 的已完成/失败 job 会触发 BullMQ 原生去重而不再执行，
+				// 入队前只清理这两种终态；waiting/active/delayed 仍保持 BullMQ 原生去重语义。
+				const existing = await withTimeout(
+					this.queue.getJob(jobId),
+					5000,
+					"任务入队",
+				);
+				if (existing) {
+					const state = await withTimeout(
+						existing.getState(),
+						5000,
+						"任务入队",
+					);
+					if (state === "completed" || state === "failed") {
+						await withTimeout(existing.remove(), 5000, "任务入队");
+					}
+				}
+			}
 			await withTimeout(
 				this.queue.add(name, payload, {
-					jobId: options?.jobId,
+					jobId,
 					delay: options?.delayMs,
 				}),
 				5000,

@@ -100,7 +100,7 @@ export async function createZip(
 		})
 		.returning();
 	if (!task) {
-		throw new ArchiveError("task_not_found", "压缩任务创建失败");
+		throw new ArchiveError("create_failed", "归档任务创建失败");
 	}
 	try {
 		await deps.queue.enqueue(
@@ -147,7 +147,7 @@ export async function createExtract(
 		})
 		.returning();
 	if (!task) {
-		throw new ArchiveError("task_not_found", "解压任务创建失败");
+		throw new ArchiveError("create_failed", "解压归档创建失败");
 	}
 	try {
 		await deps.queue.enqueue(

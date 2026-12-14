@@ -7,6 +7,7 @@ export const ARCHIVE_ERROR_CODES = [
 	"read_only",
 	"status_not_allowed",
 	"queue_unavailable",
+	"create_failed",
 ] as const;
 
 export type ArchiveErrorCode = (typeof ARCHIVE_ERROR_CODES)[number];
