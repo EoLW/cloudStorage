@@ -3,6 +3,12 @@ export {
 	type WebdavProtocolHandler,
 } from "./handler";
 export {
+	type CheckLockResult,
+	checkLock,
+	LOCK_KEY_PREFIX,
+	lockKey,
+} from "./lock";
+export {
 	hasInvalidWebdavSegments,
 	hrefFor,
 	parseDestinationSegments,
@@ -10,6 +16,7 @@ export {
 	resolveForwardedPrefix,
 } from "./paths";
 export type {
+	LockStore,
 	WebdavProtocolDeps,
 	WebdavRequestContext,
 	WebdavStreamFileInput,
