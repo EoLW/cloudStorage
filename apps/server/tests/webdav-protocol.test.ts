@@ -336,6 +336,12 @@ describe("WebDAV 只读协议与接入层认证", () => {
 		queue = createMemoryQueuePort();
 		deps = buildServices();
 		handler = createWebdavProtocolHandler({
+			createFileSpace: () => {
+				throw new Error("只读协议测试不应创建文件空间");
+			},
+			audit: async () => {
+				throw new Error("只读协议测试不应写审计");
+			},
 			streamFile: ({
 				context,
 				nodeId,

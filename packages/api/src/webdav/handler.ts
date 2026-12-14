@@ -1,5 +1,6 @@
 import { getChildren } from "@cloudstorage/api/lib/nodes";
 
+import { textResponse } from "./errors";
 import { checkLock, lockKey } from "./lock";
 import {
 	hasInvalidWebdavSegments,
@@ -8,24 +9,16 @@ import {
 } from "./paths";
 import type { WebdavProtocolDeps, WebdavRequestContext } from "./ports";
 import { resolvePath } from "./resolve";
+import { handleWebdavWrite, isWebdavWriteMethod } from "./write";
 import {
 	buildLockResponse,
 	buildPropfindResponse,
 	type PropfindRow,
 } from "./xml";
 
-const TEXT_CONTENT_TYPE = "text/plain; charset=UTF-8";
 const LOCK_UNAVAILABLE = "Redis 不可用，无法提供 WebDAV 锁";
 const UNLOCK_UNAVAILABLE = "Redis 不可用，无法释放 WebDAV 锁";
 const LOCKED = "资源已被锁定";
-
-/** 与 Hono c.text 的输出保持逐字节一致（Content-Type 含空格、UTF-8 大写）。 */
-function textResponse(body: string, status: number): Response {
-	return new Response(body, {
-		status,
-		headers: { "Content-Type": TEXT_CONTENT_TYPE },
-	});
-}
 
 /** 成功取得/续期锁的响应：200 + 锁 XML + 带尖括号的 Lock-Token 头。 */
 function lockSuccessResponse(
@@ -218,6 +211,17 @@ export function createWebdavProtocolHandler(
 			} catch {
 				return textResponse(UNLOCK_UNAVAILABLE, 500);
 			}
+		}
+
+		if (isWebdavWriteMethod(method)) {
+			return handleWebdavWrite({
+				request,
+				context,
+				segments,
+				method,
+				forwardedPrefix,
+				deps,
+			});
 		}
 
 		return textResponse("不支持的 WebDAV 方法", 405);

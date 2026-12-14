@@ -134,6 +134,9 @@ export const E2E_SCOPE_RULES: readonly E2eScopeRule[] = [
 		description: "WebDAV 服务端点、凭据与设置页。",
 		patterns: [
 			"apps/server/src/webdav.ts",
+			"apps/server/src/webdav-lock-store.ts",
+			"packages/api/src/webdav.ts",
+			"packages/api/src/webdav/**",
 			"packages/api/src/routers/webdav.ts",
 			"apps/web/src/app/(drive)/settings/webdav/**",
 			"apps/web/src/components/settings/webdav-view.tsx",
