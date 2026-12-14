@@ -1,9 +1,7 @@
 import {
 	and,
-	driveNodes,
 	eq,
 	inArray,
-	isNull,
 	objectPlacements,
 	storageConnections,
 	syncItems,
@@ -26,6 +24,7 @@ import { badRequest, conflict, internalError, notFound } from "../lib/errors";
 import { getStorageUsage } from "../lib/nodes";
 import { getConnection, isWriteBlocked } from "../lib/objects";
 import { toStorageConnectionInfo, toSyncTaskInfo } from "../lib/serialize";
+import { createSyncTaskModule, isSyncError } from "../sync";
 
 const connectionInputSchema = z.object({
 	name: z.string().trim().min(1).max(100),
@@ -75,24 +74,38 @@ function buildTestConfig(
 	};
 }
 
-async function enqueueSync(context: Context, taskId: string): Promise<void> {
+function syncModule(context: Context) {
+	return createSyncTaskModule({
+		db: context.db,
+		storage: context.storage,
+		queue: context.queue,
+		now: context.now,
+	});
+}
+
+/** 把同步模块的稳定错误码映射为路由错误；非领域错误原样抛出。 */
+function mapSyncError(error: unknown): never {
+	if (!isSyncError(error)) throw error;
+	switch (error.code) {
+		case "task_not_found":
+		case "connection_not_found":
+			throw notFound(error.message);
+		case "invalid_connection":
+			throw badRequest(error.message);
+		case "status_not_allowed":
+			throw conflict(error.message);
+		case "queue_unavailable":
+			throw internalError(error.message);
+		default:
+			throw error;
+	}
+}
+
+async function runSyncCommand<T>(command: () => Promise<T>): Promise<T> {
 	try {
-		await context.queue.enqueue(
-			"sync.run",
-			{ taskId },
-			{ jobId: `sync_${taskId}` },
-		);
-	} catch {
-		await context.db
-			.update(syncTasks)
-			.set({
-				status: "failed",
-				error: "后台任务队列不可用，请检查 Redis",
-				updatedAt: new Date(),
-				finishedAt: new Date(),
-			})
-			.where(eq(syncTasks.id, taskId));
-		throw internalError("后台任务队列不可用，请检查 Redis 配置");
+		return await command();
+	} catch (error) {
+		mapSyncError(error);
 	}
 }
 
@@ -265,9 +278,14 @@ export const storageRouter = {
 			});
 			let syncTaskInfo: ReturnType<typeof toSyncTaskInfo> | undefined;
 			if (input.sync && previous) {
-				const task = await createSyncTask(context, previous.id, target.id);
+				const task = await runSyncCommand(() =>
+					syncModule(context).start({
+						sourceConnectionId: previous.id,
+						targetConnectionId: target.id,
+						createdById: context.user?.id ?? null,
+					}),
+				);
 				syncTaskInfo = toSyncTaskInfo(task);
-				await enqueueSync(context, task.id);
 			}
 			await writeAudit(context, {
 				action: "storage.set_default",
@@ -388,15 +406,13 @@ export const storageRouter = {
 				}),
 			)
 			.handler(async ({ input, context }) => {
-				if (input.sourceConnectionId === input.targetConnectionId) {
-					throw badRequest("源连接和目标连接不能相同");
-				}
-				const task = await createSyncTask(
-					context,
-					input.sourceConnectionId,
-					input.targetConnectionId,
+				const task = await runSyncCommand(() =>
+					syncModule(context).start({
+						sourceConnectionId: input.sourceConnectionId,
+						targetConnectionId: input.targetConnectionId,
+						createdById: context.user?.id ?? null,
+					}),
 				);
-				await enqueueSync(context, task.id);
 				await writeAudit(context, {
 					action: "sync.start",
 					resourceType: "sync_task",
@@ -412,156 +428,39 @@ export const storageRouter = {
 		pause: founderProcedure
 			.input(z.object({ id: z.string().min(1) }))
 			.handler(async ({ input, context }) => {
-				const task = await requireSyncTask(context, input.id);
-				const rows = await context.db
-					.update(syncTasks)
-					.set({ status: "paused", updatedAt: new Date() })
-					.where(eq(syncTasks.id, task.id))
-					.returning();
-				const updated = rows[0] ?? { ...task, status: "paused" };
-				return { task: toSyncTaskInfo(updated) };
+				const task = await runSyncCommand(() =>
+					syncModule(context).pause({ taskId: input.id }),
+				);
+				return { task: toSyncTaskInfo(task) };
 			}),
 
 		resume: founderProcedure
 			.input(z.object({ id: z.string().min(1) }))
 			.handler(async ({ input, context }) => {
-				const task = await requireSyncTask(context, input.id);
-				const rows = await context.db
-					.update(syncTasks)
-					.set({ status: "queued", error: null, updatedAt: new Date() })
-					.where(eq(syncTasks.id, task.id))
-					.returning();
-				await enqueueSync(context, task.id);
-				const updated = rows[0] ?? { ...task, status: "queued" };
-				return { task: toSyncTaskInfo(updated) };
+				const task = await runSyncCommand(() =>
+					syncModule(context).resume({ taskId: input.id }),
+				);
+				return { task: toSyncTaskInfo(task) };
 			}),
 
 		cancel: founderProcedure
 			.input(z.object({ id: z.string().min(1) }))
 			.handler(async ({ input, context }) => {
-				const task = await requireSyncTask(context, input.id);
-				const rows = await context.db
-					.update(syncTasks)
-					.set({
-						status: "cancelled",
-						updatedAt: new Date(),
-						finishedAt: new Date(),
-					})
-					.where(eq(syncTasks.id, task.id))
-					.returning();
-				const updated = rows[0] ?? { ...task, status: "cancelled" };
-				return { task: toSyncTaskInfo(updated) };
+				const task = await runSyncCommand(() =>
+					syncModule(context).cancel({ taskId: input.id }),
+				);
+				return { task: toSyncTaskInfo(task) };
 			}),
 
 		retryFailed: founderProcedure
 			.input(z.object({ id: z.string().min(1) }))
 			.handler(async ({ input, context }) => {
-				const task = await requireSyncTask(context, input.id);
-				await context.db
-					.update(syncItems)
-					.set({ status: "pending", error: null, updatedAt: new Date() })
-					.where(
-						and(eq(syncItems.taskId, task.id), eq(syncItems.status, "failed")),
-					);
-				const rows = await context.db
-					.update(syncTasks)
-					.set({ status: "queued", error: null, updatedAt: new Date() })
-					.where(eq(syncTasks.id, task.id))
-					.returning();
-				await enqueueSync(context, task.id);
-				const updated = rows[0] ?? { ...task, status: "queued" };
-				return { task: toSyncTaskInfo(updated) };
+				const task = await runSyncCommand(() =>
+					syncModule(context).retryFailed({ taskId: input.id }),
+				);
+				return { task: toSyncTaskInfo(task) };
 			}),
 	},
 };
-
-async function requireSyncTask(context: Context, id: string) {
-	const rows = await context.db
-		.select()
-		.from(syncTasks)
-		.where(eq(syncTasks.id, id))
-		.limit(1);
-	const task = rows[0];
-	if (!task) throw notFound("同步任务不存在");
-	return task;
-}
-
-async function createSyncTask(
-	context: Context,
-	sourceId: string,
-	targetId: string,
-) {
-	const source = await getConnection(context.db, sourceId);
-	const target = await getConnection(context.db, targetId);
-	if (!source) throw notFound("源连接不存在");
-	if (!target) throw notFound("目标连接不存在");
-	const taskId = newId("sync");
-	const now = new Date();
-	const rows = await context.db
-		.select({ node: driveNodes, placement: objectPlacements })
-		.from(objectPlacements)
-		.innerJoin(driveNodes, eq(objectPlacements.nodeId, driveNodes.id))
-		.where(
-			and(
-				eq(objectPlacements.connectionId, sourceId),
-				eq(objectPlacements.status, "active"),
-				isNull(driveNodes.deletedAt),
-			),
-		);
-	const unique = new Map<
-		string,
-		{ nodeId: string; name: string; objectKey: string; checksum: string | null }
-	>();
-	for (const row of rows) {
-		if (!unique.has(row.node.id)) {
-			unique.set(row.node.id, {
-				nodeId: row.node.id,
-				name: row.node.name,
-				objectKey: row.placement.objectKey,
-				checksum: row.placement.checksum,
-			});
-		}
-	}
-	const total = unique.size;
-	await context.db.transaction(async (tx) => {
-		await tx.insert(syncTasks).values({
-			id: taskId,
-			sourceConnectionId: sourceId,
-			targetConnectionId: targetId,
-			status: "queued",
-			total,
-			completed: 0,
-			failed: 0,
-			conflicts: 0,
-			progress: 0,
-			createdById: context.user?.id ?? null,
-			createdAt: now,
-			updatedAt: now,
-		});
-		if (total > 0) {
-			await tx.insert(syncItems).values(
-				[...unique.values()].map((item) => ({
-					id: newId("synci"),
-					taskId,
-					nodeId: item.nodeId,
-					name: item.name,
-					objectKey: item.objectKey,
-					checksum: item.checksum,
-					status: "pending",
-					createdAt: now,
-					updatedAt: now,
-				})),
-			);
-		}
-	});
-	const created = await context.db
-		.select()
-		.from(syncTasks)
-		.where(eq(syncTasks.id, taskId))
-		.limit(1);
-	const task = created[0];
-	if (!task) throw internalError("同步任务创建失败");
-	return task;
-}
 
 export { inArray };
