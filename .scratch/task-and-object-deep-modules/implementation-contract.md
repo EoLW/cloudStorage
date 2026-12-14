@@ -110,7 +110,7 @@ export function isThumbnailEligible(mimeType: string | null | undefined): boolea
 规则：
 
 - **单一实现**：活动放置定位、对象内容读写、流式哈希、子树遍历、ZIP 打包、缩略图资格/路径/生成、同步目标放置登记只在 `objects/` 中实现。对象模块不导入任务表、不导入 `archives/` 或 `sync/`。
-- **子树遍历**：默认只返回活跃节点（已删除根/子节点不进入结果）；`includeDeleted: true` 返回完整子树（含已删除节点，供回收站恢复与彻底清理使用）。路径形态：根文件 → `name`；根文件夹 → 后代文件 `<rootName>/...`，根文件夹自身不产生条目。遍历时遇到已删除子节点不继续下钻，仅报告该子节点。
+- **子树遍历**：唯一走查实现读取全部直接子节点；默认只返回活跃节点（已删除根/子节点不进入结果，遇到已删除子节点不下钻）；`includeDeleted: true` 返回完整子树（含已删除根/子节点并继续下钻，供回收站恢复与彻底清理使用）。路径形态：根文件 → `name`；根文件夹 → 后代文件 `<rootName>/...`，根文件夹自身不产生条目。packZip 走查时对已删除子节点调用 `onSkipped({ id, path, reason: "deleted" })` 且不再下钻。
 - **packZip**：
   - 根条目按 `roots[].name` 生成路径；文件夹根若 `includeDirectoryEntry: true` 先写入 `<name>/` 空目录条目；根文件条目名为 `name`。归档任务（`includeDirectoryEntry: false`）保持旧 worker 命名；数据面（`true`）保持旧 data-plane 命名与根文件夹条目。
   - 先收集条目并解析放置；已删除/不存在节点与无活跃放置的条目跳过并调用 `onSkipped`。对进入打包的条目先 `statObject` 预检：对象不存在或 stat 失败抛 `ObjectError("object_read_failed")`（保证数据面能在发响应前映射错误）；之后流式 `getObject` 失败同样中止打包并让流报错。
@@ -163,13 +163,13 @@ export function createArchiveTaskModule(deps: ArchiveTaskModuleDeps): ArchiveTas
   - 任务 id 规则不变：zip/extract 仍为 `crypto.randomUUID().replace(/-/g, "")`；队列名/载荷/jobId 不变：zip → `archive.zip` / `{ taskId }` / `archive_<taskId>`；extract → `archive.extract` / `{ taskId }` / `extract_<taskId>`。
   - 入队失败：任务置 `failed`、`error = "后台任务队列不可用"`、`updatedAt/finishedAt` 为当前时间，抛 `ArchiveError("queue_unavailable", "后台任务队列不可用，请检查 Redis 配置")`。
   - 写命令返回更新后的任务行。
-- **取消**：仅 `queued | running` 可取消（非终态）；条件更新 `WHERE id=? AND status IN ('queued','running')` 置 `cancelled`、`error="用户已取消"`、`finishedAt=now`、`updatedAt=now`。终态（completed/failed/cancelled）抛 `status_not_allowed("任务已结束，不能取消")`。条件更新未命中时重读：若已是 cancelled 返回当前行（幂等），否则按状态错误处理。
+- **取消**：仅 `queued | running` 可取消（非终态）；条件更新 `WHERE id=? AND status IN ('queued','running')` 置 `cancelled`、`error="用户已取消"`、`finishedAt=now`、`updatedAt=now`。终态（completed/failed/cancelled）抛 `status_not_allowed("任务已结束，不能取消")`；条件更新未命中（并发下已被取消或收尾）时重读并抛 `status_not_allowed("任务已结束，不能取消")`，不把并发终态掩盖为成功。
 - **重试**：仅 `failed | cancelled` 可重试；条件更新 `WHERE id=? AND status IN ('failed','cancelled')` 置 `queued`、`progress=0`、`error=null`、`finishedAt=null`、`updatedAt=now`；其他状态抛 `status_not_allowed("只有失败或已取消的任务可以重试")`。入队 jobId 不变：`<type>_<taskId>_<now 毫秒>`；入队失败同创建（任务置 failed 并抛 `queue_unavailable`）。
 - **执行（整任务）**：仅 `queued | running` 进入执行；`queued` 条件更新为 `running, progress=5`（`WHERE status='queued'`）；`running` 视为队列重试继续。其他状态直接返回当前行（不执行、不覆盖）。
   - zip：用对象模块 `collectPathEntries`/子树 + `packZip({ shouldContinue: 重读任务状态 })}` 打包；`shouldContinue` 在 `queued/running` 返回 true，否则 false；进度由模块写回（初值 5，打包中最多 90，完成 100）；打包到临时文件后通过对象模块 `writeObject`（流式 SHA-256）上传默认连接，`FileSpace.commitFile`（keepBoth）提交结果；ZIP 命名与结果节点行为不变。
   - extract：通过对象模块读取源 ZIP 对象、`writeObject` 写入解压对象并返回哈希、`FileSpace.ensureFolderPath/commitFile` 提交；路径穿越校验、符号链接跳过、`MAX_ENTRIES=10_000`、`MAX_TOTAL_BYTES=50GB`、`MAX_RATIO=100`、同名冲突 `keepBoth`、根目录 `appendUniqueSuffix` 命名全部保持原实现逻辑；在每个条目边界重读状态，`cancelled` 时 drain 当前条目后停止并释放解析流。
   - 收尾：完成/失败写入一律条件更新 `WHERE id=? AND status IN ('queued','running')`；条件未命中（被取消或暂停）时绝不覆盖终态，重读后返回当前行。`cancelled` 任务保持 `cancelled` 与 `error="用户已取消"`；`pack_aborted` 且任务已取消时正常返回，不记为失败。
-  - **业务失败 vs 基础设施异常**：源节点/放置缺失、对象读取/解压/打包失败、ZIP 限制、提交跳过等业务失败 → 条件更新为 `failed`（`error` 截断 500 字）并正常返回任务行，不抛出；数据库错误、以及 zip 结果对象上传（`writeObject`）失败等基础设施异常向上抛出，交给 BullMQ 现有重试策略。
+  - **业务失败 vs 基础设施异常**：zip 执行中根/子节点缺失或已删除、无活跃放置属于跳过（`onSkipped`），不记失败；全部候选条目都被跳过时产出空 ZIP 并完成。zip 的对象读取/流式传输失败、提交跳过、extract 的源节点/放置缺失、解压/打包失败、ZIP 限制等业务失败 → 条件更新为 `failed`（`error` 截断 500 字）并正常返回任务行，不抛出；数据库错误、以及 zip 结果对象上传（`writeObject`）失败等基础设施异常向上抛出，交给 BullMQ 现有重试策略。
   - 进度只由模块写回；适配器不改状态/计数。
 
 ## 4. 同步任务深模块 `@cloudstorage/api/sync`
@@ -208,9 +208,9 @@ export function createSyncTaskModule(deps: SyncTaskModuleDeps): SyncTaskModule;
 
 - **start**：源/目标连接存在且不同（`invalid_connection`）；任务 id 仍为 `newId("sync")`；在同一事务创建 `sync_tasks`（`queued`，`total = 去重后的源活跃放置文件节点数`）与 `sync_items`（`pending`，按节点去重，字段与现实现一致）；入队 `sync.run` / `{ taskId }` / `sync_<taskId>`；入队失败把任务置 `failed`、`error="后台任务队列不可用，请检查 Redis"`、`finishedAt=now` 并抛 `queue_unavailable("后台任务队列不可用，请检查 Redis 配置")`。返回任务行。
 - **pause**：仅 `queued | running`；条件更新 `WHERE status IN ('queued','running')` 置 `paused`、`updatedAt=now`；否则 `status_not_allowed("只有排队或执行中的同步任务可以暂停")`。
-- **resume**：仅 `paused`；条件更新 `WHERE status='paused'` 置 `queued`、`error=null`、`finishedAt=null`、`updatedAt=now`；入队 `sync.run`/`{taskId}`/`sync_<taskId>`；入队失败置 failed + finishedAt + 原错误文案并抛 `queue_unavailable`；否则 `status_not_allowed("只有已暂停的同步任务可以恢复")`。
+- **resume**：仅 `paused`；条件更新 `WHERE status='paused'` 置 `queued`、`error=null`、`finishedAt=null`、`updatedAt=now`；入队 `sync.run`/`{taskId}`/`sync_<taskId>_<now 毫秒>`（与归档重试一致，避免 BullMQ 对已存在的 `sync_<taskId>` 失败/完成 job 去重而不执行）；入队失败置 failed + finishedAt + 原错误文案并抛 `queue_unavailable`；否则 `status_not_allowed("只有已暂停的同步任务可以恢复")`。
 - **cancel**：仅 `queued | running | paused`；条件更新置 `cancelled`、`updatedAt/finishedAt=now`；已完成/失败/已取消等抛 `status_not_allowed("任务已结束，不能取消")`。
-- **retryFailed**：仅 `failed`；事务内把该任务 `failed` 条目重置为 `pending, error=null`，从条目重算 `completed(copied)/failed=0/conflicts(conflict)` 与进度；任务置 `queued`、`error=null`、`finishedAt=null`、`updatedAt=now`；入队（同上）；入队失败置 failed + finishedAt 并抛 `queue_unavailable`；否则 `status_not_allowed("只有失败的同步任务可以重试失败项")`。
+- **retryFailed**：仅 `failed`；事务内把该任务 `failed` 条目重置为 `pending, error=null`，从条目重算 `completed(copied)/failed=0/conflicts(conflict)` 与进度；任务置 `queued`、`error=null`、`finishedAt=null`、`updatedAt=now`；入队 `sync.run`/`{taskId}`/`sync_<taskId>_<now 毫秒>`（唯一 jobId，避免去重）；入队失败置 failed + finishedAt 并抛 `queue_unavailable`；否则 `status_not_allowed("只有失败的同步任务可以重试失败项")`。
 - **execute**：仅 `queued | running` 执行；`queued` 条件更新为 `running`；`paused/cancelled/completed/failed` 直接返回当前行。
   - 连接不存在 → 置 `failed`、`error="同步连接不存在"`、`finishedAt=now` 正常返回。
   - 只处理 `pending` 条目；每个条目边界重读任务状态，`paused` 或 `cancelled` 立即停止后续条目（条目边界生效）。恢复后只处理剩余 `pending`。
@@ -223,7 +223,7 @@ export function createSyncTaskModule(deps: SyncTaskModuleDeps): SyncTaskModule;
 
 ## 5. 适配器边界
 
-- **worker（`apps/server/src/worker.ts`）**：导出 `handleWorkerJob(deps: Services, job: { name: string; data?: unknown }): Promise<void>` 作为唯一分发入口（`startWorker` 调它）；负责按任务名构造模块并调用，不写任务表、不判断状态、不读对象。`handleWorkerJob` 让模块抛出的基础设施异常冒泡给 BullMQ；业务失败由模块记录并正常返回。`archive.zip` / `archive.extract` → `createArchiveTaskModule(...).execute(taskId)`；`sync.run` → `createSyncTaskModule(...).execute(taskId)`；`thumbnail.generate` → `createObjectModule(...).generateThumbnail(nodeId)`；清理任务沿用 `FileSpace`。删除 `runZipTask`/`runExtractTask`/`runSyncTask`/`runThumbnail` 导出；旧测试改为模块调用或 `handleWorkerJob`。
+- **worker（`apps/server/src/worker.ts`）**：导出 `handleWorkerJob(deps: Services, job: { name: string; data?: unknown }): Promise<void>` 作为唯一分发入口（`startWorker` 调它）；负责按任务名构造模块并调用，不写任务表、不判断状态、不读对象。`handleWorkerJob` 让模块抛出的基础设施异常冒泡给 BullMQ；业务失败由模块记录并正常返回。`archive.zip` / `archive.extract` → `createArchiveTaskModule(...).execute(taskId)`；`sync.run` → `createSyncTaskModule(...).execute(taskId)`；`thumbnail.generate` → `createObjectModule(...).generateThumbnail(nodeId)`；清理任务沿用 `FileSpace`；保留 `runTrashCleanup` 导出供现有测试直接调用，并纳入 `handleWorkerJob`。删除 `runZipTask`/`runExtractTask`/`runSyncTask`/`runThumbnail` 导出；旧测试改为模块调用或 `handleWorkerJob`。必须保留 `new Worker("cloudstorage"` 字面量（preflight 用它解析队列名）。
 - **data-plane（`apps/server/src/data-plane.ts`）**：文件读取（`streamNodeContent`，同时服务 WebDAV）改走对象模块 `statFile`/`readObject`；Range/ETag/内容/响应头保持不变。缩略图路由用对象模块的 `thumbnailPath`。删除 `filePlacement`/`collectFilesUnder`/`buildZipStream` 与本地 `archiver` 导入；ZIP 下载/分享 ZIP 统一调用对象模块 `packZip`（`includeDirectoryEntry: true`）并转成 Web 流。`ObjectError` 映射：`node_not_found`/`placement_missing` → 404 + 既有文案；`node_deleted` → 410 GONE；`not_a_file` → 400 + 既有文案；`object_read_failed` → 500 JSON `{ error: "INTERNAL_SERVER_ERROR", message: "服务器处理请求失败" }`（发响应前失败时）。分享路由同样把对象模块错误映射为既有错误体，不泄漏内部细节。
 - **routers**：`archives.ts` 只保留鉴权、输入校验、列表/查询、序列化与 `ArchiveError` → ORPC 映射（`task_not_found/node_not_found/invalid_source` → `notFound`；`invalid_name` → `badRequest`；`read_only` → `forbidden`；`status_not_allowed` → `conflict`；`queue_unavailable` → `internalError`），不直接写 `archive_tasks`、不入队、不读节点。`create` 返回 `{ task }`、`extract` 返回 `{ task }`、`cancel` 仍返回 `{ ok: true as const }`、`retry` 返回 `{ task }`。`storage.ts` 的 `sync.*` 与 `setDefault` 只做校验、查询、序列化与 `SyncError` 映射（`task_not_found/connection_not_found` → `notFound`；`invalid_connection` → `badRequest`；`status_not_allowed` → `conflict`；`queue_unavailable` → `internalError`），不直接写 `sync_tasks`/`sync_items`、不入队；响应形状不变（`start` 等返回 `{ task }`，`pause/resume/cancel/retryFailed` 返回 `{ task }`，`setDefault` 返回 `{ connection, syncTask }`）。`storage.ts` 的 `list/get/status` 查询保留。
 - 队列名、载荷、jobId、任务 id 规则、数据库 schema、oRPC/HTTP 响应形状、ZIP 命名、缩略图路径均不变；无新迁移。
@@ -237,3 +237,13 @@ export function createSyncTaskModule(deps: SyncTaskModuleDeps): SyncTaskModule;
 - 提交前：`git status` 确认无无关改动；保留根目录既有未跟踪文件（`_tmp/`、`tmp-list.*`）不动。
 - 外部工作树里不要运行 `turbo` 命令（`bun run check-types`/`build`/`verify` 会因宿主沙箱无法在外部工作树写 `.turbo` 日志而失败）；在工单工作树改用 `bunx tsc -b packages/api`、`cd apps/server && bunx tsc --noEmit`、`bun run test -- <files>`、`bunx biome check <files>`；最终 `check-types`/`build`/`verify` 在集成工作区（主仓库）执行。
 - 工单关闭：勾选验收项 → 写 `Status: resolved` → 在 `## Comments` 记录命令、退出码、关键输出/已知限制 → `tracker:check` 通过。03/04/05 的最终全链证据在 06 收齐，可在 Comments 注明。
+## 7. 补充裁定（来自只读探索，01–06 统一遵守）
+
+- **resolveFile 判定顺序**：节点不存在 → `node_not_found`；已软删 → `node_deleted`；非文件 → `not_a_file`；无活跃放置 → `placement_missing`。已删除文件夹读取必须仍是 410，不能先判类型成 400。
+- **thumbnailPath 动态根**：每次调用读取 `storage.rootDir`，不要在工厂构造时缓存（现有 error-status 测试会在运行期改 `rootDir`）。
+- **streamNodeContent 继续从 data-plane 导出**（webdav.ts 与既有测试直接 import）；`runTrashCleanup` 继续从 worker 导出（webdav-worker 测试直接调用）。
+- **解压不额外 ensureTargetPlacement**：解压对象经 `FileSpace.commitFile` 已登记 active 放置；不要重复调用对象模块的放置登记。
+- **同步校验和与放置**：目标放置的 `checksum` 沿用 `item.checksum`（可为 null），不改成实际哈希；目标已有 active 放置（即使 objectKey 不同）返回 `existing` 不更新；源 `checksum` 为 null 且目标已有对象时沿用旧语义记 `copied`。
+- **已知限制（写入 06 Comments）**：pause 后立即 resume 时旧 worker 在下一个条目边界可能看到 queued 而继续，与新 job 并行；条目写入与放置登记幂等，计数从条目重算，但可能产生一次重复复制；本次不做运行代际隔离（无 schema 变更）。ZIP 在取消恰发生在结果提交期间可能留下已提交结果节点（任务仍保持 cancelled、resultNodeId 不写）；extract 取消/失败后已创建的部分目录与文件保留。
+- **e2e-scope 映射**：新增 `packages/api/src/{objects,archives,sync}/**` 与顶层转发文件、`scripts/lib/e2e-scope-map.ts` 及其测试统一由 06 更新（建议 objects→files/upload/share/archive/webdav；archives→archive；sync→archive+admin-storage；data-plane 规则扩到 02/04/05/06）。
+- **lint**：`.scratch`、原型 HTML、`_tmp` 与 `tmp-list*.txt` 已从 Biome 排除；`bun run lint` 基线通过。
