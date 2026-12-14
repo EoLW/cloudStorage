@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { Readable, Transform } from "node:stream";
-import type { Context as ApiContext } from "@cloudstorage/api/context";
 import { createFileSpace } from "@cloudstorage/api/file-space";
 import { writeAudit } from "@cloudstorage/api/lib/audit";
 import {
@@ -15,9 +14,11 @@ import {
 } from "@cloudstorage/api/lib/nodes";
 import {
 	buildLockResponse,
+	checkLock,
 	createWebdavProtocolHandler,
 	hasInvalidWebdavSegments,
 	hrefFor,
+	lockKey,
 	parentForSegments,
 	parseDestinationSegments,
 	parseSegments,
@@ -33,6 +34,7 @@ import type { Hono, Context as HonoContext } from "hono";
 import { createUserContext, loadApiUser } from "./context";
 import { streamNodeContent } from "./data-plane";
 import type { Services } from "./services";
+import { createWebdavLockStore } from "./webdav-lock-store";
 
 // 兼容契约：既有单测直接 import 该辅助；实现已迁入协议模块，这里保留再导出。
 export { resolveForwardedPrefix };
@@ -119,43 +121,12 @@ async function authenticate(
 	return { context: { ...context, user } };
 }
 
-function lockKey(segments: string[]): string {
-	return `webdav:lock:${segments.map((segment) => segment.toLowerCase()).join("/")}`;
-}
-
-async function redisAvailable(context: ApiContext): Promise<boolean> {
-	if (!context.redis) return false;
-	return context.redis.ping();
-}
-
-async function checkLock(
-	context: ApiContext,
-	segments: string[],
-	ifHeader?: string,
-	lockToken?: string,
-): Promise<{ locked: boolean; token?: string; unavailable?: boolean }> {
-	if (!context.redis) return { locked: false, unavailable: true };
-	try {
-		const provided = `${ifHeader ?? ""} ${lockToken ?? ""}`;
-		for (let depth = segments.length; depth >= 0; depth -= 1) {
-			const token = await context.redis.get(lockKey(segments.slice(0, depth)));
-			if (!token) continue;
-			if (
-				provided.includes(token) ||
-				provided.includes(token.replace("opaquelocktoken:", ""))
-			) {
-				continue;
-			}
-			return { locked: true, token };
-		}
-		return { locked: false };
-	} catch {
-		return { locked: false, unavailable: true };
-	}
-}
-
 export function registerWebdav(app: Hono, deps: Services): void {
+	// 锁存储由接入层构造：有 ioredis 客户端走 Lua 原子实现，仅剩 RedisPort 时回退；
+	// 两者皆空则为 null，后续锁/写操作按既有文案返回 500，不静默放行。
+	const lockStore = createWebdavLockStore(deps);
 	const protocol = createWebdavProtocolHandler({
+		lockStore,
 		streamFile: ({
 			context,
 			nodeId,
@@ -203,7 +174,7 @@ export function registerWebdav(app: Hono, deps: Services): void {
 			return c.text("路径不合法", 400);
 		}
 		if (method === "LOCK") {
-			if (!(await redisAvailable(context))) {
+			if (!lockStore) {
 				return c.text("Redis 不可用，无法提供 WebDAV 锁", 500);
 			}
 			const timeoutHeader = c.req.header("timeout") ?? "";
@@ -212,61 +183,79 @@ export function registerWebdav(app: Hono, deps: Services): void {
 				Math.max(60, Number(/Second-(\d+)/.exec(timeoutHeader)?.[1] ?? 1800)),
 			);
 			const ifHeader = c.req.header("if");
-			const ancestor = await checkLock(context, segments, ifHeader);
-			if (ancestor.unavailable)
+			const ancestor = await checkLock(lockStore, segments, { ifHeader });
+			if (ancestor.status === "unavailable")
 				return c.text("Redis 不可用，无法提供 WebDAV 锁", 500);
-			if (ancestor.locked) return c.text("资源已被锁定", 423);
-			const existingToken = await context.redis
-				?.get(lockKey(segments))
-				.catch(() => null);
-			if (existingToken) {
-				if (!ifHeader?.includes(existingToken))
-					return c.text("资源已被锁定", 423);
-				await context.redis?.set(lockKey(segments), existingToken, {
-					px: seconds * 1000,
-				});
+			if (ancestor.status === "locked") return c.text("资源已被锁定", 423);
+			const key = lockKey(segments);
+			try {
+				const existingToken = await lockStore.get(key);
+				if (existingToken) {
+					// 续期只认完整 token（与既有边界一致）；比较令牌后原子续期，令牌不变。
+					if (!ifHeader?.includes(existingToken))
+						return c.text("资源已被锁定", 423);
+					const renewed = await lockStore.compareAndRenew(
+						key,
+						existingToken,
+						seconds * 1000,
+					);
+					// 过期边界处锁已被释放或替换：不复活旧令牌，按冲突处理。
+					if (!renewed) return c.text("资源已被锁定", 423);
+					return new Response(
+						buildLockResponse(
+							segments,
+							existingToken,
+							seconds,
+							forwardedPrefix,
+						),
+						{
+							status: 200,
+							headers: {
+								"Content-Type": "application/xml; charset=utf-8",
+								"Lock-Token": `<${existingToken}>`,
+							},
+						},
+					);
+				}
+				const token = `opaquelocktoken:${crypto.randomUUID()}`;
+				const acquired = await lockStore.setIfAbsent(
+					key,
+					token,
+					seconds * 1000,
+				);
+				if (!acquired) return c.text("资源已被锁定", 423);
 				return new Response(
-					buildLockResponse(segments, existingToken, seconds, forwardedPrefix),
+					buildLockResponse(segments, token, seconds, forwardedPrefix),
 					{
 						status: 200,
 						headers: {
 							"Content-Type": "application/xml; charset=utf-8",
-							"Lock-Token": `<${existingToken}>`,
+							"Lock-Token": `<${token}>`,
 						},
 					},
 				);
+			} catch {
+				return c.text("Redis 不可用，无法提供 WebDAV 锁", 500);
 			}
-			const token = `opaquelocktoken:${crypto.randomUUID()}`;
-			const acquired = await context.redis?.setNx(
-				lockKey(segments),
-				token,
-				seconds * 1000,
-			);
-			if (!acquired) return c.text("资源已被锁定", 423);
-			return new Response(
-				buildLockResponse(segments, token, seconds, forwardedPrefix),
-				{
-					status: 200,
-					headers: {
-						"Content-Type": "application/xml; charset=utf-8",
-						"Lock-Token": `<${token}>`,
-					},
-				},
-			);
 		}
 
 		if (method === "UNLOCK") {
-			if (!(await redisAvailable(context))) {
+			if (!lockStore) {
 				return c.text("Redis 不可用，无法释放 WebDAV 锁", 500);
 			}
 			const lockToken = c.req.header("lock-token")?.replace(/[<>]/g, "");
 			if (!lockToken) return c.text("缺少 Lock-Token", 400);
-			const current = await context.redis
-				?.get(lockKey(segments))
-				.catch(() => null);
-			if (!current || current !== lockToken) return c.text("锁令牌不匹配", 409);
-			await context.redis?.del(lockKey(segments));
-			return new Response(null, { status: 204 });
+			try {
+				// 比较令牌后原子删除：错令牌或锁不存在都返回 409，且不会动到别人的锁。
+				const deleted = await lockStore.compareAndDelete(
+					lockKey(segments),
+					lockToken,
+				);
+				if (!deleted) return c.text("锁令牌不匹配", 409);
+				return new Response(null, { status: 204 });
+			} catch {
+				return c.text("Redis 不可用，无法释放 WebDAV 锁", 500);
+			}
 		}
 
 		if (
@@ -284,18 +273,16 @@ export function registerWebdav(app: Hono, deps: Services): void {
 			return c.text("文件空间正在同步，暂时处于只读状态", 403);
 		}
 
-		if (!(await redisAvailable(context))) {
+		if (!lockStore) {
 			return c.text("Redis 不可用，无法安全执行 WebDAV 写操作", 500);
 		}
-		const lock = await checkLock(
-			context,
-			segments,
-			c.req.header("if"),
-			c.req.header("lock-token"),
-		);
-		if (lock.unavailable)
+		const lock = await checkLock(lockStore, segments, {
+			ifHeader: c.req.header("if"),
+			lockToken: c.req.header("lock-token"),
+		});
+		if (lock.status === "unavailable")
 			return c.text("Redis 不可用，无法校验 WebDAV 锁", 500);
-		if (lock.locked) return c.text("资源已被锁定", 423);
+		if (lock.status === "locked") return c.text("资源已被锁定", 423);
 
 		if (method === "MKCOL") {
 			try {
