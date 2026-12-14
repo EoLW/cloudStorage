@@ -1263,9 +1263,9 @@ describe("WebDAV 写方法协议（直调处理器 + 真实 PostgreSQL + 内存�
 				contentType: "text/plain; charset=UTF-8",
 			},
 			{
-				name: "其他 ORPC 错误",
+				name: "GONE 已删除",
 				error: new ORPCError("GONE", { message: "已删除" }),
-				status: 500,
+				status: 410,
 				body: "已删除",
 				contentType: "text/plain; charset=UTF-8",
 			},

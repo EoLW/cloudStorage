@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: resolved
 
 # WebDAV 协议与锁编排收口
 
@@ -108,3 +108,12 @@ Status: ready-for-agent
 - 第三步会让文件数据面的「未知错误」从 404 变 500、WebDAV 的「已删除」从 500 变 410，两处都是修正，需在验收里注明。
 - 协议行为在本轮之外保持冻结：验证时除进程内测试外，仍需按 TESTING.md 跑一次 WebDAV 端到端段落（需要 Web、API、Worker 与 Redis 同时在线）。
 - 实现议题已拆分为七个：01 共享按名查子节点 → 02 协议处理器与只读方法 → 03 锁端口与原子 Redis 实现 → 04 上锁与解锁迁入 → 05 写方法迁入并删除旧闭包 → 06 复制移动目标锁与目标地址校验 → 07 共享错误状态表。
+
+## Comments
+
+### 2026-12-15 收口（impl-07 / 工单 07）
+
+- 七个实现工单 01–07 均已 resolved；本工单 07 启用共享错误状态表（`packages/api/src/lib/errors.ts` 的 `DOMAIN_ERROR_STATUS` / `httpStatusForDomainError` / `gone()`），WebDAV 入口（`packages/api/src/webdav/errors.ts`）与文件数据面（`apps/server/src/data-plane.ts`）都查它，响应体各自保留纯文本 / JSON。未知错误统一 500、已删除资源统一 410：文件数据面按 ID 的读取/下载/文件夹 ZIP/`ids` 下载对「存在但已软删」返回 410 GONE；WebDAV 按路径仍 404（命名空间语义），GONE→410 由共享表映射并以注入 `gone()` 端口的用例验证（详见 `issues/07-shared-error-status-table.md` 的 R1 决策）。既有 `webdav-protocol-write.test.ts` 中 GONE 旧期望 500 已按新行为改为 410（lead 确认），其余既有断言未改。
+- 收口验证（工作树 `ticket-07`）：指定 16 个测试文件 185 条用例全绿（退出码 0）；`bun run check-types` 退出码 0；`bun run lint` 退出码 0；`bun run tracker:check --dir webdav-protocol-module` 退出码 0。
+- 最终验收安排：`06-webdav` E2E 段落由 lead 在合入集成分支后按 TESTING.md 运行（`bun run verify:e2e -- 06-webdav`，需要 Web、API、Worker 与 Redis 同时在线），并补 E2E 证据；本轮实现者按约定未启动 dev 服务、未跑 E2E、未改 E2E 断言、未 push。
+- 已知限制：当前生产路径无代码主动抛 `gone()`，WebDAV 的 410 仅在收到 `GONE` 领域错误时触发；WebDAV 按路径的软删节点仍为 404。其余见工单 07 Comments。
