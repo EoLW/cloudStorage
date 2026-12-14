@@ -5,9 +5,10 @@
 
 ## 1. 模块位置与公开导出
 
-- `packages/api/src/objects/index.ts` → `@cloudstorage/api/objects`（对象深模块）
-- `packages/api/src/archives/index.ts` → `@cloudstorage/api/archives`（归档任务深模块，zip + extract）
-- `packages/api/src/sync/index.ts` → `@cloudstorage/api/sync`（同步任务深模块）
+- `packages/api/src/objects.ts`（顶层转发 `export * from "./objects/index"`）与 `packages/api/src/objects/` → `@cloudstorage/api/objects`（对象深模块）
+- `packages/api/src/archives.ts`（顶层转发）与 `packages/api/src/archives/` → `@cloudstorage/api/archives`（归档任务深模块，zip + extract）
+- `packages/api/src/sync.ts`（顶层转发）与 `packages/api/src/sync/` → `@cloudstorage/api/sync`（同步任务深模块）
+- 沿用既有 `uploads.ts`/`webdav.ts` 的引用约定：`packages/api` 的 exports `./*` 映射到 `./src/*.ts`，因此顶层转发文件必须存在。
 - 三个模块均为“工厂 + 普通依赖对象”构造，不依赖 Hono、oRPC、BullMQ、ioredis、`ApiContext`。
 - 旧执行导出（`runZipTask`、`runExtractTask`、`runSyncTask`、`runThumbnail`）删除，不保留兼容转发。
 - `lib/objects.ts` 保留连接查询（`getConnection`/`getDefaultConnectionOrThrow`）、只读窗口（`isWriteBlocked`/`assertWritable`）；其中未被引用的放置辅助（`activePlacementForNode`/`placementsForNodes`/`listActiveFileNodes`）删除。
