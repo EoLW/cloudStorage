@@ -1,10 +1,9 @@
-import { createReadStream, createWriteStream, realpathSync } from "node:fs";
-import { mkdtemp, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import type { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { createArchiveTaskModule } from "@cloudstorage/api/archives";
 import type { Context as ApiContext } from "@cloudstorage/api/context";
 import { createFileSpace } from "@cloudstorage/api/file-space";
 import {
@@ -17,7 +16,6 @@ import { getConnection } from "@cloudstorage/api/lib/objects";
 import { getAuditRetentionDays } from "@cloudstorage/api/lib/settings";
 import {
 	createObjectModule,
-	isObjectError,
 	type ObjectModule,
 } from "@cloudstorage/api/objects";
 import { createUploadTaskModule } from "@cloudstorage/api/uploads";
@@ -31,7 +29,6 @@ import {
 	syncTasks,
 } from "@cloudstorage/db";
 import { generateObjectKey } from "@cloudstorage/storage";
-import { ZipArchive } from "archiver";
 import { type Job, Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
 import unzipper from "unzipper";
@@ -45,137 +42,6 @@ function objectModule(context: ApiContext): ObjectModule {
 		storage: context.storage,
 		now: context.now,
 	});
-}
-
-/** 对象模块的无活跃放置跳过语义在 01 仍由调用方保留（02 收口进 packZip）。 */
-function isSkippableObjectError(error: unknown): boolean {
-	return (
-		isObjectError(error) &&
-		(error.code === "placement_missing" ||
-			error.code === "node_not_found" ||
-			error.code === "node_deleted")
-	);
-}
-
-export async function runZipTask(
-	deps: Services,
-	taskId: string,
-): Promise<void> {
-	const context = systemContext(deps);
-	const rows = await context.db
-		.select()
-		.from(archiveTasks)
-		.where(eq(archiveTasks.id, taskId))
-		.limit(1);
-	const task = rows[0];
-	if (!task || task.status === "cancelled") return;
-	await context.db
-		.update(archiveTasks)
-		.set({ status: "running", progress: 5, updatedAt: new Date() })
-		.where(eq(archiveTasks.id, task.id));
-	const workingDir = await mkdtemp(join(tmpdir(), "cloudstorage-zip-"));
-	const zipPath = join(workingDir, "archive.zip");
-	try {
-		const objects = objectModule(context);
-		const nodeIds = task.nodeIds ?? [];
-		const entries = await objects.collectPathEntries(nodeIds);
-		const stream = createWriteStream(zipPath);
-		const archive = new ZipArchive({ zlib: { level: 6 } });
-		archive.pipe(stream);
-		let index = 0;
-		for (const entry of entries) {
-			const statusRows = await context.db
-				.select({ status: archiveTasks.status })
-				.from(archiveTasks)
-				.where(eq(archiveTasks.id, task.id))
-				.limit(1);
-			if (statusRows[0]?.status === "cancelled") {
-				archive.abort();
-				throw new Error("TASK_CANCELLED");
-			}
-			try {
-				const { object } = await objects.readObject(entry.id);
-				archive.append(object.stream, { name: entry.path });
-			} catch (error) {
-				if (isSkippableObjectError(error)) continue;
-				throw error;
-			}
-			index += 1;
-			if (index % 10 === 0) {
-				const progress = Math.min(
-					90,
-					10 + Math.floor((index / Math.max(1, entries.length)) * 80),
-				);
-				await context.db
-					.update(archiveTasks)
-					.set({ progress, updatedAt: new Date() })
-					.where(eq(archiveTasks.id, task.id))
-					.catch(() => undefined);
-			}
-		}
-		await archive.finalize();
-		await new Promise<void>((resolvePromise, reject) => {
-			stream.on("close", () => resolvePromise());
-			stream.on("error", reject);
-		});
-		const connection = await getDefaultConnection(context.db);
-		if (!connection) throw new Error("尚未配置默认存储连接");
-		const fileSpace = createFileSpace(context);
-		const parentId = task.parentId ?? null;
-		const objectKey = generateObjectKey("zip");
-		const size = await stat(zipPath).then((value) => value.size);
-		const written = await objects.writeObject({
-			connectionId: connection.id,
-			objectKey,
-			body: createReadStream(zipPath),
-			contentType: "application/zip",
-			contentLength: size,
-		});
-		const committed = await fileSpace.commitFile({
-			parentId,
-			name: task.name,
-			mimeType: "application/zip",
-			conflict: "keepBoth",
-			source: {
-				kind: "object",
-				connectionId: connection.id,
-				objectKey,
-				size: written.size,
-				checksum: written.checksum,
-			},
-			actorId: task.userId,
-		});
-		if (committed.skipped) throw new Error("ZIP 文件保存被跳过");
-		const nodeId = committed.node.id;
-		await context.db
-			.update(archiveTasks)
-			.set({
-				status: "completed",
-				progress: 100,
-				resultNodeId: nodeId,
-				error: null,
-				updatedAt: new Date(),
-				finishedAt: new Date(),
-			})
-			.where(eq(archiveTasks.id, task.id));
-	} catch (error) {
-		const cancelled = (error as Error).message === "TASK_CANCELLED";
-		await context.db
-			.update(archiveTasks)
-			.set({
-				status: cancelled ? "cancelled" : "failed",
-				error: cancelled
-					? "用户已取消"
-					: (error as Error).message.slice(0, 500),
-				updatedAt: new Date(),
-				finishedAt: new Date(),
-			})
-			.where(eq(archiveTasks.id, task.id));
-	} finally {
-		await rm(workingDir, { recursive: true, force: true }).catch(
-			() => undefined,
-		);
-	}
 }
 
 const MAX_ENTRIES = 10_000;
@@ -530,49 +396,68 @@ async function runUploadCleanup(deps: Services): Promise<void> {
 	console.info("[worker] 上传临时分片回收完成", report);
 }
 
+/**
+ * 后台任务唯一分发入口：只按任务名构造模块并调用，不直接写任务表、不判断状态、不读对象。
+ * 模块抛出的基础设施异常冒泡给 BullMQ；任务内业务失败由模块记录并正常返回。
+ */
+export async function handleWorkerJob(
+	deps: Services,
+	job: { name: string; data?: unknown },
+): Promise<void> {
+	const data = job.data as { taskId?: unknown; nodeId?: unknown } | undefined;
+	switch (job.name) {
+		case "mail.send":
+			await deps.mailer.send(
+				job.data as {
+					to: string;
+					subject: string;
+					text?: string;
+					html?: string;
+				},
+			);
+			return;
+		case "archive.zip": {
+			const context = systemContext(deps);
+			await createArchiveTaskModule({
+				db: context.db,
+				storage: context.storage,
+				queue: context.queue,
+				now: context.now,
+			}).execute(String(data?.taskId));
+			return;
+		}
+		case "archive.extract":
+			// 解压执行由工单 04 迁入归档模块；当前暂留旧执行函数。
+			await runExtractTask(deps, String(data?.taskId));
+			return;
+		case "sync.run":
+			// 同步执行由工单 05 迁入同步模块；当前暂留旧执行函数。
+			await runSyncTask(deps, String(data?.taskId));
+			return;
+		case "thumbnail.generate": {
+			const context = systemContext(deps);
+			await objectModule(context).generateThumbnail(String(data?.nodeId));
+			return;
+		}
+		case "cleanup.trash":
+			await runTrashCleanup(deps);
+			return;
+		case "cleanup.audit":
+			await runAuditCleanup(deps);
+			return;
+		case "cleanup.uploads":
+			await runUploadCleanup(deps);
+			return;
+		default:
+			console.warn(`[worker] 未知任务 ${job.name}`);
+	}
+}
+
 export function startWorker(deps: Services): Worker {
 	const worker = new Worker(
 		"cloudstorage",
 		async (job: Job) => {
-			switch (job.name) {
-				case "mail.send":
-					await deps.mailer.send(
-						job.data as {
-							to: string;
-							subject: string;
-							text?: string;
-							html?: string;
-						},
-					);
-					return;
-				case "archive.zip":
-					await runZipTask(deps, String(job.data.taskId));
-					return;
-				case "archive.extract":
-					await runExtractTask(deps, String(job.data.taskId));
-					return;
-				case "sync.run":
-					await runSyncTask(deps, String(job.data.taskId));
-					return;
-				case "thumbnail.generate": {
-					const context = systemContext(deps);
-					await objectModule(context).generateThumbnail(
-						String(job.data.nodeId),
-					);
-					return;
-				}
-				case "cleanup.trash":
-					await runTrashCleanup(deps);
-					return;
-				case "cleanup.audit":
-					await runAuditCleanup(deps);
-					return;
-				case "cleanup.uploads":
-					await runUploadCleanup(deps);
-					return;
-				default:
-					console.warn(`[worker] 未知任务 ${job.name}`);
-			}
+			await handleWorkerJob(deps, { name: job.name, data: job.data });
 		},
 		{
 			connection: new Redis(deps.env.REDIS_URL, { maxRetriesPerRequest: null }),

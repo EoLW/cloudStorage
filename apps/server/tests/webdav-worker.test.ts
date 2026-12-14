@@ -35,7 +35,11 @@ import {
 
 import type { Services } from "../src/services";
 import { registerWebdav } from "../src/webdav";
-import { runExtractTask, runTrashCleanup, runZipTask } from "../src/worker";
+import {
+	handleWorkerJob,
+	runExtractTask,
+	runTrashCleanup,
+} from "../src/worker";
 import {
 	createMemoryQueuePort,
 	createMemoryStorageService,
@@ -839,7 +843,7 @@ describe("WebDAV & Worker FileSpace integration", () => {
 		expect(storage.removedThumbnails).toContain(expiredId);
 	});
 
-	it("Worker archive.zip 与 archive.extract 通过 FileSpace 完成打包和解压", async () => {
+	it("Worker archive.zip 经 handleWorkerJob 分发完成打包；archive.extract 暂留旧执行完成解压", async () => {
 		expect(
 			(
 				await app.request(`/webdav/${testRootName}/`, {
@@ -904,7 +908,10 @@ describe("WebDAV & Worker FileSpace integration", () => {
 			updatedAt: now,
 		});
 
-		await runZipTask(deps, zipTaskId);
+		await handleWorkerJob(deps, {
+			name: "archive.zip",
+			data: { taskId: zipTaskId },
+		});
 
 		const [zipTaskRow] = await db
 			.select()
@@ -950,5 +957,131 @@ describe("WebDAV & Worker FileSpace integration", () => {
 		);
 		expect(getExtracted.status).toBe(200);
 		expect(await getExtracted.text()).toBe("zip-payload");
+	});
+
+	it("Worker handleWorkerJob archive.zip 业务失败不抛错并把任务记为 failed", async () => {
+		const nodeId = `node_arc_biz_${randomUUID().replace(/-/g, "")}`;
+		trackedNodeIds.add(nodeId);
+		const now = new Date();
+		await db.insert(driveNodes).values({
+			id: nodeId,
+			parentId: null,
+			parentKey: "root",
+			name: `missing-${nodeId}.txt`,
+			nameNormalized: `missing-${nodeId}.txt`,
+			type: "file",
+			size: 5,
+			mimeType: "text/plain",
+			extension: "txt",
+			createdAt: now,
+			updatedAt: now,
+		});
+		await db.insert(objectPlacements).values({
+			id: `plc_arc_biz_${randomUUID().replace(/-/g, "")}`,
+			nodeId,
+			connectionId: defaultConnection.id,
+			objectKey: `missing-object-${randomUUID().slice(0, 8)}`,
+			size: 5,
+			status: "active",
+			createdAt: now,
+			updatedAt: now,
+		});
+		const taskId = `arc_biz_${randomUUID().replace(/-/g, "")}`;
+		trackedArchiveTaskIds.add(taskId);
+		await db.insert(archiveTasks).values({
+			id: taskId,
+			userId: testUserId,
+			type: "zip",
+			status: "queued",
+			name: "business-fail.zip",
+			parentId: null,
+			nodeIds: [nodeId],
+			progress: 0,
+			createdAt: now,
+			updatedAt: now,
+		});
+
+		await expect(
+			handleWorkerJob(deps, {
+				name: "archive.zip",
+				data: { taskId },
+			}),
+		).resolves.toBeUndefined();
+
+		const [row] = await db
+			.select()
+			.from(archiveTasks)
+			.where(eq(archiveTasks.id, taskId));
+		expect(row?.status).toBe("failed");
+		expect(row?.error).toContain("对象不存在");
+		expect(row?.resultNodeId).toBeNull();
+		expect(row?.finishedAt).toBeTruthy();
+	});
+
+	it("Worker handleWorkerJob archive.zip 基础设施异常向上冒泡且任务不写成 failed", async () => {
+		const nodeId = `node_arc_infra_${randomUUID().replace(/-/g, "")}`;
+		trackedNodeIds.add(nodeId);
+		const objectKey = `infra-source-${randomUUID().slice(0, 8)}.txt`;
+		await storage
+			.adapterFor(defaultConnection)
+			.putObject(objectKey, Buffer.from("infra-payload", "utf8"), {
+				contentType: "text/plain",
+				contentLength: 13,
+			});
+		const now = new Date();
+		await db.insert(driveNodes).values({
+			id: nodeId,
+			parentId: null,
+			parentKey: "root",
+			name: `infra-${nodeId}.txt`,
+			nameNormalized: `infra-${nodeId}.txt`,
+			type: "file",
+			size: 13,
+			mimeType: "text/plain",
+			extension: "txt",
+			createdAt: now,
+			updatedAt: now,
+		});
+		await db.insert(objectPlacements).values({
+			id: `plc_arc_infra_${randomUUID().replace(/-/g, "")}`,
+			nodeId,
+			connectionId: defaultConnection.id,
+			objectKey,
+			size: 13,
+			status: "active",
+			createdAt: now,
+			updatedAt: now,
+		});
+		const taskId = `arc_infra_${randomUUID().replace(/-/g, "")}`;
+		trackedArchiveTaskIds.add(taskId);
+		await db.insert(archiveTasks).values({
+			id: taskId,
+			userId: testUserId,
+			type: "zip",
+			status: "queued",
+			name: "infra-fail.zip",
+			parentId: null,
+			nodeIds: [nodeId],
+			progress: 0,
+			createdAt: now,
+			updatedAt: now,
+		});
+
+		failNextPut = true;
+		await expect(
+			handleWorkerJob(deps, {
+				name: "archive.zip",
+				data: { taskId },
+			}),
+		).rejects.toMatchObject({ code: "object_write_failed" });
+
+		const [row] = await db
+			.select()
+			.from(archiveTasks)
+			.where(eq(archiveTasks.id, taskId));
+		expect(row?.status).toBe("running");
+		expect(row?.error).toBeNull();
+		expect(row?.resultNodeId).toBeNull();
+		expect(row?.finishedAt).toBeNull();
 	});
 });
