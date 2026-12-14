@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -859,7 +859,7 @@ describe("错误状态两入口一致性（真实 PostgreSQL + 内存端口）",
 			});
 		});
 
-		it("/data/download：缺 ids 400；仅软删项 410 GONE；无活跃项且不存在 404；含活跃项仍可下载", async () => {
+		it("/data/download：缺 ids 400；仅软删项 410 GONE；无活跃项且不存在 404；仅活跃项正常打包", async () => {
 			const missingIds = await dataRequest("/data/download");
 			expect(missingIds.status).toBe(400);
 			await expect(errorBody(missingIds)).resolves.toEqual({
@@ -894,12 +894,101 @@ describe("错误状态两入口一致性（真实 PostgreSQL + 内存端口）",
 				message: "下载内容不存在",
 			});
 
+			// 混合活跃项 + 已软删项：只要存在已软删节点就统一 410，不静默丢弃已删除项。
 			const mixed = await dataRequest(
 				`/data/download?ids=${deletedFileId},${rootId}`,
 			);
-			expect(mixed.status).toBe(200);
-			expect(mixed.headers.get("content-type")).toContain("application/zip");
-			await mixed.arrayBuffer();
+			expect(mixed.status).toBe(410);
+			expect(mixed.headers.get("content-type")).toContain("application/json");
+			await expect(errorBody(mixed)).resolves.toEqual({
+				error: "GONE",
+				message: "资源已删除",
+			});
+
+			// 仅活跃项（可混合不存在的 id）仍正常打包 200。
+			const activeOnly = await dataRequest(
+				`/data/download?ids=${rootId},node_missing_${randomUUID()}`,
+			);
+			expect(activeOnly.status).toBe(200);
+			expect(activeOnly.headers.get("content-type")).toContain(
+				"application/zip",
+			);
+			await activeOnly.arrayBuffer();
+		});
+
+		it("缩略图：软删节点 410、缺失 404 既有文案、活跃节点 200", async () => {
+			const thumbDir = join(tempRootDir, ".thumbnails");
+			await mkdir(thumbDir, { recursive: true });
+
+			// 软删节点即使缩略图文件仍在也返回 410。
+			const deletedId = await insertNode({
+				parentId: rootId,
+				name: "已删除缩略图.txt",
+				type: "file",
+				deletedAt: new Date(),
+			});
+			await writeFile(join(thumbDir, `${deletedId}.webp`), "stale-thumb");
+			const deletedRes = await dataRequest(
+				`/data/nodes/${deletedId}/thumbnail`,
+			);
+			expect(deletedRes.status).toBe(410);
+			expect(deletedRes.headers.get("content-type")).toContain(
+				"application/json",
+			);
+			await expect(errorBody(deletedRes)).resolves.toEqual({
+				error: "GONE",
+				message: "资源已删除",
+			});
+
+			// 活跃节点缩略图缺失 → 404 既有文案。
+			const activeId = await insertNode({
+				parentId: rootId,
+				name: "活跃缩略图.txt",
+				type: "file",
+			});
+			const missingRes = await dataRequest(`/data/nodes/${activeId}/thumbnail`);
+			expect(missingRes.status).toBe(404);
+			await expect(errorBody(missingRes)).resolves.toEqual({
+				error: "NOT_FOUND",
+				message: "缩略图不存在",
+			});
+
+			// 不存在的节点同样按缩略图缺失 404。
+			const absentRes = await dataRequest(
+				`/data/nodes/node_missing_${randomUUID()}/thumbnail`,
+			);
+			expect(absentRes.status).toBe(404);
+			await expect(errorBody(absentRes)).resolves.toEqual({
+				error: "NOT_FOUND",
+				message: "缩略图不存在",
+			});
+
+			// 活跃节点已有缩略图 → 200 image/webp。
+			await writeFile(join(thumbDir, `${activeId}.webp`), "thumb-bytes");
+			const ok = await dataRequest(`/data/nodes/${activeId}/thumbnail`);
+			expect(ok.status).toBe(200);
+			expect(ok.headers.get("content-type")).toBe("image/webp");
+			expect(await ok.text()).toBe("thumb-bytes");
+		});
+
+		it("缩略图意外错误返回 500 JSON 且不泄漏内部细节", async () => {
+			const nodeId = await insertNode({
+				parentId: rootId,
+				name: "缩略图故障.txt",
+				type: "file",
+			});
+			// 让根路径含 NUL：stat 抛出非 ENOENT 的意外错误（ERR_INVALID_ARG_VALUE）。
+			(storage as { rootDir: string }).rootDir = "bad\0root";
+			const res = await dataRequest(`/data/nodes/${nodeId}/thumbnail`);
+			expect(res.status).toBe(500);
+			expect(res.headers.get("content-type")).toContain("application/json");
+			const text = await res.text();
+			expect(JSON.parse(text)).toEqual({
+				error: "INTERNAL_SERVER_ERROR",
+				message: "服务器处理请求失败",
+			});
+			expect(text).not.toContain("ERR_INVALID_ARG_VALUE");
+			expect(text).not.toContain("bad");
 		});
 
 		it("/data/shares：失效链接与软删目标仍为 404 NOT_FOUND", async () => {

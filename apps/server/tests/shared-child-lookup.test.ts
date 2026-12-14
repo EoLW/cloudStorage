@@ -261,6 +261,19 @@ describe("共享按名查活跃子节点查询", () => {
 		}
 	});
 
+	it("首尾空白等价的名称命中同一节点", async () => {
+		const fileId = await insertNode({
+			parentId: testRootId,
+			name: "Trim.txt",
+			type: "file",
+		});
+		for (const variant of ["Trim.txt ", " Trim.txt", " trim.txt "]) {
+			expect((await findActiveChildByName(db, testRootId, variant))?.id).toBe(
+				fileId,
+			);
+		}
+	});
+
 	it("Unicode 等价（NFC/NFD）的名称命中同一节点", async () => {
 		const storedName = "Café-报告.txt";
 		const decomposedName = "Cafe\u0301-报告.txt";
@@ -573,6 +586,51 @@ describe("WebDAV 路径解析使用共享子节点查询", () => {
 			[docsId, requestedFile],
 		]);
 		expect(childrenMock).not.toHaveBeenCalled();
+	});
+
+	it("GET 将带尾随空白的路径段按 trim 归一化命中既有节点", async () => {
+		const fileId = await insertNode({
+			parentId: testRootId,
+			name: "Trim.txt",
+			type: "file",
+			size: 5,
+			mimeType: "text/plain",
+			extension: "txt",
+			checksum: "trim-checksum",
+		});
+		const objectKey = `lookup/${randomUUID().replace(/-/g, "")}.txt`;
+		await storage
+			.adapterFor(defaultConnection)
+			.putObject(objectKey, Buffer.from("hello"), {
+				contentType: "text/plain",
+				contentLength: 5,
+			});
+		await db.insert(objectPlacements).values({
+			id: `plc_lookup_${randomUUID().replace(/-/g, "")}`,
+			nodeId: fileId,
+			connectionId: defaultConnection.id,
+			objectKey,
+			size: 5,
+			checksum: "trim-checksum",
+			status: "active",
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		});
+
+		lookupMock.mockClear();
+		childrenMock.mockClear();
+		const res = await app.request(
+			`/webdav/${encodeURIComponent(testRootName)}/Trim.txt%20`,
+			{ method: "GET", headers: { Authorization: authHeader } },
+		);
+		expect(res.status).toBe(200);
+		expect(await res.text()).toBe("hello");
+		expect(
+			lookupMock.mock.calls.map(([, parentId, name]) => [parentId, name]),
+		).toEqual([
+			[null, testRootName],
+			[testRootId, "Trim.txt "],
+		]);
 	});
 
 	it("取父路径时只逐段解析父段一次，不重复解析整条路径", async () => {

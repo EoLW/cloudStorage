@@ -49,7 +49,7 @@ export async function getChildren(db: Database, parentId: string | null) {
 
 /**
  * 按父节点与规范化名查活跃子节点。
- * 名称先经 normalizeNameKey（NFC + 小写）规范化，大小写与 Unicode 等价写法命中同一行；
+ * 名称先经 normalizeNameKey（trim + NFC + 小写）规范化，大小写、首尾空白与 Unicode 等价写法命中同一行；
  * 已删除节点不计入。文件空间与 WebDAV 路径解析共用这一份实现。
  */
 export async function findActiveChildByName(

@@ -58,3 +58,11 @@ R1 决策（410 触发面）：
 - 上传数据面与上传控制面的映射差异（forbidden 403 vs 404、lease_lost 409 vs 403）保持原样，未被共享表统一（R8）。
 - 文件数据面 `shareErrorResponse` 非 ORPC 的 500 body 按任务约定用 fallbackMessage（如 `分享链接不存在或已失效`），不泄漏内部异常信息。
 - 未修改 `.scratch/dev-environment-hardening/implementation-contract.md`、其他工单文件；只提交本工单相关文件与规格收口。
+
+### 2026-12-15 评审修复补充（impl-review-fixes）
+
+- 缩略图纳入错误收尾（Spec 评审 #2）：`/data/nodes/:id/thumbnail` 先按 id `getNodeById`；存在且 `deletedAt` 非空 → 410 JSON `{error:"GONE",message:"资源已删除"}`（即使缩略图文件仍在）；缩略图缺失（ENOENT）仍 404 `{error:"NOT_FOUND",message:"缩略图不存在"}`；其它意外错误 → 500 `{error:"INTERNAL_SERVER_ERROR",message:"服务器处理请求失败"}`，不泄漏内部细节；活跃节点 200 行为不变。上文「thumbnail 未纳入共享映射」的限制已解除。
+- `/data/download` 口径（有意调整）：只要请求 ids 中存在已软删节点就 410 GONE JSON，即使同时含活跃项（不再静默丢弃已删项）；仅活跃项正常 200 打包，均不存在/无活跃 404。`error-status.test.ts` 中混合 ids 旧 200 期望改为 410，并补仅活跃项 200 断言。
+- 抽 `data-plane.ts` 的 `goneJson(c)` 统一 410 JSON（节点读取、缩略图、批量下载共用）。
+- R1 不变：share-access 对软删/撤销/过期目标仍抛 NOT_FOUND→404，既有 `share-access.test.ts` 断言不改；WebDAV 按路径软删仍 404；410 仅由 `gone()` 经共享表触发。
+- 本工单 Status 与勾选不变；验证见 `spec.md` 的「评审修复」小节。
