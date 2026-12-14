@@ -1,89 +1,60 @@
-import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, realpathSync } from "node:fs";
-import { mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Readable } from "node:stream";
-import { Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { Context as ApiContext } from "@cloudstorage/api/context";
 import { createFileSpace } from "@cloudstorage/api/file-space";
-import { newId } from "@cloudstorage/api/lib/audit";
 import {
 	appendUniqueSuffix,
 	extensionOf,
 	guessMimeType,
 } from "@cloudstorage/api/lib/names";
-import {
-	getChildren,
-	getDefaultConnection,
-	getNodeById,
-} from "@cloudstorage/api/lib/nodes";
+import { getChildren, getDefaultConnection } from "@cloudstorage/api/lib/nodes";
 import { getConnection } from "@cloudstorage/api/lib/objects";
 import { getAuditRetentionDays } from "@cloudstorage/api/lib/settings";
+import {
+	createObjectModule,
+	isObjectError,
+	type ObjectModule,
+} from "@cloudstorage/api/objects";
 import { createUploadTaskModule } from "@cloudstorage/api/uploads";
 import {
-	and,
 	archiveTasks,
 	auditLogs,
 	driveNodes,
 	eq,
 	lt,
-	objectPlacements,
-	storageConnections,
 	syncItems,
 	syncTasks,
 } from "@cloudstorage/db";
-import { generateObjectKey, sha256File } from "@cloudstorage/storage";
+import { generateObjectKey } from "@cloudstorage/storage";
 import { ZipArchive } from "archiver";
 import { type Job, Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
-import sharp from "sharp";
 import unzipper from "unzipper";
 
 import { createServices, type Services } from "./services";
 import { systemContext } from "./system-context";
 
-async function collectFiles(
-	context: ApiContext,
-	nodeId: string,
-	prefix: string,
-): Promise<{ id: string; path: string }[]> {
-	const node = await getNodeById(context.db, nodeId);
-	if (!node || node.deletedAt) return [];
-	if (node.type === "file")
-		return [
-			{ id: node.id, path: prefix ? `${prefix}/${node.name}` : node.name },
-		];
-	const result: { id: string; path: string }[] = [];
-	const children = await getChildren(context.db, node.id);
-	for (const child of children) {
-		const nextPrefix = prefix ? `${prefix}/${node.name}` : node.name;
-		result.push(...(await collectFiles(context, child.id, nextPrefix)));
-		if (result.length > 20_000) break;
-	}
-	return result;
+function objectModule(context: ApiContext): ObjectModule {
+	return createObjectModule({
+		db: context.db,
+		storage: context.storage,
+		now: context.now,
+	});
 }
 
-async function placementFor(context: ApiContext, nodeId: string) {
-	const rows = await context.db
-		.select({ placement: objectPlacements, connection: storageConnections })
-		.from(objectPlacements)
-		.innerJoin(
-			storageConnections,
-			eq(objectPlacements.connectionId, storageConnections.id),
-		)
-		.where(
-			and(
-				eq(objectPlacements.nodeId, nodeId),
-				eq(objectPlacements.status, "active"),
-			),
-		)
-		.orderBy(objectPlacements.createdAt)
-		.limit(1);
-	return rows[0] ?? null;
+/** 对象模块的无活跃放置跳过语义在 01 仍由调用方保留（02 收口进 packZip）。 */
+function isSkippableObjectError(error: unknown): boolean {
+	return (
+		isObjectError(error) &&
+		(error.code === "placement_missing" ||
+			error.code === "node_not_found" ||
+			error.code === "node_deleted")
+	);
 }
 
 export async function runZipTask(
@@ -105,13 +76,9 @@ export async function runZipTask(
 	const workingDir = await mkdtemp(join(tmpdir(), "cloudstorage-zip-"));
 	const zipPath = join(workingDir, "archive.zip");
 	try {
+		const objects = objectModule(context);
 		const nodeIds = task.nodeIds ?? [];
-		const entries: { id: string; path: string }[] = [];
-		for (const nodeId of nodeIds) {
-			const node = await getNodeById(context.db, nodeId);
-			if (!node || node.deletedAt) continue;
-			entries.push(...(await collectFiles(context, node.id, "")));
-		}
+		const entries = await objects.collectPathEntries(nodeIds);
 		const stream = createWriteStream(zipPath);
 		const archive = new ZipArchive({ zlib: { level: 6 } });
 		archive.pipe(stream);
@@ -126,11 +93,13 @@ export async function runZipTask(
 				archive.abort();
 				throw new Error("TASK_CANCELLED");
 			}
-			const placement = await placementFor(context, entry.id);
-			if (!placement) continue;
-			const adapter = context.storage.adapterFor(placement.connection);
-			const object = await adapter.getObject(placement.placement.objectKey);
-			archive.append(object.stream, { name: entry.path });
+			try {
+				const { object } = await objects.readObject(entry.id);
+				archive.append(object.stream, { name: entry.path });
+			} catch (error) {
+				if (isSkippableObjectError(error)) continue;
+				throw error;
+			}
 			index += 1;
 			if (index % 10 === 0) {
 				const progress = Math.min(
@@ -151,13 +120,14 @@ export async function runZipTask(
 		});
 		const connection = await getDefaultConnection(context.db);
 		if (!connection) throw new Error("尚未配置默认存储连接");
-		const adapter = context.storage.adapterFor(connection);
 		const fileSpace = createFileSpace(context);
 		const parentId = task.parentId ?? null;
 		const objectKey = generateObjectKey("zip");
 		const size = await stat(zipPath).then((value) => value.size);
-		const checksum = await sha256File(zipPath);
-		await adapter.putObject(objectKey, createReadStream(zipPath), {
+		const written = await objects.writeObject({
+			connectionId: connection.id,
+			objectKey,
+			body: createReadStream(zipPath),
 			contentType: "application/zip",
 			contentLength: size,
 		});
@@ -170,8 +140,8 @@ export async function runZipTask(
 				kind: "object",
 				connectionId: connection.id,
 				objectKey,
-				size,
-				checksum,
+				size: written.size,
+				checksum: written.checksum,
 			},
 			actorId: task.userId,
 		});
@@ -229,13 +199,15 @@ export async function runExtractTask(
 		.set({ status: "running", progress: 5, updatedAt: new Date() })
 		.where(eq(archiveTasks.id, task.id));
 	try {
-		const placement = await placementFor(context, task.sourceNodeId);
+		const objects = objectModule(context);
+		const placement = await objects.findActivePlacement(task.sourceNodeId);
 		if (!placement) throw new Error("ZIP 文件内容不存在");
-		const adapter = context.storage.adapterFor(placement.connection);
-		const object = await adapter.getObject(placement.placement.objectKey);
+		const object = await objects.readObjectByKey(
+			placement.connection.id,
+			placement.placement.objectKey,
+		);
 		const connection = await getDefaultConnection(context.db);
 		if (!connection) throw new Error("尚未配置默认存储连接");
-		const targetAdapter = context.storage.adapterFor(connection);
 		const fileSpace = createFileSpace(context);
 		const siblings = await getChildren(context.db, task.parentId ?? null);
 		const rootName = appendUniqueSuffix(
@@ -300,15 +272,10 @@ export async function runExtractTask(
 				actorId: task.userId,
 			});
 			const objectKey = generateObjectKey(extensionOf(fileName));
-			const meter = createHash("sha256");
-			const transform = new Transform({
-				transform(chunk: Buffer, _encoding, callback) {
-					meter.update(chunk);
-					callback(null, chunk);
-				},
-			});
-			const entryStream = entry as unknown as Readable;
-			await targetAdapter.putObject(objectKey, entryStream.pipe(transform), {
+			const written = await objects.writeObject({
+				connectionId: connection.id,
+				objectKey,
+				body: entry as unknown as Readable,
 				contentType: guessMimeType(fileName),
 				contentLength: uncompressed > 0 ? uncompressed : null,
 			});
@@ -321,8 +288,8 @@ export async function runExtractTask(
 					kind: "object",
 					connectionId: connection.id,
 					objectKey,
-					size: uncompressed,
-					checksum: meter.digest("hex"),
+					size: written.size,
+					checksum: written.checksum,
 				},
 				actorId: task.userId,
 			});
@@ -360,12 +327,6 @@ export async function runExtractTask(
 	}
 }
 
-async function hashStream(stream: Readable): Promise<string> {
-	const hash = createHash("sha256");
-	for await (const chunk of stream) hash.update(chunk as Buffer);
-	return hash.digest("hex");
-}
-
 async function runSyncTask(deps: Services, taskId: string): Promise<void> {
 	const context = systemContext(deps);
 	const rows = await context.db
@@ -393,8 +354,7 @@ async function runSyncTask(deps: Services, taskId: string): Promise<void> {
 			.where(eq(syncTasks.id, task.id));
 		return;
 	}
-	const sourceAdapter = context.storage.adapterFor(source);
-	const targetAdapter = context.storage.adapterFor(target);
+	const objects = objectModule(context);
 	const items = await context.db
 		.select()
 		.from(syncItems)
@@ -413,11 +373,17 @@ async function runSyncTask(deps: Services, taskId: string): Promise<void> {
 		const status = latest[0]?.status;
 		if (status === "paused" || status === "cancelled") break;
 		try {
-			const targetStat = await targetAdapter.statObject(item.objectKey);
+			const targetStat = await objects.statObjectByKey(
+				target.id,
+				item.objectKey,
+			);
 			if (targetStat) {
 				if (item.checksum) {
-					const existing = await targetAdapter.getObject(item.objectKey);
-					const existingHash = await hashStream(existing.stream);
+					const existing = await objects.readObjectByKey(
+						target.id,
+						item.objectKey,
+					);
+					const existingHash = await objects.hashStream(existing.stream);
 					if (existingHash !== item.checksum) {
 						conflicts += 1;
 						await context.db
@@ -436,34 +402,26 @@ async function runSyncTask(deps: Services, taskId: string): Promise<void> {
 					.update(syncItems)
 					.set({ status: "copied", error: null, updatedAt: new Date() })
 					.where(eq(syncItems.id, item.id));
-				await ensureTargetPlacement(
-					context,
-					item.nodeId,
-					target.id,
-					item.objectKey,
-					targetStat.size,
-					item.checksum,
-				);
+				await objects.ensureTargetPlacement({
+					nodeId: item.nodeId,
+					connectionId: target.id,
+					objectKey: item.objectKey,
+					size: targetStat.size,
+					checksum: item.checksum,
+				});
 				continue;
 			}
-			const sourceObject = await sourceAdapter.getObject(item.objectKey);
-			const hash = createHash("sha256");
-			const meter = new Transform({
-				transform(chunk: Buffer, _encoding, callback) {
-					hash.update(chunk);
-					callback(null, chunk);
-				},
-			});
-			const size = sourceObject.size;
-			await targetAdapter.putObject(
+			const sourceObject = await objects.readObjectByKey(
+				source.id,
 				item.objectKey,
-				sourceObject.stream.pipe(meter),
-				{
-					contentLength: size,
-				},
 			);
-			const actualChecksum = hash.digest("hex");
-			if (item.checksum && actualChecksum !== item.checksum) {
+			const written = await objects.writeObject({
+				connectionId: target.id,
+				objectKey: item.objectKey,
+				body: sourceObject.stream,
+				contentLength: sourceObject.size,
+			});
+			if (item.checksum && written.checksum !== item.checksum) {
 				conflicts += 1;
 				await context.db
 					.update(syncItems)
@@ -476,14 +434,13 @@ async function runSyncTask(deps: Services, taskId: string): Promise<void> {
 				continue;
 			}
 			completed += 1;
-			await ensureTargetPlacement(
-				context,
-				item.nodeId,
-				target.id,
-				item.objectKey,
-				size,
-				item.checksum,
-			);
+			await objects.ensureTargetPlacement({
+				nodeId: item.nodeId,
+				connectionId: target.id,
+				objectKey: item.objectKey,
+				size: written.size,
+				checksum: item.checksum,
+			});
 			await context.db
 				.update(syncItems)
 				.set({ status: "copied", error: null, updatedAt: new Date() })
@@ -538,73 +495,6 @@ async function runSyncTask(deps: Services, taskId: string): Promise<void> {
 			finishedAt: finalStatus === "paused" ? null : new Date(),
 		})
 		.where(eq(syncTasks.id, task.id));
-}
-
-async function ensureTargetPlacement(
-	context: ApiContext,
-	nodeId: string,
-	connectionId: string,
-	objectKey: string,
-	size: number,
-	checksum: string | null,
-): Promise<void> {
-	const existing = await context.db
-		.select({ id: objectPlacements.id })
-		.from(objectPlacements)
-		.where(
-			and(
-				eq(objectPlacements.nodeId, nodeId),
-				eq(objectPlacements.connectionId, connectionId),
-				eq(objectPlacements.status, "active"),
-			),
-		)
-		.limit(1);
-	if (existing.length) return;
-	const now = new Date();
-	await context.db
-		.insert(objectPlacements)
-		.values({
-			id: newId("plc"),
-			nodeId,
-			connectionId,
-			objectKey,
-			size,
-			checksum,
-			status: "active",
-			createdAt: now,
-			updatedAt: now,
-		})
-		.onConflictDoNothing();
-}
-
-async function runThumbnail(deps: Services, nodeId: string): Promise<void> {
-	const context = systemContext(deps);
-	const node = await getNodeById(context.db, nodeId);
-	if (!node || node.deletedAt || node.type !== "file") return;
-	const mime = node.mimeType ?? "";
-	if (!mime.startsWith("image/") || mime === "image/svg+xml") return;
-	const placement = await placementFor(context, nodeId);
-	if (!placement) return;
-	const adapter = context.storage.adapterFor(placement.connection);
-	const object = await adapter.getObject(placement.placement.objectKey);
-	const thumbDir = join(context.storage.rootDir, ".thumbnails");
-	await mkdir(thumbDir, { recursive: true });
-	const target = join(thumbDir, `${nodeId}.webp`);
-	const temporary = `${target}.tmp-${crypto.randomUUID()}`;
-	try {
-		await pipeline(
-			object.stream,
-			sharp()
-				.rotate()
-				.resize({ width: 320, height: 320, fit: "inside" })
-				.webp({ quality: 78 }),
-			createWriteStream(temporary),
-		);
-		await rename(temporary, target);
-	} catch (error) {
-		await rm(temporary, { force: true }).catch(() => undefined);
-		throw error;
-	}
 }
 
 export async function runTrashCleanup(deps: Services): Promise<void> {
@@ -664,9 +554,13 @@ export function startWorker(deps: Services): Worker {
 				case "sync.run":
 					await runSyncTask(deps, String(job.data.taskId));
 					return;
-				case "thumbnail.generate":
-					await runThumbnail(deps, String(job.data.nodeId));
+				case "thumbnail.generate": {
+					const context = systemContext(deps);
+					await objectModule(context).generateThumbnail(
+						String(job.data.nodeId),
+					);
 					return;
+				}
 				case "cleanup.trash":
 					await runTrashCleanup(deps);
 					return;
