@@ -14,9 +14,10 @@ import {
 } from "@cloudstorage/api/lib/nodes";
 import { generateObjectKey } from "@cloudstorage/storage";
 
+import { resolveDestination } from "./destination";
 import { mapOrpcErrorToResponse, textResponse } from "./errors";
 import { checkWriteLock } from "./lock";
-import { hrefFor, parseDestinationSegments } from "./paths";
+import { hrefFor } from "./paths";
 import type { WebdavProtocolDeps, WebdavRequestContext } from "./ports";
 import { parentForSegments, resolvePath } from "./resolve";
 
@@ -226,6 +227,19 @@ async function handleDelete(input: WriteInput): Promise<Response> {
 	return new Response(null, { status: 204 });
 }
 
+/**
+ * COPY/MOVE 写前顺序（工单 06 固定，无锁场景下结果与迁移前一致）：
+ * 公共写门（只读 403 → 锁存储 500 → 源锁 423，在 handleWebdavWrite）
+ * → Destination 缺失/URL/协议/主机/路径/段校验 400
+ * → 目标锁检查（锁存储 500 / 目标祖先链 423；传入请求的 If 与 Lock-Token，与源锁门一致）
+ * → 源路径解析 404
+ * → 目标父目录/名称校验 409/400
+ * → Overwrite 412
+ * → MOVE 自身 403 / 进自身子树 409
+ * → fileSpace.copy/move。
+ * 目标锁检查放在 Destination 校验之后、所有目标业务判定之前：非法目标先 400；
+ * 合法目标即使不存在、父目录缺失、Overwrite F 或源缺失，也先按 423 拒绝，避免绕开目标上的锁。
+ */
 async function handleCopyOrMove(input: WriteInput): Promise<Response> {
 	const {
 		request,
@@ -237,19 +251,38 @@ async function handleCopyOrMove(input: WriteInput): Promise<Response> {
 		deps,
 	} = input;
 
-	const destinationHeader = request.headers.get("destination");
-	if (!destinationHeader) return textResponse("缺少 Destination", 400);
-	let destinationSegments: string[];
-	try {
-		const url = new URL(destinationHeader, request.url);
-		const parsed = parseDestinationSegments(url.pathname, forwardedPrefix);
-		if (!parsed) return textResponse("Destination 不在 WebDAV 根下", 400);
-		destinationSegments = parsed;
-	} catch {
-		return textResponse("Destination 不合法", 400);
+	const destinationResolution = resolveDestination(
+		request.headers.get("destination"),
+		request,
+		forwardedPrefix,
+	);
+	if (destinationResolution.status !== "ok") {
+		switch (destinationResolution.status) {
+			case "missing":
+				return textResponse("缺少 Destination", 400);
+			case "outside-root":
+				return textResponse("Destination 不在 WebDAV 根下", 400);
+			default:
+				return textResponse("Destination 不合法", 400);
+		}
 	}
-	if (!destinationSegments.length)
-		return textResponse("Destination 不合法", 400);
+	const destinationSegments = destinationResolution.segments;
+
+	// 目标路径锁检查：与源路径公共锁门同源（祖先链含自身与根、If 与 Lock-Token 子串匹配令牌），
+	// 但目标被锁绝不静默放行；锁存储缺失/异常沿用既有 500 文案。
+	const targetGate = await checkWriteLock(deps.lockStore, destinationSegments, {
+		ifHeader: request.headers.get("if") ?? undefined,
+		lockToken: request.headers.get("lock-token") ?? undefined,
+	});
+	if (targetGate.status === "unavailable") {
+		return textResponse(
+			targetGate.cause === "store-missing"
+				? LOCK_STORE_MISSING
+				: LOCK_CHECK_FAILED,
+			500,
+		);
+	}
+	if (targetGate.status === "locked") return textResponse(LOCKED, 423);
 
 	const { node: source } = await resolvePath(context, segments);
 	if (!source) return textResponse("资源不存在", 404);
