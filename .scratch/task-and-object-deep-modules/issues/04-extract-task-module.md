@@ -27,7 +27,7 @@ Status: resolved
   - 进度：初值 5 由 `execute.ts` 的 queued→running 条件更新写入；解析中沿用 `min(95, 5+floor(entries/max(entries,100)*80))`，仅大于上次进度时条件写回；完成 100。
   - 业务失败 vs 基础设施：`ObjectError`、显式业务错误（源缺失、限制、缺默认连接）与 FileSpace 控制面拒绝（`CONTROL_PLANE_REJECTION_CODES`）→ `markFailed`（错误截断 500）并正常返回；数据库等异常通过 `tagInfra` 打标后向上抛出。解压条目写入的 `object_write_failed` 按旧实现作为业务失败记为 failed。
 - `packages/api/src/archives/execute.ts`：按 `task.type` 分流（zip→`executeZipTask`，extract→`executeExtractTask`）；extract 与 zip 共用「仅 queued/running、queued 条件更新 running/progress 5、其他状态原样返回、缺失返回 null」。
-- `apps/server/src/worker.ts`：删除旧 `runExtractTask` 导出、解压常量与相关导入（`unzipper`、`Readable`、names/nodes/storage 中仅解压使用的导入、`archiveTasks`），不保留兼容转发；新增 `archiveTaskModule(context)` 小助手；`handleWorkerJob` 的 `archive.extract` 改为 `archiveTaskModule(systemContext(deps)).execute(taskId)`；保留 `runTrashCleanup` 导出、`new Worker("cloudstorage"` 字面量与 `sync.run`/`runSyncTask` 原样。
+- `apps/server/src/worker.ts`：删除旧 `runExtractTask` 导出、解压常量与相关导入（`unzipper`、`Readable`、names/nodes/storage 中仅解压使用的导入、`archiveTasks`），不保留兼容转发；新增 `archiveTaskModule(context)` 小助手；`handleWorkerJob` 的 `archive.extract` 改为 `archiveTaskModule(systemContext(deps)).execute(taskId)`；保留 `runTrashCleanup` 导出与 `new Worker("cloudstorage"` 字面量；`sync.run`/`runSyncTask` 在 04 分支保持原样，合并 05 后由同步模块接管（见下）。
 - 路由 `packages/api/src/routers/archives.ts` 已由 03 委托模块，本次复核无需改动（create/extract/cancel/retry 全部走模块，无直接任务表写入）。
 - 测试：
   - `apps/server/tests/archive-task-module.test.ts` 增至 45 用例（新增解压 17 用例）：成功解压（嵌套目录/根目录去 `.zip`/内容与 SHA-256/placement 唯一与校验和/resultNodeId/完成态/进度范围与单调）；zip-slip（`../`、`dir/../../`、绝对路径、`:`、`\0`）跳过且合法条目与反斜杠归一化仍解压；`SymbolicLink` 条目跳过（解析流桩注入该类型）；压缩比超限；解压总量超限（ZIP64 本地头声明，不落海量数据）；条目数超限；空 ZIP 仍建根文件夹并完成；根目录同名追加后缀 + 任务名残留 `.zip`；同名文件 keepBoth；running 续跑；源节点/放置缺失与对象读取失败均 failed 不抛；默认连接缺失 failed 不抛；条目边界取消（putObject 首文件写入时取消：仅首文件提交、后续不处理、保持 cancelled/error「用户已取消」/resultNodeId null/进度<100）；最后一个条目期间取消不覆盖 cancelled；业务失败收尾遇并发取消不覆盖 cancelled；已完成/失败/已取消终态不可取消/重试且 execute 原样返回。
@@ -42,6 +42,7 @@ Status: resolved
 - `bun run test -- apps/server/tests/archive-task-module.test.ts apps/server/tests/webdav-worker.test.ts` → 退出码 0，2 文件 56 用例全部通过（archive 45 + worker 11）。
 - `bun run test -- apps/server/tests` → 退出码 0，31 文件 382 用例全部通过（真实 PostgreSQL + 内存存储/队列端口；未启动 BullMQ 或真实 Redis）。
 - `bun run tracker:check --dir task-and-object-deep-modules` → 退出码 0（提交前复核）。
+- 合并 `integration/task-and-object-deep-modules`（tip `8ebbaa0`，含工单 05）到 ticket 分支：仅 `apps/server/src/worker.ts` 冲突，保留 `archive.extract` 归档模块分支、`sync.run` 同步模块分支与双方模块导入，并移除旧解压/旧同步遗留导入（`unzipper`、names/nodes/storage、`archiveTasks`、`getConnection`、`syncItems`/`syncTasks`、`eq`）；合并提交 `2ae3f3b`。合并后复核：`bunx tsc -b packages/api` 与 `cd apps/server && bunx tsc --noEmit` 退出码 0；biome 复检 5 文件退出码 0；`bun run test -- apps/server/tests` → 退出码 0，34 文件 426 用例全部通过。
 - 按契约未在外部工作树运行 `turbo`/`bun run verify`/`build`、E2E 与冒烟；最终归档全链（E2E 05-archive、冒烟）证据在 06 收齐。
 
 ### 偏离、已知限制与交接
@@ -51,5 +52,5 @@ Status: resolved
 - 源节点缺失/已删除时的错误文案来自对象模块（「文件或文件夹不存在」/「资源已删除」）；无活跃放置保持旧文案「ZIP 文件内容不存在」。旧实现只检查放置、不清查源节点；本次按工单「源节点/放置缺失」要求补齐，均记为 failed 且不抛。
 - 解压条目 `writeObject` 失败（`object_write_failed`）沿用旧行为记为业务失败（failed）；zip 结果对象上传失败仍按 03 契约作为基础设施异常上抛。
 - 取消时对当前条目启动 `autodrain` 后立即停止并销毁 parser/源流，不等待整条读完；已创建的根目录与已提交文件保留、`resultNodeId` 不写（与契约 §7 一致）。
-- 解压入口 `executeExtractTask` 仅经归档模块 `execute` 暴露；`runExtractTask` 已删除且无兼容转发。`runSyncTask` 与 `sync.run` 分支未改动，仍留给工单 05。
+- 解压入口 `executeExtractTask` 仅经归档模块 `execute` 暴露；`runExtractTask` 已删除且无兼容转发。04 提交内 `runSyncTask` 与 `sync.run` 分支未改动；合并 05 后 `runSyncTask` 已由 05 删除、`sync.run` 委托 `createSyncTaskModule`。
 - 未修改 `implementation-contract.md`、`biome.json`、`.gitignore`、`e2e-scope` 与其他工单文件。
