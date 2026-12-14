@@ -1,13 +1,14 @@
 import type { ArchiveTaskRow } from "@cloudstorage/db";
 import { and, archiveTasks, eq } from "@cloudstorage/db";
 
+import { executeExtractTask } from "./extract";
 import type { ArchiveTaskModuleDeps } from "./index";
 import { isActiveArchiveStatus, readArchiveTask } from "./state";
 import { executeZipTask } from "./zip";
 
 /**
  * 整任务执行入口：仅 queued/running 进入执行，其余状态原样返回。
- * 当前只有 ZIP 执行在此接入；解压执行由工单 04 迁移，期间 worker 的 archive.extract 仍走旧执行函数。
+ * 按任务类型分流：zip 走 ZIP 归档执行，extract 走解压执行；两者共用 queued→running 与进度初值 5。
  */
 export async function executeArchiveTask(
 	deps: ArchiveTaskModuleDeps,
@@ -16,7 +17,7 @@ export async function executeArchiveTask(
 	const initial = await readArchiveTask(deps.db, taskId);
 	if (!initial) return null;
 	if (!isActiveArchiveStatus(initial.status)) return initial;
-	if (initial.type !== "zip") return initial;
+	if (initial.type !== "zip" && initial.type !== "extract") return initial;
 
 	let current = initial;
 	if (initial.status === "queued") {
@@ -35,5 +36,6 @@ export async function executeArchiveTask(
 		}
 		current = running;
 	}
+	if (current.type === "extract") return executeExtractTask(deps, current);
 	return executeZipTask(deps, current);
 }
