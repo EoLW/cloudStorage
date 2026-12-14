@@ -1,5 +1,4 @@
 import { rm } from "node:fs/promises";
-import { join } from "node:path";
 import type {
 	QueueJobName,
 	QueuePort,
@@ -11,6 +10,7 @@ import {
 	getSmtpSettings,
 	resolveSmtpPassword,
 } from "@cloudstorage/api/lib/settings";
+import { thumbnailPathFor } from "@cloudstorage/api/objects";
 import { createAuth } from "@cloudstorage/auth";
 import { createDb, type Database } from "@cloudstorage/db";
 import {
@@ -69,7 +69,7 @@ export function createStorageService(
 			});
 		},
 		async removeThumbnail(nodeId: string): Promise<void> {
-			await rm(join(rootDir, ".thumbnails", `${nodeId}.webp`), {
+			await rm(thumbnailPathFor(rootDir, nodeId), {
 				force: true,
 			}).catch(() => undefined);
 		},

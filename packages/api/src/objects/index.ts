@@ -57,7 +57,7 @@ export type {
 	ThumbnailResult,
 	ThumbnailSkipReason,
 } from "./thumbnail";
-export { isThumbnailEligible } from "./thumbnail";
+export { isThumbnailEligible, thumbnailPathFor } from "./thumbnail";
 export type {
 	PackZipInput,
 	PackZipProgress,
