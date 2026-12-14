@@ -44,6 +44,7 @@ import {
 	type ThumbnailResult,
 	thumbnailPathFor,
 } from "./thumbnail";
+import { type PackZipInput, packZip } from "./zip";
 
 export {
 	isObjectError,
@@ -57,6 +58,13 @@ export type {
 	ThumbnailSkipReason,
 } from "./thumbnail";
 export { isThumbnailEligible } from "./thumbnail";
+export type {
+	PackZipInput,
+	PackZipProgress,
+	PackZipRoot,
+	PackZipSkipped,
+	PackZipSkippedReason,
+} from "./zip";
 
 export type ObjectModuleDeps = {
 	db: Database;
@@ -103,6 +111,8 @@ export type ObjectModule = {
 		rootIds: string[],
 		options?: SubtreeNodeIdsOptions,
 	): Promise<string[]>;
+	// ZIP 打包（唯一实现）
+	packZip(input: PackZipInput): Promise<Readable>;
 	// 缩略图（资格、路径、生成）
 	isThumbnailEligible(mimeType: string | null | undefined): boolean;
 	thumbnailPath(nodeId: string): string;
@@ -129,6 +139,7 @@ export function createObjectModule(deps: ObjectModuleDeps): ObjectModule {
 		hashStream,
 		collectPathEntries: (rootIds) => collectPathEntries(db, rootIds),
 		collectNodeIds: (rootIds, options) => collectNodeIds(db, rootIds, options),
+		packZip: (input) => packZip(db, storage, input),
 		isThumbnailEligible,
 		thumbnailPath: (nodeId) => thumbnailPathFor(storage.rootDir, nodeId),
 		generateThumbnail: (nodeId) => generateThumbnail(db, storage, nodeId),

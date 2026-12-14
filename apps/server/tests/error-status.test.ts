@@ -34,6 +34,7 @@ import {
 } from "@cloudstorage/db";
 import { sha256Hex } from "@cloudstorage/storage";
 import { ORPCError } from "@orpc/server";
+import unzipper from "unzipper";
 import {
 	afterAll,
 	afterEach,
@@ -116,6 +117,21 @@ const stubAuth = {
 
 async function errorBody(response: Response) {
 	return (await response.json()) as { error: string; message: string };
+}
+
+/** 读取 ZIP 响应：返回按归档顺序排列的条目名与文本内容（目录条 content 为空串）。 */
+async function readZipEntries(response: Response) {
+	const buffer = Buffer.from(await response.arrayBuffer());
+	const directory = await unzipper.Open.buffer(buffer);
+	const entries: { path: string; content: string }[] = [];
+	for (const file of directory.files) {
+		entries.push({
+			path: file.path,
+			content:
+				file.type === "Directory" ? "" : (await file.buffer()).toString("utf8"),
+		});
+	}
+	return entries;
 }
 
 describe("共享领域错误状态表", () => {
@@ -914,6 +930,124 @@ describe("错误状态两入口一致性（真实 PostgreSQL + 内存端口）",
 				"application/zip",
 			);
 			await activeOnly.arrayBuffer();
+		});
+
+		it("ZIP 成功路径：文件夹 ZIP、/data/download 与分享 ZIP 保留根目录条目与命名，缺放置条目跳过", async () => {
+			const folderId = await insertNode({
+				parentId: rootId,
+				name: "打包目录",
+				type: "folder",
+			});
+			const fileA = await insertNode({
+				parentId: folderId,
+				name: "a.txt",
+				type: "file",
+				size: 2,
+			});
+			const objectKeyA = `objects/${fileA}`;
+			await storage
+				.adapterFor(defaultConnection)
+				.putObject(objectKeyA, Buffer.from("aa"));
+			await insertPlacement(fileA, { objectKey: objectKeyA, size: 2 });
+			const nestedFolderId = await insertNode({
+				parentId: folderId,
+				name: "子目录",
+				type: "folder",
+			});
+			const nestedFile = await insertNode({
+				parentId: nestedFolderId,
+				name: "b.txt",
+				type: "file",
+				size: 2,
+			});
+			const objectKeyB = `objects/${nestedFile}`;
+			await storage
+				.adapterFor(defaultConnection)
+				.putObject(objectKeyB, Buffer.from("bb"));
+			await insertPlacement(nestedFile, { objectKey: objectKeyB, size: 2 });
+			// 无活跃放置的文件条目跳过且不进入 ZIP，其余内容仍完成打包。
+			const orphanId = await insertNode({
+				parentId: folderId,
+				name: "缺放置.txt",
+				type: "file",
+			});
+			const expectedEntries = [
+				{ path: "打包目录/", content: "" },
+				{ path: "打包目录/a.txt", content: "aa" },
+				{ path: "打包目录/子目录/b.txt", content: "bb" },
+			];
+
+			const folderRes = await dataRequest(`/data/folders/${folderId}/zip`);
+			expect(folderRes.status).toBe(200);
+			expect(folderRes.headers.get("content-type")).toContain(
+				"application/zip",
+			);
+			expect(folderRes.headers.get("content-disposition")).toContain(
+				encodeURIComponent("打包目录.zip"),
+			);
+			expect(await readZipEntries(folderRes)).toEqual(expectedEntries);
+
+			const downloadRes = await dataRequest(
+				`/data/download?ids=${folderId},${orphanId}`,
+			);
+			expect(downloadRes.status).toBe(200);
+			expect(downloadRes.headers.get("content-type")).toContain(
+				"application/zip",
+			);
+			expect(downloadRes.headers.get("content-disposition")).toContain(
+				"download.zip",
+			);
+			expect(await readZipEntries(downloadRes)).toEqual(expectedEntries);
+
+			const share = await insertShare(folderId);
+			const shareRes = await dataRequest(
+				`/data/shares/${share.token}/zip?nodeId=${folderId}`,
+			);
+			expect(shareRes.status).toBe(200);
+			expect(shareRes.headers.get("content-type")).toContain("application/zip");
+			expect(shareRes.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+			expect(shareRes.headers.get("content-disposition")).toContain(
+				encodeURIComponent("打包目录.zip"),
+			);
+			expect(await readZipEntries(shareRes)).toEqual(expectedEntries);
+		});
+
+		it("ZIP 读取失败：文件夹 ZIP、/data/download 与分享 ZIP 返回 500 JSON 且不泄漏内部细节", async () => {
+			const folderId = await insertNode({
+				parentId: rootId,
+				name: "读取故障目录",
+				type: "folder",
+			});
+			const fileId = await insertNode({
+				parentId: folderId,
+				name: "坏文件.txt",
+				type: "file",
+				size: 5,
+			});
+			const objectKey = `objects/${fileId}`;
+			await storage
+				.adapterFor(defaultConnection)
+				.putObject(objectKey, Buffer.from("hello"));
+			await insertPlacement(fileId, { objectKey, size: 5 });
+			const share = await insertShare(folderId);
+			failStorageRead = true;
+
+			const responses = await Promise.all([
+				dataRequest(`/data/folders/${folderId}/zip`),
+				dataRequest(`/data/download?ids=${folderId}`),
+				dataRequest(`/data/shares/${share.token}/zip?nodeId=${folderId}`),
+			]);
+			for (const res of responses) {
+				expect(res.status).toBe(500);
+				expect(res.headers.get("content-type")).toContain("application/json");
+				const body = await errorBody(res);
+				expect(body).toEqual({
+					error: "INTERNAL_SERVER_ERROR",
+					message: "服务器处理请求失败",
+				});
+				expect(JSON.stringify(body)).not.toContain("simulated");
+				expect(JSON.stringify(body)).not.toContain("storage adapter");
+			}
 		});
 
 		it("缩略图：软删节点 410、缺失 404 既有文案、活跃节点 200", async () => {

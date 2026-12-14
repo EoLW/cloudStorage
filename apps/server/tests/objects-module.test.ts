@@ -32,6 +32,7 @@ import type {
 	StorageAdapter,
 } from "@cloudstorage/storage";
 import sharp from "sharp";
+import unzipper from "unzipper";
 import {
 	afterAll,
 	afterEach,
@@ -210,6 +211,42 @@ describe("object module", () => {
 			chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
 		}
 		return Buffer.concat(chunks).toString("utf8");
+	}
+
+	async function readZipEntries(
+		stream: Readable,
+	): Promise<{ path: string; content: string }[]> {
+		const chunks: Buffer[] = [];
+		for await (const chunk of stream) {
+			chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+		}
+		const directory = await unzipper.Open.buffer(Buffer.concat(chunks));
+		const entries: { path: string; content: string }[] = [];
+		for (const file of directory.files) {
+			entries.push({
+				path: file.path,
+				content:
+					file.type === "Directory"
+						? ""
+						: (await file.buffer()).toString("utf8"),
+			});
+		}
+		return entries;
+	}
+
+	/** 读完返回流：要么拿到完整字节，要么拿到流中途发出的错误，用于断言中止场景。 */
+	async function readZipOutcome(
+		stream: Readable,
+	): Promise<{ buffer: Buffer; error: unknown }> {
+		const chunks: Buffer[] = [];
+		try {
+			for await (const chunk of stream) {
+				chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+			}
+			return { buffer: Buffer.concat(chunks), error: null };
+		} catch (error) {
+			return { buffer: Buffer.concat(chunks), error };
+		}
 	}
 
 	function createBrokenStorage(failures: {
@@ -927,6 +964,479 @@ describe("object module", () => {
 			const active = rows.filter((row) => row.status === "active");
 			expect(active).toHaveLength(1);
 			expect(active[0]?.objectKey).toBe("objects/new");
+		});
+	});
+
+	describe("ZIP 打包", () => {
+		function createStreamFailingStorage(failKey: string): StorageService {
+			return {
+				...storage,
+				adapterFor(target) {
+					const inner = storage.adapterFor(target);
+					return {
+						...inner,
+						async getObject(
+							key: string,
+							range?: ObjectRange,
+						): Promise<GetObjectResult> {
+							if (key !== failKey) return inner.getObject(key, range);
+							const base = await inner.getObject(key, range);
+							let emitted = false;
+							const stream = new Readable({
+								read() {
+									if (emitted) return;
+									emitted = true;
+									this.push(Buffer.from("partial"));
+									this.destroy(new Error("simulated stream read failure"));
+								},
+							});
+							return { ...base, stream };
+						},
+						statObject: inner.statObject.bind(inner),
+					};
+				},
+			};
+		}
+
+		async function addStoredFile(
+			input: { parentId?: string | null; name: string },
+			content: string,
+		): Promise<DriveNodeRow> {
+			const node = await insertNode({
+				parentId: input.parentId ?? null,
+				type: "file",
+				name: input.name,
+				size: Buffer.byteLength(content),
+			});
+			const objectKey = `objects/zip-${node.id}`;
+			await insertPlacement(node.id, {
+				objectKey,
+				size: Buffer.byteLength(content),
+			});
+			await putObject(objectKey, content);
+			return node;
+		}
+
+		it("归档形态：根文件夹不写目录条，文件路径为 <rootName>/...，根文件用根显示名", async () => {
+			const folderA = await insertNode({ type: "folder", name: "FolderA" });
+			await addStoredFile({ parentId: folderA.id, name: "a.txt" }, "a-content");
+			const sub = await insertNode({
+				parentId: folderA.id,
+				type: "folder",
+				name: "Sub",
+			});
+			await addStoredFile({ parentId: sub.id, name: "b.txt" }, "b-content");
+			const folderB = await insertNode({ type: "folder", name: "FolderB" });
+			await addStoredFile({ parentId: folderB.id, name: "c.txt" }, "c-content");
+			const rootFile = await addStoredFile({ name: "top.txt" }, "root-content");
+
+			const entries = await readZipEntries(
+				await module.packZip({
+					roots: [
+						{ id: folderA.id, name: "A-alias" },
+						{ id: rootFile.id, name: "renamed.txt" },
+						{ id: folderB.id, name: "FolderB" },
+					],
+				}),
+			);
+			expect(entries).toEqual([
+				{ path: "A-alias/a.txt", content: "a-content" },
+				{ path: "A-alias/Sub/b.txt", content: "b-content" },
+				{ path: "renamed.txt", content: "root-content" },
+				{ path: "FolderB/c.txt", content: "c-content" },
+			]);
+		});
+
+		it("数据面形态：文件夹根目录条按根顺序先于文件条，根文件不写目录条；空文件夹仍写目录条", async () => {
+			const folderA = await insertNode({ type: "folder", name: "FolderA" });
+			await addStoredFile({ parentId: folderA.id, name: "a.txt" }, "a-content");
+			const folderB = await insertNode({ type: "folder", name: "FolderB" });
+			await addStoredFile({ parentId: folderB.id, name: "b.txt" }, "b-content");
+			const emptyFolder = await insertNode({ type: "folder", name: "Empty" });
+			const rootFile = await addStoredFile({ name: "top.txt" }, "root-content");
+			let continueCalls = 0;
+
+			const entries = await readZipEntries(
+				await module.packZip({
+					roots: [
+						{ id: folderA.id, name: "A", includeDirectoryEntry: true },
+						{ id: rootFile.id, name: "top.txt", includeDirectoryEntry: true },
+						{ id: folderB.id, name: "B", includeDirectoryEntry: true },
+						{ id: emptyFolder.id, name: "Empty", includeDirectoryEntry: true },
+					],
+					shouldContinue: () => {
+						continueCalls += 1;
+						return true;
+					},
+				}),
+			);
+			expect(entries).toEqual([
+				{ path: "A/", content: "" },
+				{ path: "B/", content: "" },
+				{ path: "Empty/", content: "" },
+				{ path: "A/a.txt", content: "a-content" },
+				{ path: "top.txt", content: "root-content" },
+				{ path: "B/b.txt", content: "b-content" },
+			]);
+			// 目录条 3 个 + 文件条 3 个，每个条目边界调用一次。
+			expect(continueCalls).toBe(6);
+		});
+
+		it("空根与空文件夹：归档形态不写空目录条，空 roots 产出合法空 ZIP；省略根名用节点名", async () => {
+			const emptyFolder = await insertNode({ type: "folder", name: "Empty" });
+			const entries = await readZipEntries(
+				await module.packZip({ roots: [{ id: emptyFolder.id }] }),
+			);
+			expect(entries).toEqual([]);
+
+			const namedFolder = await insertNode({ type: "folder", name: "Named" });
+			await addStoredFile(
+				{ parentId: namedFolder.id, name: "x.txt" },
+				"x-content",
+			);
+			const namedEntries = await readZipEntries(
+				await module.packZip({ roots: [{ id: namedFolder.id }] }),
+			);
+			expect(namedEntries).toEqual([
+				{ path: "Named/x.txt", content: "x-content" },
+			]);
+
+			const rootFile = await addStoredFile(
+				{ name: "solo.txt" },
+				"solo-content",
+			);
+			const fileEntries = await readZipEntries(
+				await module.packZip({ roots: [{ id: rootFile.id }] }),
+			);
+			expect(fileEntries).toEqual([
+				{ path: "solo.txt", content: "solo-content" },
+			]);
+
+			const emptyZip = await readZipEntries(
+				await module.packZip({ roots: [] }),
+			);
+			expect(emptyZip).toEqual([]);
+		});
+
+		it("根名省略与缺失：onSkipped.path 回退到节点名或 id", async () => {
+			const missingId = `node_missing_${randomUUID()}`;
+			const deleted = await insertNode({
+				type: "file",
+				name: "deleted-name.txt",
+				deletedAt: new Date(),
+			});
+			const skipped: {
+				id: string | null;
+				path: string | null;
+				reason: string;
+			}[] = [];
+			const outcome = await readZipOutcome(
+				await module.packZip({
+					roots: [{ id: missingId }, { id: deleted.id }],
+					onSkipped: (entry) => {
+						skipped.push(entry);
+					},
+				}),
+			);
+			expect(outcome.error).toBeNull();
+			expect(skipped).toEqual([
+				{ id: missingId, path: missingId, reason: "node_missing" },
+				{ id: deleted.id, path: "deleted-name.txt", reason: "deleted" },
+			]);
+			const parsed = await unzipper.Open.buffer(outcome.buffer);
+			expect(parsed.files).toEqual([]);
+		});
+
+		it("跳过：根缺失/已删、已删子节点不下钻、无活跃放置；跳过项计入 total/processed 且先于 onProgress", async () => {
+			const folder = await insertNode({ type: "folder", name: "Root" });
+			await addStoredFile(
+				{ parentId: folder.id, name: "ok.txt" },
+				"ok-content",
+			);
+			await insertNode({
+				parentId: folder.id,
+				type: "file",
+				name: "orphan.txt",
+			});
+			const deletedFile = await insertNode({
+				parentId: folder.id,
+				type: "file",
+				name: "gone.txt",
+				deletedAt: new Date(),
+			});
+			const goneFolder = await insertNode({
+				parentId: folder.id,
+				type: "folder",
+				name: "Gone",
+				deletedAt: new Date(),
+			});
+			// 已删除文件夹下仍活跃的子节点既不应入包，也不应被下钻或回调。
+			const hidden = await insertNode({
+				parentId: goneFolder.id,
+				type: "file",
+				name: "hidden.txt",
+			});
+			const deletedRoot = await insertNode({
+				type: "folder",
+				name: "DeletedRoot",
+				deletedAt: new Date(),
+			});
+			const missingId = `node_missing_${randomUUID()}`;
+
+			const events: { type: "skipped" | "progress"; value: unknown }[] = [];
+			const skipped: {
+				id: string | null;
+				path: string | null;
+				reason: string;
+			}[] = [];
+			const progress: { processed: number; total: number; path: string }[] = [];
+			const entries = await readZipEntries(
+				await module.packZip({
+					roots: [
+						{ id: missingId, name: "Missing" },
+						{ id: deletedRoot.id, name: "DeletedRoot" },
+						{ id: folder.id, name: "Root" },
+					],
+					onSkipped: (entry) => {
+						events.push({ type: "skipped", value: entry });
+						skipped.push(entry);
+					},
+					onProgress: (event) => {
+						events.push({ type: "progress", value: event });
+						progress.push(event);
+					},
+				}),
+			);
+
+			expect(entries).toEqual([{ path: "Root/ok.txt", content: "ok-content" }]);
+			expect(skipped).toHaveLength(5);
+			expect(skipped).toEqual(
+				expect.arrayContaining([
+					{ id: missingId, path: "Missing", reason: "node_missing" },
+					{ id: deletedRoot.id, path: "DeletedRoot", reason: "deleted" },
+					{
+						id: deletedFile.id,
+						path: "Root/gone.txt",
+						reason: "deleted",
+					},
+					{
+						id: goneFolder.id,
+						path: "Root/Gone",
+						reason: "deleted",
+					},
+					{
+						id: expect.any(String),
+						path: "Root/orphan.txt",
+						reason: "placement_missing",
+					},
+				]),
+			);
+			expect(skipped.some((entry) => entry.id === hidden.id)).toBe(false);
+			// 跳过项计入 total/processed：1 个入包文件 + 5 个跳过项。
+			expect(progress).toEqual([
+				{ processed: 6, total: 6, path: "Root/ok.txt" },
+			]);
+			// 所有跳过回调都在收集阶段、先于 onProgress。
+			const firstProgressIndex = events.findIndex(
+				(event) => event.type === "progress",
+			);
+			expect(firstProgressIndex).toBeGreaterThan(-1);
+			expect(
+				events.slice(0, firstProgressIndex).every((e) => e.type === "skipped"),
+			).toBe(true);
+			expect(
+				events.slice(firstProgressIndex).every((e) => e.type === "progress"),
+			).toBe(true);
+		});
+
+		it("预检：对象不存在或 stat 失败直接 reject object_read_failed，不返回流、不调用 onProgress", async () => {
+			const missingObject = await insertNode({
+				type: "file",
+				name: "missing-object.txt",
+			});
+			await insertPlacement(missingObject.id, {
+				objectKey: "objects/zip-absent",
+			});
+			let progressCalls = 0;
+			const missingError = await captureError(
+				module.packZip({
+					roots: [{ id: missingObject.id }],
+					onProgress: () => {
+						progressCalls += 1;
+					},
+				}),
+			);
+			expect(isObjectError(missingError)).toBe(true);
+			expect((missingError as { code: string }).code).toBe(
+				"object_read_failed",
+			);
+			expect(progressCalls).toBe(0);
+
+			const stored = await addStoredFile(
+				{ name: "broken-stat.txt" },
+				"payload",
+			);
+			const statBroken = createObjectModule({
+				db,
+				storage: createBrokenStorage({ stat: true }),
+			});
+			const statError = await captureError(
+				statBroken.packZip({
+					roots: [{ id: stored.id }],
+					onProgress: () => {
+						progressCalls += 1;
+					},
+				}),
+			);
+			expect(isObjectError(statError)).toBe(true);
+			expect((statError as { code: string }).code).toBe("object_read_failed");
+			expect(progressCalls).toBe(0);
+		});
+
+		it("读取失败：getObject 流中途失败中止归档并让返回流以 object_read_failed 报错，不静默跳过", async () => {
+			const folder = await insertNode({ type: "folder", name: "Root" });
+			await addStoredFile({ parentId: folder.id, name: "a.txt" }, "a-content");
+			const failFile = await addStoredFile(
+				{ parentId: folder.id, name: "b.txt" },
+				"b-content",
+			);
+			await addStoredFile({ parentId: folder.id, name: "c.txt" }, "c-content");
+			const failingModule = createObjectModule({
+				db,
+				storage: createStreamFailingStorage(`objects/zip-${failFile.id}`),
+			});
+			const progress: { processed: number; total: number; path: string }[] = [];
+			const outcome = await readZipOutcome(
+				await failingModule.packZip({
+					roots: [{ id: folder.id }],
+					onProgress: (event) => {
+						progress.push(event);
+					},
+				}),
+			);
+			expect(isObjectError(outcome.error)).toBe(true);
+			expect((outcome.error as { code: string }).code).toBe(
+				"object_read_failed",
+			);
+			expect(progress).toEqual([
+				{ processed: 1, total: 3, path: "Root/a.txt" },
+			]);
+			// 中止后不产出完整 ZIP：要么无法解析，要么缺少后续条目。
+			const parsed = await unzipper.Open.buffer(outcome.buffer).catch(
+				() => null,
+			);
+			if (parsed) {
+				expect(parsed.files.map((file) => file.path)).not.toContain(
+					"Root/c.txt",
+				);
+			}
+		});
+
+		it("读取失败：getObject 调用本身失败也让返回流报错", async () => {
+			const file = await addStoredFile({ name: "broken.txt" }, "payload");
+			const brokenModule = createObjectModule({
+				db,
+				storage: createBrokenStorage({ get: true }),
+			});
+			const outcome = await readZipOutcome(
+				await brokenModule.packZip({ roots: [{ id: file.id }] }),
+			);
+			expect(isObjectError(outcome.error)).toBe(true);
+			expect((outcome.error as { code: string }).code).toBe(
+				"object_read_failed",
+			);
+		});
+
+		it("shouldContinue：含目录条的每个条目边界调用；返回 false 时流以 pack_aborted 报错且不产出完整 ZIP", async () => {
+			const folder = await insertNode({ type: "folder", name: "Root" });
+			await addStoredFile({ parentId: folder.id, name: "a.txt" }, "a-content");
+			await addStoredFile({ parentId: folder.id, name: "b.txt" }, "b-content");
+			let calls = 0;
+			const progress: { processed: number; total: number; path: string }[] = [];
+			const outcome = await readZipOutcome(
+				await module.packZip({
+					roots: [{ id: folder.id, name: "Root", includeDirectoryEntry: true }],
+					shouldContinue: () => {
+						calls += 1;
+						return calls <= 2;
+					},
+					onProgress: (event) => {
+						progress.push(event);
+					},
+				}),
+			);
+			// 边界：目录条、a.txt、b.txt 各一次；b.txt 前中止。
+			expect(calls).toBe(3);
+			expect(isObjectError(outcome.error)).toBe(true);
+			expect((outcome.error as { code: string }).code).toBe("pack_aborted");
+			expect(progress).toEqual([
+				{ processed: 1, total: 2, path: "Root/a.txt" },
+			]);
+			const parsed = await unzipper.Open.buffer(outcome.buffer).catch(
+				() => null,
+			);
+			if (parsed) {
+				expect(parsed.files.map((file) => file.path)).not.toContain(
+					"Root/b.txt",
+				);
+			}
+
+			// 首个边界即返回 false：不写任何条目、不调用 onProgress。
+			let firstCalls = 0;
+			const firstProgress: unknown[] = [];
+			const firstOutcome = await readZipOutcome(
+				await module.packZip({
+					roots: [{ id: folder.id, name: "Root", includeDirectoryEntry: true }],
+					shouldContinue: () => {
+						firstCalls += 1;
+						return false;
+					},
+					onProgress: (event) => {
+						firstProgress.push(event);
+					},
+				}),
+			);
+			expect(firstCalls).toBe(1);
+			expect(isObjectError(firstOutcome.error)).toBe(true);
+			expect((firstOutcome.error as { code: string }).code).toBe(
+				"pack_aborted",
+			);
+			expect(firstProgress).toEqual([]);
+		});
+
+		it("重复根与重复条目保持旧行为：不跨根去重", async () => {
+			const folder = await insertNode({ type: "folder", name: "Dup" });
+			await addStoredFile({ parentId: folder.id, name: "a.txt" }, "a-content");
+			const rootFile = await addStoredFile(
+				{ name: "solo.txt" },
+				"solo-content",
+			);
+			const entries = await readZipEntries(
+				await module.packZip({
+					roots: [
+						{ id: folder.id, name: "Dup", includeDirectoryEntry: true },
+						{ id: folder.id, name: "Dup", includeDirectoryEntry: true },
+					],
+				}),
+			);
+			expect(entries).toEqual([
+				{ path: "Dup/", content: "" },
+				{ path: "Dup/", content: "" },
+				{ path: "Dup/a.txt", content: "a-content" },
+				{ path: "Dup/a.txt", content: "a-content" },
+			]);
+			const fileEntries = await readZipEntries(
+				await module.packZip({
+					roots: [
+						{ id: rootFile.id, name: "first.txt" },
+						{ id: rootFile.id, name: "second.txt" },
+					],
+				}),
+			);
+			expect(fileEntries).toEqual([
+				{ path: "first.txt", content: "solo-content" },
+				{ path: "second.txt", content: "solo-content" },
+			]);
 		});
 	});
 });
