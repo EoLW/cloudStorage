@@ -3,6 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { Duplex, PassThrough } from "node:stream";
+import { deflateRawSync } from "node:zlib";
 
 import {
 	type ArchiveTaskModule,
@@ -11,6 +13,7 @@ import {
 import type { StorageService } from "@cloudstorage/api/context";
 import {
 	type ArchiveTaskRow,
+	and,
 	archiveTasks,
 	createDb,
 	type Database,
@@ -18,6 +21,7 @@ import {
 	driveNodes,
 	eq,
 	inArray,
+	isNull,
 	objectPlacements,
 	type StorageConnectionRow,
 	storageConnections,
@@ -31,7 +35,8 @@ import type {
 	ObjectStat,
 	StorageAdapter,
 } from "@cloudstorage/storage";
-import unzipper from "unzipper";
+import { ZipArchive } from "archiver";
+import unzipper, { type Entry } from "unzipper";
 import {
 	afterAll,
 	afterEach,
@@ -478,6 +483,235 @@ describe("archive task module", () => {
 			.from(driveNodes)
 			.where(eq(driveNodes.parentId, rootId));
 		return rows.find((row) => row.name === name) ?? null;
+	}
+
+	async function childrenOf(parentId: string): Promise<DriveNodeRow[]> {
+		return db
+			.select()
+			.from(driveNodes)
+			.where(
+				and(eq(driveNodes.parentId, parentId), isNull(driveNodes.deletedAt)),
+			);
+	}
+
+	async function childNamed(
+		parentId: string,
+		name: string,
+	): Promise<DriveNodeRow | null> {
+		const rows = await childrenOf(parentId);
+		return rows.find((row) => row.name === name) ?? null;
+	}
+
+	async function activePlacementsOf(nodeId: string) {
+		return db
+			.select()
+			.from(objectPlacements)
+			.where(
+				and(
+					eq(objectPlacements.nodeId, nodeId),
+					eq(objectPlacements.status, "active"),
+				),
+			);
+	}
+
+	async function createStoredZip(
+		name: string,
+		bytes: Buffer,
+		parentId: string | null = rootId,
+	): Promise<DriveNodeRow> {
+		const node = await insertNode({
+			parentId,
+			name,
+			type: "file",
+			mimeType: "application/zip",
+			size: bytes.length,
+		});
+		await storeObject(node, bytes);
+		return node;
+	}
+
+	/** 构造真实 ZIP 字节：archiver 用于正常条目、目录、符号链接与压缩比场景。 */
+	async function buildZip(
+		entries: {
+			name: string;
+			content?: Buffer | string;
+			type?: "file" | "directory" | "symlink";
+			target?: string;
+		}[],
+	): Promise<Buffer> {
+		const archive = new ZipArchive({ zlib: { level: 6 } });
+		const chunks: Buffer[] = [];
+		archive.on("data", (chunk: Buffer) => {
+			chunks.push(chunk);
+		});
+		const done = new Promise<void>((resolveDone, rejectDone) => {
+			archive.on("end", () => resolveDone());
+			archive.on("error", rejectDone);
+		});
+		for (const entry of entries) {
+			if (entry.type === "directory") {
+				archive.append(Buffer.alloc(0), { name: entry.name });
+			} else if (entry.type === "symlink") {
+				archive.symlink(entry.name, entry.target ?? "");
+			} else {
+				archive.append(
+					Buffer.isBuffer(entry.content)
+						? entry.content
+						: Buffer.from(entry.content ?? "", "utf8"),
+					{ name: entry.name },
+				);
+			}
+		}
+		await archive.finalize();
+		await done;
+		return Buffer.concat(chunks);
+	}
+
+	function crc32(buffer: Buffer): number {
+		let crc = 0xffffffff;
+		for (const byte of buffer) {
+			crc ^= byte;
+			for (let bit = 0; bit < 8; bit += 1) {
+				crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+			}
+		}
+		return (crc ^ 0xffffffff) >>> 0;
+	}
+
+	/**
+	 * 手工构造 store 方式 ZIP 字节：archiver 会清洗 ../ 与绝对路径，zip-slip 用例需要原始条目名。
+	 */
+	function buildRawZip(
+		entries: {
+			name: string;
+			content?: Buffer | string;
+			method?: 0 | 8;
+			/** ZIP64 本地头声明超大未压缩大小：用于触发解压总量上限，不真正写入海量数据。 */
+			zip64UncompressedSize?: number;
+		}[],
+	): Buffer {
+		const locals: Buffer[] = [];
+		const centrals: Buffer[] = [];
+		let offset = 0;
+		for (const entry of entries) {
+			const name = Buffer.from(entry.name, "utf8");
+			const data = Buffer.isBuffer(entry.content)
+				? entry.content
+				: Buffer.from(entry.content ?? "", "utf8");
+			const method = entry.method ?? 0;
+			// store 直接用原数据；deflate 用 raw deflate，并把真实大小写进本地头（无 data descriptor）。
+			const payload = method === 8 ? deflateRawSync(data) : data;
+			const checksum = crc32(data);
+			const extra =
+				entry.zip64UncompressedSize !== undefined
+					? (() => {
+							const header = Buffer.alloc(12);
+							header.writeUInt16LE(0x0001, 0);
+							header.writeUInt16LE(8, 2);
+							header.writeBigUInt64LE(
+								BigInt(entry.zip64UncompressedSize ?? 0),
+								4,
+							);
+							return header;
+						})()
+					: Buffer.alloc(0);
+			const declaredUncompressed =
+				entry.zip64UncompressedSize !== undefined ? 0xffffffff : data.length;
+			const local = Buffer.alloc(30);
+			local.writeUInt32LE(0x04034b50, 0);
+			local.writeUInt16LE(20, 4);
+			local.writeUInt16LE(0x0800, 6);
+			local.writeUInt16LE(method, 8);
+			local.writeUInt16LE(0, 10);
+			local.writeUInt16LE(0, 12);
+			local.writeUInt32LE(checksum, 14);
+			local.writeUInt32LE(payload.length, 18);
+			local.writeUInt32LE(declaredUncompressed, 22);
+			local.writeUInt16LE(name.length, 26);
+			local.writeUInt16LE(extra.length, 28);
+			locals.push(local, name, extra, payload);
+			const central = Buffer.alloc(46);
+			central.writeUInt32LE(0x02014b50, 0);
+			central.writeUInt16LE(0x031e, 4);
+			central.writeUInt16LE(20, 6);
+			central.writeUInt16LE(0x0800, 8);
+			central.writeUInt16LE(method, 10);
+			central.writeUInt16LE(0, 12);
+			central.writeUInt16LE(0, 14);
+			central.writeUInt32LE(checksum, 16);
+			central.writeUInt32LE(payload.length, 20);
+			central.writeUInt32LE(declaredUncompressed, 24);
+			central.writeUInt16LE(name.length, 28);
+			central.writeUInt16LE(extra.length, 30);
+			central.writeUInt16LE(0, 32);
+			central.writeUInt16LE(0, 34);
+			central.writeUInt16LE(0, 36);
+			central.writeUInt32LE(0, 38);
+			central.writeUInt32LE(offset, 42);
+			centrals.push(central, name, extra);
+			offset += local.length + name.length + extra.length + payload.length;
+		}
+		const directory = Buffer.concat(centrals);
+		const eocd = Buffer.alloc(22);
+		eocd.writeUInt32LE(0x06054b50, 0);
+		eocd.writeUInt16LE(0, 4);
+		eocd.writeUInt16LE(0, 6);
+		eocd.writeUInt16LE(entries.length, 8);
+		eocd.writeUInt16LE(entries.length, 10);
+		eocd.writeUInt32LE(directory.length, 12);
+		eocd.writeUInt32LE(offset, 16);
+		eocd.writeUInt16LE(0, 20);
+		return Buffer.concat([...locals, directory, eocd]);
+	}
+
+	function makeFakeEntry(input: {
+		path: string;
+		type: "File" | "Directory" | "SymbolicLink";
+		content?: string;
+	}): Entry {
+		const entry = new PassThrough();
+		const payload = input.content ?? "";
+		const fake = entry as PassThrough & {
+			autodrain: () => PassThrough & { promise: () => Promise<void> };
+			path: string;
+			type: string;
+			vars: Entry["vars"];
+			extra: Entry["extra"];
+			props: Entry["props"];
+		};
+		fake.path = input.path;
+		fake.type = input.type;
+		fake.vars = {
+			compressedSize: Buffer.byteLength(payload),
+			uncompressedSize: Buffer.byteLength(payload),
+		} as unknown as Entry["vars"];
+		fake.autodrain = () => {
+			const draining = entry.pipe(new PassThrough()) as PassThrough & {
+				promise: () => Promise<void>;
+			};
+			draining.promise = async () => undefined;
+			return draining;
+		};
+		entry.end(input.type === "File" ? Buffer.from(payload, "utf8") : undefined);
+		return fake as unknown as Entry;
+	}
+
+	function createFakeParseStream(entries: Entry[]): Duplex {
+		let index = 0;
+		return new Duplex({
+			objectMode: true,
+			read() {
+				if (index < entries.length) {
+					this.push(entries[index]);
+					index += 1;
+				} else {
+					this.push(null);
+				}
+			},
+			write(_chunk, _encoding, callback) {
+				callback();
+			},
+		});
 	}
 
 	describe("创建归档任务", () => {
@@ -1544,6 +1778,798 @@ describe("archive task module", () => {
 			expect(row.finishedAt).toBeNull();
 			expect(row.progress).toBe(90);
 			expect(await resultNodeNamed("infra.zip")).toBeNull();
+			expect(queue.jobs).toHaveLength(0);
+		});
+	});
+
+	describe("执行解压任务", () => {
+		it("执行解压任务：嵌套目录、根目录命名、内容/哈希/放置与完成态", async () => {
+			const zip = await buildZip([
+				{ name: "root.txt", content: "root-content" },
+				{ name: "nested/hello.txt", content: "hello world" },
+				{ name: "nested/deep/data.json", content: '{"ok":true}' },
+				{ name: "emptydir/", type: "directory" },
+			]);
+			const source = await createStoredZip("bundle.zip", zip);
+			const task = await insertArchiveTask({
+				type: "extract",
+				name: "bundle.zip",
+				sourceNodeId: source.id,
+				parentId: rootId,
+			});
+			const progressSnapshots: number[] = [];
+			const wrapped = wrapStorage(storage, {
+				putObject: async (key, body, options, inner) => {
+					const rows = await db
+						.select({ progress: archiveTasks.progress })
+						.from(archiveTasks)
+						.where(eq(archiveTasks.id, task.id))
+						.limit(1);
+					if (rows[0]) progressSnapshots.push(rows[0].progress);
+					return inner.putObject(key, body, options);
+				},
+			});
+			const exec = createArchiveTaskModule({
+				db,
+				storage: wrapped,
+				queue,
+				now: clock.now,
+			});
+
+			const result = await exec.execute(task.id);
+
+			expect(result).toMatchObject({
+				id: task.id,
+				status: "completed",
+				progress: 100,
+				error: null,
+			});
+			expect(result?.resultNodeId).toBeTruthy();
+			expect(result?.finishedAt?.toISOString()).toBe(clock.now().toISOString());
+			expect(result?.updatedAt.toISOString()).toBe(clock.now().toISOString());
+
+			// 进度范围 [5,95] 内单调递增，最终完成为 100（3 个文件条目各写一次对象）。
+			expect(progressSnapshots).toHaveLength(3);
+			expect(
+				progressSnapshots.every((value) => value >= 5 && value <= 95),
+			).toBe(true);
+			for (let i = 1; i < progressSnapshots.length; i += 1) {
+				expect(progressSnapshots[i] ?? 0).toBeGreaterThanOrEqual(
+					progressSnapshots[i - 1] ?? 0,
+				);
+			}
+			expect(progressSnapshots.at(-1) ?? 0).toBeGreaterThan(5);
+
+			const rootFolder = await childNamed(rootId, "bundle");
+			expect(rootFolder).toMatchObject({
+				id: result?.resultNodeId,
+				type: "folder",
+				parentId: rootId,
+			});
+			const rootTxt = await childNamed(rootFolder?.id ?? "", "root.txt");
+			const expectedChecksum = createHash("sha256")
+				.update("root-content")
+				.digest("hex");
+			expect(rootTxt).toMatchObject({
+				type: "file",
+				mimeType: "text/plain",
+				extension: "txt",
+				parentId: rootFolder?.id,
+				size: Buffer.byteLength("root-content"),
+				checksum: expectedChecksum,
+			});
+			const rootPlacements = await activePlacementsOf(rootTxt?.id ?? "");
+			expect(rootPlacements).toHaveLength(1);
+			expect(rootPlacements[0]).toMatchObject({
+				connectionId: defaultConnection.id,
+				status: "active",
+				size: Buffer.byteLength("root-content"),
+				checksum: expectedChecksum,
+			});
+			expect(
+				storage
+					.readObject(defaultConnection.id, rootPlacements[0]?.objectKey ?? "")
+					?.toString("utf8"),
+			).toBe("root-content");
+
+			const nested = await childNamed(rootFolder?.id ?? "", "nested");
+			expect(nested?.type).toBe("folder");
+			const hello = await childNamed(nested?.id ?? "", "hello.txt");
+			expect(hello).toMatchObject({
+				type: "file",
+				mimeType: "text/plain",
+				extension: "txt",
+				size: Buffer.byteLength("hello world"),
+				checksum: createHash("sha256").update("hello world").digest("hex"),
+			});
+			const deep = await childNamed(nested?.id ?? "", "deep");
+			expect(deep?.type).toBe("folder");
+			const dataJson = await childNamed(deep?.id ?? "", "data.json");
+			expect(dataJson).toMatchObject({
+				type: "file",
+				mimeType: "application/json",
+				extension: "json",
+			});
+			const dataPlacement = (await activePlacementsOf(dataJson?.id ?? ""))[0];
+			expect(dataPlacement?.checksum).toBe(
+				createHash("sha256").update('{"ok":true}').digest("hex"),
+			);
+			expect(
+				storage
+					.readObject(defaultConnection.id, dataPlacement?.objectKey ?? "")
+					?.toString("utf8"),
+			).toBe('{"ok":true}');
+
+			const emptyDir = await childNamed(rootFolder?.id ?? "", "emptydir");
+			expect(emptyDir?.type).toBe("folder");
+			expect(await childrenOf(rootFolder?.id ?? "")).toHaveLength(3);
+			expect(await resultNodeNamed("bundle")).not.toBeNull();
+			expect(queue.jobs).toHaveLength(0);
+		});
+
+		it("执行解压任务：zip-slip 条目跳过，合法条目仍解压并反斜杠归一化", async () => {
+			const zip = buildRawZip([
+				{ name: "../escape.txt", content: "escape" },
+				{ name: "dir/../../escape2.txt", content: "escape2" },
+				{ name: "/absolute.txt", content: "absolute" },
+				{ name: "bad:name.txt", content: "colon" },
+				{ name: "nul\u0000name.txt", content: "nul" },
+				{ name: "win\\path.txt", content: "backslash" },
+				{ name: "good/ok.txt", content: "ok" },
+			]);
+			const source = await createStoredZip("slip.zip", zip);
+			const task = await insertArchiveTask({
+				type: "extract",
+				name: "slip",
+				sourceNodeId: source.id,
+			});
+
+			const result = await module.execute(task.id);
+
+			expect(result).toMatchObject({
+				status: "completed",
+				progress: 100,
+				error: null,
+			});
+			const rootFolder = await childNamed(rootId, "slip");
+			expect(rootFolder?.id).toBe(result?.resultNodeId);
+			expect((await childrenOf(rootId)).map((row) => row.name).sort()).toEqual([
+				"slip",
+				"slip.zip",
+			]);
+			expect(
+				(await childrenOf(rootFolder?.id ?? "")).map((row) => row.name).sort(),
+			).toEqual(["good", "win"]);
+			const good = await childNamed(rootFolder?.id ?? "", "good");
+			const ok = await childNamed(good?.id ?? "", "ok.txt");
+			const okPlacement = (await activePlacementsOf(ok?.id ?? ""))[0];
+			expect(
+				storage
+					.readObject(defaultConnection.id, okPlacement?.objectKey ?? "")
+					?.toString("utf8"),
+			).toBe("ok");
+			const win = await childNamed(rootFolder?.id ?? "", "win");
+			const pathFile = await childNamed(win?.id ?? "", "path.txt");
+			const pathPlacement = (await activePlacementsOf(pathFile?.id ?? ""))[0];
+			expect(
+				storage
+					.readObject(defaultConnection.id, pathPlacement?.objectKey ?? "")
+					?.toString("utf8"),
+			).toBe("backslash");
+			expect(await childNamed(rootFolder?.id ?? "", "escape.txt")).toBeNull();
+			expect(await childNamed(rootId, "escape.txt")).toBeNull();
+			expect(await childNamed(rootId, "escape2.txt")).toBeNull();
+			expect(await childNamed(rootId, "absolute.txt")).toBeNull();
+			expect(await childNamed(rootFolder?.id ?? "", "bad:name.txt")).toBeNull();
+			expect(await resultNodeNamed("bad:name.txt")).toBeNull();
+		});
+
+		it("执行解压任务：SymbolicLink 条目跳过，不创建链接内容文件", async () => {
+			const source = await createStoredFile("fake.zip", "not-a-real-zip");
+			const task = await insertArchiveTask({
+				type: "extract",
+				name: "fake",
+				sourceNodeId: source.id,
+			});
+			// unzipper 0.12.5 的 Parse(forceStream) 不产出 SymbolicLink 类型；
+			// 这里用解析流桩注入 SymbolicLink 条目，覆盖模块对该类型的防御性跳过。
+			const originalParse = unzipper.Parse;
+			const fakeParse = (() =>
+				createFakeParseStream([
+					makeFakeEntry({ path: "link", type: "SymbolicLink" }),
+					makeFakeEntry({ path: "ok.txt", type: "File", content: "ok" }),
+				])) as unknown as typeof unzipper.Parse;
+			(unzipper as unknown as { Parse: typeof unzipper.Parse }).Parse =
+				fakeParse;
+			try {
+				const result = await module.execute(task.id);
+
+				expect(result).toMatchObject({
+					status: "completed",
+					progress: 100,
+					error: null,
+				});
+				const rootFolder = await childNamed(rootId, "fake");
+				expect(rootFolder?.id).toBe(result?.resultNodeId);
+				expect(
+					(await childrenOf(rootFolder?.id ?? "")).map((row) => row.name),
+				).toEqual(["ok.txt"]);
+				const ok = await childNamed(rootFolder?.id ?? "", "ok.txt");
+				const placement = (await activePlacementsOf(ok?.id ?? ""))[0];
+				expect(
+					storage
+						.readObject(defaultConnection.id, placement?.objectKey ?? "")
+						?.toString("utf8"),
+				).toBe("ok");
+			} finally {
+				(unzipper as unknown as { Parse: typeof unzipper.Parse }).Parse =
+					originalParse;
+			}
+		});
+
+		it("执行解压任务：压缩比超过上限拒绝解压并记为 failed", async () => {
+			// 用本地头写明真实大小 + raw deflate 构造高压缩比条目（archiver 走 data descriptor，本地头大小为 0）。
+			const zip = buildRawZip([
+				{ name: "bomb.txt", content: Buffer.alloc(200_000, 0x61), method: 8 },
+			]);
+			const source = await createStoredZip("ratio.zip", zip);
+			const task = await insertArchiveTask({
+				type: "extract",
+				name: "ratio",
+				sourceNodeId: source.id,
+			});
+
+			const result = await module.execute(task.id);
+
+			expect(result).toMatchObject({
+				status: "failed",
+				resultNodeId: null,
+			});
+			expect(result?.error).toBe("ZIP 压缩比异常，已拒绝解压");
+			expect(result?.progress).toBeLessThan(100);
+			expect(result?.finishedAt?.toISOString()).toBe(clock.now().toISOString());
+			const rootFolder = await childNamed(rootId, "ratio");
+			expect(rootFolder?.type).toBe("folder");
+			expect(await childrenOf(rootFolder?.id ?? "")).toEqual([]);
+			const row = await taskRow(task.id);
+			expect(row.status).toBe("failed");
+			expect(row.error).toBe("ZIP 压缩比异常，已拒绝解压");
+		});
+
+		it("执行解压任务：条目数超过上限记为 failed 并停止解析", async () => {
+			const entries = Array.from({ length: 10_001 }, (_, index) => ({
+				name: `../skip-${index}.txt`,
+				content: "",
+			}));
+			const zip = buildRawZip(entries);
+			const source = await createStoredZip("toomany.zip", zip);
+			const task = await insertArchiveTask({
+				type: "extract",
+				name: "toomany",
+				sourceNodeId: source.id,
+			});
+
+			const result = await module.execute(task.id);
+
+			expect(result).toMatchObject({
+				status: "failed",
+				resultNodeId: null,
+			});
+			expect(result?.error).toBe("ZIP 条目数超过限制");
+			expect(result?.progress).toBeLessThan(100);
+			const rootFolder = await childNamed(rootId, "toomany");
+			expect(rootFolder?.type).toBe("folder");
+			expect(await childrenOf(rootFolder?.id ?? "")).toEqual([]);
+			const row = await taskRow(task.id);
+			expect(row.status).toBe("failed");
+			expect(row.error).toBe("ZIP 条目数超过限制");
+		});
+
+		it("执行解压任务：解压总量超过上限记为 failed 并拒绝解压", async () => {
+			const zip = buildRawZip([
+				{
+					name: "huge.bin",
+					content: Buffer.from("x"),
+					zip64UncompressedSize: 50 * 1024 * 1024 * 1024 + 1,
+				},
+			]);
+			const source = await createStoredZip("toobig.zip", zip);
+			const task = await insertArchiveTask({
+				type: "extract",
+				name: "toobig",
+				sourceNodeId: source.id,
+			});
+
+			const result = await module.execute(task.id);
+
+			expect(result).toMatchObject({
+				status: "failed",
+				resultNodeId: null,
+			});
+			expect(result?.error).toBe("ZIP 解压总量超过限制");
+			expect(result?.progress).toBeLessThan(100);
+			const rootFolder = await childNamed(rootId, "toobig");
+			expect(rootFolder?.type).toBe("folder");
+			expect(await childrenOf(rootFolder?.id ?? "")).toEqual([]);
+			const row = await taskRow(task.id);
+			expect(row.status).toBe("failed");
+			expect(row.error).toBe("ZIP 解压总量超过限制");
+		});
+
+		it("执行解压任务：空 ZIP 仍创建根文件夹并完成", async () => {
+			const zip = await buildZip([]);
+			const source = await createStoredZip("empty.zip", zip);
+			const task = await insertArchiveTask({
+				type: "extract",
+				name: "empty",
+				sourceNodeId: source.id,
+			});
+
+			const result = await module.execute(task.id);
+
+			expect(result).toMatchObject({
+				status: "completed",
+				progress: 100,
+				error: null,
+			});
+			const rootFolder = await childNamed(rootId, "empty");
+			expect(rootFolder).toMatchObject({
+				type: "folder",
+				id: result?.resultNodeId,
+			});
+			expect(await childrenOf(rootFolder?.id ?? "")).toEqual([]);
+			expect(await resultNodeNamed("empty")).not.toBeNull();
+		});
+
+		it("执行解压任务：根目录同名追加唯一后缀并去掉任务名残留的 .zip", async () => {
+			const existing = await insertNode({ name: "docs", type: "folder" });
+			const zip = await buildZip([{ name: "inside.txt", content: "inside" }]);
+			const source = await createStoredZip("docs.zip", zip);
+			const task = await insertArchiveTask({
+				type: "extract",
+				name: "docs.zip",
+				sourceNodeId: source.id,
+			});
+
+			const result = await module.execute(task.id);
+
+			expect(result).toMatchObject({
+				status: "completed",
+				progress: 100,
+				error: null,
+			});
+			const folder = await childNamed(rootId, "docs (1)");
+			expect(folder).toMatchObject({
+				type: "folder",
+				id: result?.resultNodeId,
+			});
+			expect(await childNamed(folder?.id ?? "", "inside.txt")).not.toBeNull();
+			const original = await childNamed(rootId, "docs");
+			expect(original?.id).toBe(existing.id);
+			expect(await childrenOf(existing.id)).toEqual([]);
+		});
+
+		it("执行解压任务：同名文件 keepBoth 保留两份内容与校验和", async () => {
+			const zip = buildRawZip([
+				{ name: "dup.txt", content: "first" },
+				{ name: "dup.txt", content: "second" },
+			]);
+			const source = await createStoredZip("dup.zip", zip);
+			const task = await insertArchiveTask({
+				type: "extract",
+				name: "dup",
+				sourceNodeId: source.id,
+			});
+
+			const result = await module.execute(task.id);
+
+			expect(result).toMatchObject({
+				status: "completed",
+				progress: 100,
+				error: null,
+			});
+			const rootFolder = await childNamed(rootId, "dup");
+			expect(rootFolder?.id).toBe(result?.resultNodeId);
+			const children = await childrenOf(rootFolder?.id ?? "");
+			expect(children.map((row) => row.name).sort()).toEqual([
+				"dup (1).txt",
+				"dup.txt",
+			]);
+			const first = children.find((row) => row.name === "dup.txt");
+			const second = children.find((row) => row.name === "dup (1).txt");
+			expect(first?.checksum).toBe(
+				createHash("sha256").update("first").digest("hex"),
+			);
+			expect(second?.checksum).toBe(
+				createHash("sha256").update("second").digest("hex"),
+			);
+			const firstPlacement = (await activePlacementsOf(first?.id ?? ""))[0];
+			const secondPlacement = (await activePlacementsOf(second?.id ?? ""))[0];
+			expect(
+				storage
+					.readObject(defaultConnection.id, firstPlacement?.objectKey ?? "")
+					?.toString("utf8"),
+			).toBe("first");
+			expect(
+				storage
+					.readObject(defaultConnection.id, secondPlacement?.objectKey ?? "")
+					?.toString("utf8"),
+			).toBe("second");
+		});
+
+		it("执行解压任务：running 视为队列重试继续执行并完成", async () => {
+			const zip = await buildZip([{ name: "retry.txt", content: "retry" }]);
+			const source = await createStoredZip("retry.zip", zip);
+			const task = await insertArchiveTask({
+				type: "extract",
+				status: "running",
+				progress: 30,
+				name: "retry",
+				sourceNodeId: source.id,
+			});
+
+			const result = await module.execute(task.id);
+
+			expect(result).toMatchObject({
+				status: "completed",
+				progress: 100,
+				error: null,
+			});
+			const rootFolder = await childNamed(rootId, "retry");
+			expect(rootFolder?.id).toBe(result?.resultNodeId);
+			expect(
+				await childNamed(rootFolder?.id ?? "", "retry.txt"),
+			).not.toBeNull();
+		});
+
+		it("执行解压任务：源节点/放置缺失与对象读取失败均记为 failed 且不抛错", async () => {
+			const noPlacement = await insertNode({
+				name: "noplace.zip",
+				type: "file",
+				mimeType: "application/zip",
+				size: 10,
+			});
+			const t1 = await insertArchiveTask({
+				type: "extract",
+				name: "noplace",
+				sourceNodeId: noPlacement.id,
+			});
+			const r1 = await module.execute(t1.id);
+			expect(r1).toMatchObject({
+				id: t1.id,
+				status: "failed",
+				resultNodeId: null,
+			});
+			expect(r1?.error).toBe("ZIP 文件内容不存在");
+			expect(r1?.progress).toBeLessThan(100);
+			expect(r1?.finishedAt?.toISOString()).toBe(clock.now().toISOString());
+
+			const t2 = await insertArchiveTask({
+				type: "extract",
+				name: "missing",
+				sourceNodeId: `node_missing_${randomUUID()}`,
+			});
+			const r2 = await module.execute(t2.id);
+			expect(r2).toMatchObject({ status: "failed", resultNodeId: null });
+			expect(r2?.error).toContain("文件或文件夹不存在");
+			expect(r2?.progress).toBeLessThan(100);
+
+			const t3 = await insertArchiveTask({
+				type: "extract",
+				name: "nosource",
+				sourceNodeId: null,
+			});
+			const r3 = await module.execute(t3.id);
+			expect(r3).toMatchObject({ status: "failed", resultNodeId: null });
+			expect(r3?.error).toBe("ZIP 文件内容不存在");
+
+			const dangling = await insertNode({
+				name: "dangling.zip",
+				type: "file",
+				mimeType: "application/zip",
+				size: 10,
+			});
+			const now = clock.now();
+			await db.insert(objectPlacements).values({
+				id: `plc_arc_${randomUUID().replace(/-/g, "")}`,
+				nodeId: dangling.id,
+				connectionId: defaultConnection.id,
+				objectKey: `missing_${randomUUID().replace(/-/g, "")}`,
+				size: 10,
+				checksum: null,
+				status: "active",
+				createdAt: now,
+				updatedAt: now,
+			});
+			const t4 = await insertArchiveTask({
+				type: "extract",
+				name: "dangling",
+				sourceNodeId: dangling.id,
+			});
+			const r4 = await module.execute(t4.id);
+			expect(r4).toMatchObject({ status: "failed", resultNodeId: null });
+			expect(r4?.error).toContain("对象读取失败");
+			expect(r4?.progress).toBeLessThan(100);
+			expect(r4?.finishedAt?.toISOString()).toBe(clock.now().toISOString());
+
+			expect(await resultNodeNamed("noplace")).toBeNull();
+			expect(await resultNodeNamed("missing")).toBeNull();
+			expect(await resultNodeNamed("nosource")).toBeNull();
+			expect(await resultNodeNamed("dangling")).toBeNull();
+			expect(queue.jobs).toHaveLength(0);
+		});
+
+		it("执行解压任务：默认连接缺失属业务失败，记为 failed 且不抛错", async () => {
+			const zip = await buildZip([{ name: "a.txt", content: "alpha" }]);
+			const source = await createStoredZip("nodefault.zip", zip);
+			const task = await insertArchiveTask({
+				type: "extract",
+				name: "nodefault",
+				sourceNodeId: source.id,
+			});
+			await db
+				.update(storageConnections)
+				.set({ isDefault: false })
+				.where(eq(storageConnections.isDefault, true));
+			try {
+				const result = await module.execute(task.id);
+				expect(result).toMatchObject({
+					status: "failed",
+					error: "尚未配置默认存储连接",
+					resultNodeId: null,
+				});
+				expect(result?.progress).toBeLessThan(100);
+				expect(await resultNodeNamed("nodefault")).toBeNull();
+				const row = await taskRow(task.id);
+				expect(row.status).toBe("failed");
+				expect(row.error).toBe("尚未配置默认存储连接");
+			} finally {
+				await db
+					.update(storageConnections)
+					.set({ isDefault: true })
+					.where(eq(storageConnections.id, defaultConnection.id));
+			}
+		});
+
+		it("执行解压任务：条目边界取消保持 cancelled，后续条目不提交且不写 failed", async () => {
+			const zip = await buildZip([
+				{ name: "first.txt", content: "first" },
+				{ name: "second.txt", content: "second" },
+				{ name: "third.txt", content: "third" },
+			]);
+			const source = await createStoredZip("cancel.zip", zip);
+			const task = await insertArchiveTask({
+				type: "extract",
+				name: "cancel",
+				sourceNodeId: source.id,
+			});
+			let putCalls = 0;
+			const wrapped = wrapStorage(storage, {
+				putObject: async (key, body, options, inner) => {
+					putCalls += 1;
+					if (putCalls === 1) {
+						await module.cancel({ taskId: task.id, userId: testUserId });
+					}
+					return inner.putObject(key, body, options);
+				},
+			});
+			const exec = createArchiveTaskModule({
+				db,
+				storage: wrapped,
+				queue,
+				now: clock.now,
+			});
+
+			const result = await exec.execute(task.id);
+
+			expect(result).toMatchObject({
+				id: task.id,
+				status: "cancelled",
+				error: "用户已取消",
+				resultNodeId: null,
+			});
+			expect(result?.finishedAt?.toISOString()).toBe(clock.now().toISOString());
+			const row = await taskRow(task.id);
+			expect(row).toMatchObject({
+				status: "cancelled",
+				error: "用户已取消",
+				resultNodeId: null,
+			});
+			expect(row.finishedAt?.toISOString()).toBe(clock.now().toISOString());
+			expect(row.progress).toBeLessThan(100);
+			// 取消前已创建的根目录与已提交的首个文件保留；后续条目不再处理。
+			const rootFolder = await childNamed(rootId, "cancel");
+			expect(rootFolder?.type).toBe("folder");
+			expect(
+				(await childrenOf(rootFolder?.id ?? "")).map((row) => row.name),
+			).toEqual(["first.txt"]);
+			expect(await childNamed(rootFolder?.id ?? "", "second.txt")).toBeNull();
+			expect(await childNamed(rootFolder?.id ?? "", "third.txt")).toBeNull();
+			expect(await resultNodeNamed("cancel")).not.toBeNull();
+			expect(await resultNodeNamed("second.txt")).toBeNull();
+			expect(await resultNodeNamed("third.txt")).toBeNull();
+			expect(queue.jobs).toHaveLength(0);
+		});
+
+		it("解压任务已完成时不能取消或重试，执行入口原样返回终态", async () => {
+			const PAST = new Date("2026-01-01T00:00:00.000Z");
+			const task = await insertArchiveTask({
+				type: "extract",
+				status: "completed",
+				progress: 100,
+				name: "done",
+				sourceNodeId: null,
+				error: null,
+				finishedAt: PAST,
+				createdAt: PAST,
+				updatedAt: PAST,
+			});
+
+			await expect(
+				module.cancel({ taskId: task.id, userId: testUserId }),
+			).rejects.toMatchObject({
+				code: "status_not_allowed",
+				message: "任务已结束，不能取消",
+			});
+			await expect(
+				module.retry({ taskId: task.id, userId: testUserId }),
+			).rejects.toMatchObject({
+				code: "status_not_allowed",
+				message: "只有失败或已取消的任务可以重试",
+			});
+
+			const row = await taskRow(task.id);
+			expect(row.status).toBe("completed");
+			expect(row.progress).toBe(100);
+			expect(row.error).toBeNull();
+			expect(row.finishedAt?.toISOString()).toBe(PAST.toISOString());
+			expect(row.updatedAt.toISOString()).toBe(PAST.toISOString());
+			expect(await resultNodeNamed("done")).toBeNull();
+
+			const executed = await module.execute(task.id);
+			expect(executed).toMatchObject({
+				id: task.id,
+				status: "completed",
+				progress: 100,
+				resultNodeId: null,
+			});
+			expect(executed?.updatedAt.toISOString()).toBe(PAST.toISOString());
+			expect(queue.jobs).toHaveLength(0);
+		});
+
+		it("执行解压任务：failed/cancelled 终态原样返回，不执行也不覆盖", async () => {
+			const PAST = new Date("2026-01-01T00:00:00.000Z");
+			const cases = [
+				{ status: "failed", error: "旧失败原因", progress: 42 },
+				{ status: "cancelled", error: "用户已取消", progress: 17 },
+			];
+			for (const item of cases) {
+				const task = await insertArchiveTask({
+					type: "extract",
+					status: item.status,
+					error: item.error,
+					progress: item.progress,
+					name: `terminal-${item.status}`,
+					sourceNodeId: null,
+					finishedAt: PAST,
+					createdAt: PAST,
+					updatedAt: PAST,
+				});
+
+				const result = await module.execute(task.id);
+
+				expect(result).toMatchObject({
+					id: task.id,
+					status: item.status,
+					error: item.error,
+					progress: item.progress,
+					resultNodeId: null,
+				});
+				expect(result?.updatedAt.toISOString()).toBe(PAST.toISOString());
+				expect(result?.finishedAt?.toISOString()).toBe(PAST.toISOString());
+				expect(await resultNodeNamed(task.name)).toBeNull();
+			}
+			expect(queue.jobs).toHaveLength(0);
+		});
+
+		it("执行解压任务：业务失败收尾遇到并发取消时条件更新不覆盖 cancelled", async () => {
+			const dangling = await insertNode({
+				name: "cancel-fail.zip",
+				type: "file",
+				mimeType: "application/zip",
+				size: 10,
+			});
+			const now = clock.now();
+			await db.insert(objectPlacements).values({
+				id: `plc_arc_${randomUUID().replace(/-/g, "")}`,
+				nodeId: dangling.id,
+				connectionId: defaultConnection.id,
+				objectKey: `missing_${randomUUID().replace(/-/g, "")}`,
+				size: 10,
+				checksum: null,
+				status: "active",
+				createdAt: now,
+				updatedAt: now,
+			});
+			const task = await insertArchiveTask({
+				type: "extract",
+				name: "cancel-fail",
+				sourceNodeId: dangling.id,
+			});
+			const wrapped = wrapStorage(storage, {
+				getObject: async (key, range, inner) => {
+					await module.cancel({ taskId: task.id, userId: testUserId });
+					return inner.getObject(key, range);
+				},
+			});
+			const exec = createArchiveTaskModule({
+				db,
+				storage: wrapped,
+				queue,
+				now: clock.now,
+			});
+
+			const result = await exec.execute(task.id);
+
+			expect(result).toMatchObject({
+				id: task.id,
+				status: "cancelled",
+				error: "用户已取消",
+				resultNodeId: null,
+			});
+			expect(result?.finishedAt?.toISOString()).toBe(clock.now().toISOString());
+			const row = await taskRow(task.id);
+			expect(row.status).toBe("cancelled");
+			expect(row.error).toBe("用户已取消");
+			expect(row.resultNodeId).toBeNull();
+			expect(row.progress).toBeLessThan(100);
+			expect(await resultNodeNamed("cancel-fail")).toBeNull();
+			expect(queue.jobs).toHaveLength(0);
+		});
+
+		it("执行解压任务：取消发生在最后一个条目期间时收尾不覆盖 cancelled 且不写 resultNodeId", async () => {
+			const zip = await buildZip([{ name: "only.txt", content: "only" }]);
+			const source = await createStoredZip("last-cancel.zip", zip);
+			const task = await insertArchiveTask({
+				type: "extract",
+				name: "last-cancel",
+				sourceNodeId: source.id,
+			});
+			const wrapped = wrapStorage(storage, {
+				putObject: async (key, body, options, inner) => {
+					await module.cancel({ taskId: task.id, userId: testUserId });
+					return inner.putObject(key, body, options);
+				},
+			});
+			const exec = createArchiveTaskModule({
+				db,
+				storage: wrapped,
+				queue,
+				now: clock.now,
+			});
+
+			const result = await exec.execute(task.id);
+
+			expect(result).toMatchObject({
+				id: task.id,
+				status: "cancelled",
+				error: "用户已取消",
+				resultNodeId: null,
+			});
+			expect(result?.finishedAt?.toISOString()).toBe(clock.now().toISOString());
+			const row = await taskRow(task.id);
+			expect(row).toMatchObject({
+				status: "cancelled",
+				error: "用户已取消",
+				resultNodeId: null,
+			});
+			expect(row.progress).toBeLessThan(100);
+			// 已提交的根目录与文件保留，但收尾不写 resultNodeId、不写 failed。
+			const rootFolder = await childNamed(rootId, "last-cancel");
+			expect(rootFolder?.type).toBe("folder");
+			expect(
+				(await childrenOf(rootFolder?.id ?? "")).map((row) => row.name),
+			).toEqual(["only.txt"]);
 			expect(queue.jobs).toHaveLength(0);
 		});
 	});

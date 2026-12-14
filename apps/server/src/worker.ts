@@ -1,17 +1,10 @@
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import type { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { createArchiveTaskModule } from "@cloudstorage/api/archives";
 import type { Context as ApiContext } from "@cloudstorage/api/context";
 import { createFileSpace } from "@cloudstorage/api/file-space";
-import {
-	appendUniqueSuffix,
-	extensionOf,
-	guessMimeType,
-} from "@cloudstorage/api/lib/names";
-import { getChildren, getDefaultConnection } from "@cloudstorage/api/lib/nodes";
 import { getAuditRetentionDays } from "@cloudstorage/api/lib/settings";
 import {
 	createObjectModule,
@@ -19,11 +12,9 @@ import {
 } from "@cloudstorage/api/objects";
 import { createSyncTaskModule } from "@cloudstorage/api/sync";
 import { createUploadTaskModule } from "@cloudstorage/api/uploads";
-import { archiveTasks, auditLogs, driveNodes, eq, lt } from "@cloudstorage/db";
-import { generateObjectKey } from "@cloudstorage/storage";
+import { auditLogs, driveNodes, lt } from "@cloudstorage/db";
 import { type Job, Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
-import unzipper from "unzipper";
 
 import { createServices, type Services } from "./services";
 import { systemContext } from "./system-context";
@@ -36,153 +27,13 @@ function objectModule(context: ApiContext): ObjectModule {
 	});
 }
 
-const MAX_ENTRIES = 10_000;
-const MAX_TOTAL_BYTES = 50 * 1024 * 1024 * 1024;
-const MAX_RATIO = 100;
-
-export async function runExtractTask(
-	deps: Services,
-	taskId: string,
-): Promise<void> {
-	const context = systemContext(deps);
-	const rows = await context.db
-		.select()
-		.from(archiveTasks)
-		.where(eq(archiveTasks.id, taskId))
-		.limit(1);
-	const task = rows[0];
-	if (!task || task.status === "cancelled" || !task.sourceNodeId) return;
-	await context.db
-		.update(archiveTasks)
-		.set({ status: "running", progress: 5, updatedAt: new Date() })
-		.where(eq(archiveTasks.id, task.id));
-	try {
-		const objects = objectModule(context);
-		const placement = await objects.findActivePlacement(task.sourceNodeId);
-		if (!placement) throw new Error("ZIP 文件内容不存在");
-		const object = await objects.readObjectByKey(
-			placement.connection.id,
-			placement.placement.objectKey,
-		);
-		const connection = await getDefaultConnection(context.db);
-		if (!connection) throw new Error("尚未配置默认存储连接");
-		const fileSpace = createFileSpace(context);
-		const siblings = await getChildren(context.db, task.parentId ?? null);
-		const rootName = appendUniqueSuffix(
-			task.name.replace(/\.zip$/i, ""),
-			new Set(siblings.map((row) => row.nameNormalized)),
-		);
-		const { folderId: rootFolderId } = await fileSpace.ensureFolderPath({
-			parentId: task.parentId ?? null,
-			segments: [rootName],
-			actorId: task.userId,
-		});
-		if (!rootFolderId) throw new Error("无法创建解压目录");
-
-		let entries = 0;
-		let totalBytes = 0;
-		const parser = object.stream.pipe(unzipper.Parse({ forceStream: true }));
-		for await (const entry of parser) {
-			if (task.status === "cancelled") {
-				entry.autodrain();
-				continue;
-			}
-			entries += 1;
-			if (entries > MAX_ENTRIES) throw new Error("ZIP 条目数超过限制");
-			const entryPath = String(entry.path ?? "").replace(/\\/g, "/");
-			const segments = entryPath.split("/").filter(Boolean);
-			if (
-				!segments.length ||
-				segments.some(
-					(segment) =>
-						segment === ".." || segment.includes("\0") || segment.includes(":"),
-				) ||
-				entryPath.startsWith("/")
-			) {
-				entry.autodrain();
-				continue;
-			}
-			if (entry.type === "SymbolicLink") {
-				entry.autodrain();
-				continue;
-			}
-			if (entry.type === "Directory") {
-				entry.autodrain();
-				await fileSpace.ensureFolderPath({
-					parentId: rootFolderId,
-					segments,
-					actorId: task.userId,
-				});
-				continue;
-			}
-			const uncompressed = Number(entry.vars?.uncompressedSize ?? 0);
-			const compressed = Number(entry.vars?.compressedSize ?? 0);
-			totalBytes += uncompressed;
-			if (totalBytes > MAX_TOTAL_BYTES) throw new Error("ZIP 解压总量超过限制");
-			if (compressed > 0 && uncompressed / compressed > MAX_RATIO) {
-				throw new Error("ZIP 压缩比异常，已拒绝解压");
-			}
-			const fileName = segments[segments.length - 1] ?? "";
-			const folderSegments = segments.slice(0, -1);
-			const { folderId: parentId } = await fileSpace.ensureFolderPath({
-				parentId: rootFolderId,
-				segments: folderSegments,
-				actorId: task.userId,
-			});
-			const objectKey = generateObjectKey(extensionOf(fileName));
-			const written = await objects.writeObject({
-				connectionId: connection.id,
-				objectKey,
-				body: entry as unknown as Readable,
-				contentType: guessMimeType(fileName),
-				contentLength: uncompressed > 0 ? uncompressed : null,
-			});
-			await fileSpace.commitFile({
-				parentId,
-				name: fileName,
-				mimeType: guessMimeType(fileName),
-				conflict: "keepBoth",
-				source: {
-					kind: "object",
-					connectionId: connection.id,
-					objectKey,
-					size: written.size,
-					checksum: written.checksum,
-				},
-				actorId: task.userId,
-			});
-			const progress = Math.min(
-				95,
-				5 + Math.floor((entries / Math.max(entries, 100)) * 80),
-			);
-			await context.db
-				.update(archiveTasks)
-				.set({ progress, updatedAt: new Date() })
-				.where(eq(archiveTasks.id, task.id))
-				.catch(() => undefined);
-		}
-		await context.db
-			.update(archiveTasks)
-			.set({
-				status: "completed",
-				progress: 100,
-				resultNodeId: rootFolderId,
-				error: null,
-				updatedAt: new Date(),
-				finishedAt: new Date(),
-			})
-			.where(eq(archiveTasks.id, task.id));
-	} catch (error) {
-		await context.db
-			.update(archiveTasks)
-			.set({
-				status: "failed",
-				error: (error as Error).message.slice(0, 500),
-				updatedAt: new Date(),
-				finishedAt: new Date(),
-			})
-			.where(eq(archiveTasks.id, task.id));
-	}
+function archiveTaskModule(context: ApiContext) {
+	return createArchiveTaskModule({
+		db: context.db,
+		storage: context.storage,
+		queue: context.queue,
+		now: context.now,
+	});
 }
 
 export async function runTrashCleanup(deps: Services): Promise<void> {
@@ -239,19 +90,17 @@ export async function handleWorkerJob(
 			);
 			return;
 		case "archive.zip": {
-			const context = systemContext(deps);
-			await createArchiveTaskModule({
-				db: context.db,
-				storage: context.storage,
-				queue: context.queue,
-				now: context.now,
-			}).execute(String(data?.taskId));
+			await archiveTaskModule(systemContext(deps)).execute(
+				String(data?.taskId),
+			);
 			return;
 		}
-		case "archive.extract":
-			// 解压执行由工单 04 迁入归档模块；当前暂留旧执行函数。
-			await runExtractTask(deps, String(data?.taskId));
+		case "archive.extract": {
+			await archiveTaskModule(systemContext(deps)).execute(
+				String(data?.taskId),
+			);
 			return;
+		}
 		case "sync.run": {
 			const context = systemContext(deps);
 			await createSyncTaskModule({
