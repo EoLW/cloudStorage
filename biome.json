@@ -36,6 +36,7 @@
 			"!apps/server/storage",
 			"!assets",
 			"!packages/api/prototypes",
+			"!.scratch",
 			"!_tmp",
 			"!tmp-list*.txt"
 		]
