@@ -2,12 +2,15 @@ import { normalizeNameKey } from "@cloudstorage/api/lib/names";
 
 import type { LockStore } from "./ports";
 
-/** 锁键沿用既有 Redis 前缀。 */
-export const LOCK_KEY_PREFIX = "webdav:lock:";
+/** 锁键沿用既有 Redis 前缀（模块内部实现细节，不对外导出）。 */
+const LOCK_KEY_PREFIX = "webdav:lock:";
+
+/** 锁冲突统一文案：常见写门、目标锁门与 LOCK 冲突共用（423）。 */
+export const LOCKED_MESSAGE = "资源已被锁定";
 
 /**
- * 锁键统一规范化：路径段与节点匹配同源（NFC + 小写），
- * 大小写与 Unicode 等价写法映射到同一把锁。根路径为 "webdav:lock:"。
+ * 锁键统一规范化：路径段与节点匹配同源（trim + NFC + 小写），
+ * 大小写、首尾空白与 Unicode 等价写法映射到同一把锁。根路径为 "webdav:lock:"。
  */
 export function lockKey(segments: string[]): string {
 	return `${LOCK_KEY_PREFIX}${segments.map((segment) => normalizeNameKey(segment)).join("/")}`;

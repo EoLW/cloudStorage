@@ -1,7 +1,7 @@
 import { getChildren } from "@cloudstorage/api/lib/nodes";
 
 import { textResponse } from "./errors";
-import { checkLock, lockKey } from "./lock";
+import { checkLock, LOCKED_MESSAGE, lockKey } from "./lock";
 import {
 	hasInvalidWebdavSegments,
 	parseSegments,
@@ -18,7 +18,6 @@ import {
 
 const LOCK_UNAVAILABLE = "Redis 不可用，无法提供 WebDAV 锁";
 const UNLOCK_UNAVAILABLE = "Redis 不可用，无法释放 WebDAV 锁";
-const LOCKED = "资源已被锁定";
 
 /** 成功取得/续期锁的响应：200 + 锁 XML + 带尖括号的 Lock-Token 头。 */
 function lockSuccessResponse(
@@ -159,14 +158,16 @@ export function createWebdavProtocolHandler(
 			if (ancestor.status === "unavailable") {
 				return textResponse(LOCK_UNAVAILABLE, 500);
 			}
-			if (ancestor.status === "locked") return textResponse(LOCKED, 423);
+			if (ancestor.status === "locked") {
+				return textResponse(LOCKED_MESSAGE, 423);
+			}
 			try {
 				const key = lockKey(segments);
 				const existingToken = await lockStore.get(key);
 				if (existingToken) {
 					// 续期只认完整 token（与既有边界一致）；比较令牌后原子续期，令牌不变。
 					if (!ifHeader?.includes(existingToken)) {
-						return textResponse(LOCKED, 423);
+						return textResponse(LOCKED_MESSAGE, 423);
 					}
 					const renewed = await lockStore.compareAndRenew(
 						key,
@@ -174,7 +175,7 @@ export function createWebdavProtocolHandler(
 						seconds * 1000,
 					);
 					// 过期边界处锁已被释放或替换：不复活旧令牌，按冲突处理。
-					if (!renewed) return textResponse(LOCKED, 423);
+					if (!renewed) return textResponse(LOCKED_MESSAGE, 423);
 					return lockSuccessResponse(
 						segments,
 						existingToken,
@@ -188,7 +189,7 @@ export function createWebdavProtocolHandler(
 					token,
 					seconds * 1000,
 				);
-				if (!acquired) return textResponse(LOCKED, 423);
+				if (!acquired) return textResponse(LOCKED_MESSAGE, 423);
 				return lockSuccessResponse(segments, token, seconds, forwardedPrefix);
 			} catch {
 				return textResponse(LOCK_UNAVAILABLE, 500);

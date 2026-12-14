@@ -11,11 +11,17 @@ export function normalizeNfc(value: string): string {
 	return value.normalize("NFC");
 }
 
+/**
+ * 名称匹配键：先去除首尾空白，再做 Unicode NFC 归一与小写。
+ * 与 validateNodeName 的 trim 语义同源（节点存储与按名匹配都使用 trim 后的名称）；
+ * 文件空间同名查找、WebDAV 路径解析、锁键与目标路径比较都走这一份实现。
+ */
 export function normalizeNameKey(name: string): string {
-	return normalizeNfc(name).toLowerCase();
+	return normalizeNfc(name.trim()).toLowerCase();
 }
 
 export function validateNodeName(rawName: string): ValidName {
+	// trim 后存储与匹配：normalizeNameKey 对原始名称也做 trim，保证路径/锁键与节点名同源。
 	const trimmed = rawName.trim();
 	if (!trimmed) throw badRequest("名称不能为空");
 	if (trimmed === "." || trimmed === "..")

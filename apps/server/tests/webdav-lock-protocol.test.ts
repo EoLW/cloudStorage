@@ -159,7 +159,7 @@ describe("WebDAV LOCK/UNLOCK 协议（直调处理器 + 内存 LockStore）", ()
 		});
 	}
 
-	it("取得文件锁：200、Lock-Token、完整锁 XML、锁键与 TTL", async () => {
+	it("取得 WebDAV 锁：200、Lock-Token、完整锁 XML、锁键与 TTL", async () => {
 		const res = await lock("/webdav/ProtoRoot/Docs/report.txt");
 		expect(res.status).toBe(200);
 		expect(res.headers.get("content-type")).toBe(
@@ -1105,5 +1105,147 @@ describe("WebDAV 写方法锁门（Hono + registerWebdav + 内存 RedisPort + �
 		});
 		expect(allowed.status).toBe(201);
 		expect(storage.listKeys(defaultConnection.id)).toHaveLength(1);
+	});
+
+	it("空白等价路径与规范化：LOCK 后空格写法 PUT/COPY/MOVE 同样 423，带令牌放行，解锁后可写", async () => {
+		const base = `/webdav/${testRootName}`;
+		const canonical = `${base}/space.txt`;
+		const trailingSpace = `${base}/space.txt%20`;
+		const leadingSpace = `${base}/%20space.txt`;
+		expect((await putRequest(canonical, "v1")).status).toBe(201);
+		expect((await putRequest(`${base}/copy-src.txt`, "copy-src")).status).toBe(
+			201,
+		);
+		expect((await putRequest(`${base}/move-src.txt`, "move-src")).status).toBe(
+			201,
+		);
+
+		// 路径解析与节点匹配同源：空格写法命中既有节点。
+		const getSpace = await app.request(trailingSpace, {
+			method: "GET",
+			headers: lockHeaders(),
+		});
+		expect(getSpace.status).toBe(200);
+		expect(await getSpace.text()).toBe("v1");
+		const propfindSpace = await app.request(trailingSpace, {
+			method: "PROPFIND",
+			headers: lockHeaders({ Depth: "0" }),
+		});
+		expect(propfindSpace.status).toBe(207);
+		expect(await propfindSpace.text()).toContain(
+			"<D:displayname>space.txt</D:displayname>",
+		);
+
+		const lockRes = await app.request(canonical, {
+			method: "LOCK",
+			headers: lockHeaders({ Timeout: "Second-300" }),
+		});
+		expect(lockRes.status).toBe(200);
+		const token = (lockRes.headers.get("lock-token") ?? "").slice(1, -1);
+		const auditBefore = (
+			await db.select().from(auditLogs).where(eq(auditLogs.actorId, testUserId))
+		).length;
+
+		// 空格写法无令牌 PUT → 423，不覆盖原内容、不写审计。
+		const blockedPut = await putRequest(trailingSpace, "blocked");
+		expect(blockedPut.status).toBe(423);
+		expect(await blockedPut.text()).toBe("资源已被锁定");
+		expect(
+			await (
+				await app.request(canonical, {
+					method: "GET",
+					headers: lockHeaders(),
+				})
+			).text(),
+		).toBe("v1");
+		expect(
+			(
+				await db
+					.select()
+					.from(auditLogs)
+					.where(eq(auditLogs.actorId, testUserId))
+			).length,
+		).toBe(auditBefore);
+
+		// COPY/MOVE 目标为空格写法 → 423，源与目标都不变。
+		for (const [method, source] of [
+			["COPY", `${base}/copy-src.txt`],
+			["MOVE", `${base}/move-src.txt`],
+		] as const) {
+			const blocked = await app.request(source, {
+				method,
+				headers: lockHeaders({ Destination: trailingSpace }),
+			});
+			expect(blocked.status).toBe(423);
+			expect(await blocked.text()).toBe("资源已被锁定");
+		}
+		expect(
+			(
+				await app.request(`${base}/copy-src.txt`, {
+					method: "GET",
+					headers: lockHeaders(),
+				})
+			).status,
+		).toBe(200);
+		expect(
+			(
+				await app.request(`${base}/move-src.txt`, {
+					method: "GET",
+					headers: lockHeaders(),
+				})
+			).status,
+		).toBe(200);
+
+		// 带有效 If / Lock-Token：空格写法正常覆盖、复制、移动。
+		const allowedPut = await putRequest(trailingSpace, "v2", {
+			If: `(<${token}>)`,
+		});
+		expect(allowedPut.status).toBe(204);
+		const readCanonical = async () =>
+			(
+				await app.request(canonical, {
+					method: "GET",
+					headers: lockHeaders(),
+				})
+			).text();
+		expect(await readCanonical()).toBe("v2");
+
+		const allowedCopy = await app.request(`${base}/copy-src.txt`, {
+			method: "COPY",
+			headers: lockHeaders({
+				Destination: trailingSpace,
+				If: `(<${token}>)`,
+			}),
+		});
+		expect(allowedCopy.status).toBe(204);
+		expect(await readCanonical()).toBe("copy-src");
+
+		const allowedMove = await app.request(`${base}/move-src.txt`, {
+			method: "MOVE",
+			headers: lockHeaders({
+				Destination: leadingSpace,
+				"Lock-Token": `<${token}>`,
+			}),
+		});
+		expect(allowedMove.status).toBe(204);
+		expect(await readCanonical()).toBe("move-src");
+		expect(
+			(
+				await app.request(`${base}/move-src.txt`, {
+					method: "GET",
+					headers: lockHeaders(),
+				})
+			).status,
+		).toBe(404);
+
+		// 解锁后空格写法写入成功。
+		const unlocked = await app.request(canonical, {
+			method: "UNLOCK",
+			headers: lockHeaders({ "Lock-Token": `<${token}>` }),
+		});
+		expect(unlocked.status).toBe(204);
+		const afterUnlock = await putRequest(trailingSpace, "after-unlock");
+		expect(afterUnlock.status).toBe(204);
+		expect(await readCanonical()).toBe("after-unlock");
 	});
 });

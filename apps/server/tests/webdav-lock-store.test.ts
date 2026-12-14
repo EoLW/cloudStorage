@@ -115,7 +115,7 @@ describe("LockStore 端口契约（内存实现）", () => {
 });
 
 describe("lockKey 规范化", () => {
-	it("统一使用 webdav:lock: 前缀与 normalizeNameKey（NFC + 小写）", () => {
+	it("统一使用 webdav:lock: 前缀与 normalizeNameKey（trim + NFC + 小写）", () => {
 		expect(lockKey([])).toBe("webdav:lock:");
 		expect(lockKey(["Docs", "Caf\u00e9.txt"])).toBe(
 			"webdav:lock:docs/caf\u00e9.txt",
@@ -125,6 +125,9 @@ describe("lockKey 规范化", () => {
 		).toBe(
 			[normalizeNameKey("Docs"), normalizeNameKey("Caf\u00e9.txt")].join("/"),
 		);
+		// 首尾空白与节点匹配同源：带尾随空格的路径段命中同一把锁。
+		expect(lockKey(["Docs", " a.txt "])).toBe(lockKey(["docs", "a.txt"]));
+		expect(lockKey(["Docs", "a.txt"])).toBe("webdav:lock:docs/a.txt");
 	});
 
 	it("大小写与 Unicode NFC/NFD 等价路径映射同一锁键", () => {
@@ -134,6 +137,9 @@ describe("lockKey 规范化", () => {
 		expect(lockKey(["Root", nfc])).toBe(lockKey(["ROOT", nfd]));
 		expect(lockKey(["Root", nfc])).toBe(lockKey(["root", nfc.toUpperCase()]));
 		expect(lockKey(["Root", nfc])).toBe("webdav:lock:root/caf\u00e9.txt");
+		expect(lockKey(["Root", " Caf\u00e9.txt "])).toBe(
+			"webdav:lock:root/caf\u00e9.txt",
+		);
 	});
 });
 type FakeEntry = { value: string; expiresAt: number | null };

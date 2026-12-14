@@ -16,7 +16,11 @@ import { generateObjectKey } from "@cloudstorage/storage";
 
 import { resolveDestination } from "./destination";
 import { mapOrpcErrorToResponse, textResponse } from "./errors";
-import { checkWriteLock } from "./lock";
+import {
+	checkWriteLock,
+	LOCKED_MESSAGE,
+	type WriteLockGateResult,
+} from "./lock";
 import { hrefFor } from "./paths";
 import type { WebdavProtocolDeps, WebdavRequestContext } from "./ports";
 import { parentForSegments, resolvePath } from "./resolve";
@@ -24,7 +28,6 @@ import { parentForSegments, resolvePath } from "./resolve";
 const READ_ONLY = "文件空间正在同步，暂时处于只读状态";
 const LOCK_STORE_MISSING = "Redis 不可用，无法安全执行 WebDAV 写操作";
 const LOCK_CHECK_FAILED = "Redis 不可用，无法校验 WebDAV 锁";
-const LOCKED = "资源已被锁定";
 
 const WRITE_METHODS = new Set(["MKCOL", "PUT", "DELETE", "COPY", "MOVE"]);
 
@@ -51,6 +54,36 @@ function actorOf(context: WebdavRequestContext) {
 }
 
 /**
+ * 写锁门结果到拒绝响应的统一映射：公共写门与 COPY/MOVE 目标锁门共用，
+ * 统一「锁存储缺失 500 / 读取异常 500 / 命中锁 423」的文案与状态码；ok 返回 null。
+ */
+function lockGateResponse(gate: WriteLockGateResult): Response | null {
+	if (gate.status === "unavailable") {
+		return textResponse(
+			gate.cause === "store-missing" ? LOCK_STORE_MISSING : LOCK_CHECK_FAILED,
+			500,
+		);
+	}
+	if (gate.status === "locked") return textResponse(LOCKED_MESSAGE, 423);
+	return null;
+}
+
+/** 写成功后记录 webdav.write 审计：五个写方法共用同一动作名、资源类型与调用时机。 */
+async function recordWebdavWrite(
+	context: WebdavRequestContext,
+	deps: WebdavProtocolDeps,
+	resourceId: string,
+	metadata: Record<string, unknown>,
+): Promise<void> {
+	await deps.audit(context, {
+		action: "webdav.write",
+		resourceType: "node",
+		resourceId,
+		metadata,
+	});
+}
+
+/**
  * 五个写方法（MKCOL/PUT/DELETE/COPY/MOVE）的公共编排：
  * 只读窗口 403 → 锁存储 500 → 锁 423 → 各方法业务校验与写入（异常走错误映射）。
  * 文件空间事务与写语义（覆盖进回收站、软删、移动/复制）全部委托 FileSpace。
@@ -73,13 +106,8 @@ export async function handleWebdavWrite(input: {
 		ifHeader: request.headers.get("if") ?? undefined,
 		lockToken: request.headers.get("lock-token") ?? undefined,
 	});
-	if (gate.status === "unavailable") {
-		return textResponse(
-			gate.cause === "store-missing" ? LOCK_STORE_MISSING : LOCK_CHECK_FAILED,
-			500,
-		);
-	}
-	if (gate.status === "locked") return textResponse(LOCKED, 423);
+	const gateResponse = lockGateResponse(gate);
+	if (gateResponse) return gateResponse;
 
 	const writeInput: WriteInput = {
 		request,
@@ -120,11 +148,10 @@ async function handleMkcol(input: WriteInput): Promise<Response> {
 		name,
 		...actorOf(context),
 	});
-	await deps.audit(context, {
-		action: "webdav.write",
-		resourceType: "node",
-		resourceId: created.id,
-		metadata: { method, path: hrefFor(segments), name: created.name },
+	await recordWebdavWrite(context, deps, created.id, {
+		method,
+		path: hrefFor(segments),
+		name: created.name,
 	});
 	return new Response(null, { status: 201 });
 }
@@ -201,11 +228,10 @@ async function handlePut(input: WriteInput): Promise<Response> {
 		...actorOf(context),
 	});
 	if (committed.skipped) return textResponse("文件保存失败", 500);
-	await deps.audit(context, {
-		action: "webdav.write",
-		resourceType: "node",
-		resourceId: committed.node.id,
-		metadata: { method, path: hrefFor(segments), size: finalSize },
+	await recordWebdavWrite(context, deps, committed.node.id, {
+		method,
+		path: hrefFor(segments),
+		size: finalSize,
 	});
 	return new Response(null, { status: existing ? 204 : 201 });
 }
@@ -218,27 +244,27 @@ async function handleDelete(input: WriteInput): Promise<Response> {
 		nodeIds: [node.id],
 		...actorOf(context),
 	});
-	await deps.audit(context, {
-		action: "webdav.write",
-		resourceType: "node",
-		resourceId: node.id,
-		metadata: { method, path: hrefFor(segments), name: node.name },
+	await recordWebdavWrite(context, deps, node.id, {
+		method,
+		path: hrefFor(segments),
+		name: node.name,
 	});
 	return new Response(null, { status: 204 });
 }
 
 /**
- * COPY/MOVE 写前顺序（工单 06 固定，无锁场景下结果与迁移前一致）：
+ * COPY/MOVE 写前顺序（评审修复后固定，无锁场景下结果与迁移前一致）：
  * 公共写门（只读 403 → 锁存储 500 → 源锁 423，在 handleWebdavWrite）
  * → Destination 缺失/URL/协议/主机/路径/段校验 400
- * → 目标锁检查（锁存储 500 / 目标祖先链 423；传入请求的 If 与 Lock-Token，与源锁门一致）
  * → 源路径解析 404
  * → 目标父目录/名称校验 409/400
- * → Overwrite 412
+ * → Overwrite F 且目标已存在 412
+ * → 目标锁检查（锁存储 500 / 目标祖先链 423；传入请求的 If 与 Lock-Token，与源锁门一致）
  * → MOVE 自身 403 / 进自身子树 409
  * → fileSpace.copy/move。
- * 目标锁检查放在 Destination 校验之后、所有目标业务判定之前：非法目标先 400；
- * 合法目标即使不存在、父目录缺失、Overwrite F 或源缺失，也先按 423 拒绝，避免绕开目标上的锁。
+ * 语义：目标被锁且默认 Overwrite（T）时无论目标是否存在、祖先锁（含根）均 423；
+ * 目标已存在 + Overwrite F 先报前置条件失败 412（即使被锁也不写）；
+ * Overwrite F 且目标不存在但祖先被锁时仍 423；带有效 If/Lock-Token 放行。
  */
 async function handleCopyOrMove(input: WriteInput): Promise<Response> {
 	const {
@@ -268,22 +294,6 @@ async function handleCopyOrMove(input: WriteInput): Promise<Response> {
 	}
 	const destinationSegments = destinationResolution.segments;
 
-	// 目标路径锁检查：与源路径公共锁门同源（祖先链含自身与根、If 与 Lock-Token 子串匹配令牌），
-	// 但目标被锁绝不静默放行；锁存储缺失/异常沿用既有 500 文案。
-	const targetGate = await checkWriteLock(deps.lockStore, destinationSegments, {
-		ifHeader: request.headers.get("if") ?? undefined,
-		lockToken: request.headers.get("lock-token") ?? undefined,
-	});
-	if (targetGate.status === "unavailable") {
-		return textResponse(
-			targetGate.cause === "store-missing"
-				? LOCK_STORE_MISSING
-				: LOCK_CHECK_FAILED,
-			500,
-		);
-	}
-	if (targetGate.status === "locked") return textResponse(LOCKED, 423);
-
 	const { node: source } = await resolvePath(context, segments);
 	if (!source) return textResponse("资源不存在", 404);
 	const destination = await parentForSegments(context, destinationSegments);
@@ -296,6 +306,16 @@ async function handleCopyOrMove(input: WriteInput): Promise<Response> {
 	if (destination.existing && !overwrite) {
 		return textResponse("目标已存在", 412);
 	}
+
+	// 目标路径锁检查：与源路径公共锁门同源（祖先链含自身与根、If 与 Lock-Token 子串匹配令牌），
+	// 但目标被锁绝不静默放行；锁存储缺失/异常沿用既有 500 文案。
+	// 位于源/目标业务校验与 Overwrite 412 之后：目标已存在且 Overwrite F 时先报 412、不写。
+	const targetGate = await checkWriteLock(deps.lockStore, destinationSegments, {
+		ifHeader: request.headers.get("if") ?? undefined,
+		lockToken: request.headers.get("lock-token") ?? undefined,
+	});
+	const targetGateResponse = lockGateResponse(targetGate);
+	if (targetGateResponse) return targetGateResponse;
 
 	if (method === "MOVE") {
 		const samePrefix =
@@ -318,15 +338,10 @@ async function handleCopyOrMove(input: WriteInput): Promise<Response> {
 			overwrite,
 			...actorOf(context),
 		});
-		await deps.audit(context, {
-			action: "webdav.write",
-			resourceType: "node",
-			resourceId: moved.moved[0]?.id ?? source.id,
-			metadata: {
-				method,
-				from: hrefFor(segments),
-				to: hrefFor(destinationSegments),
-			},
+		await recordWebdavWrite(context, deps, moved.moved[0]?.id ?? source.id, {
+			method,
+			from: hrefFor(segments),
+			to: hrefFor(destinationSegments),
 		});
 		return new Response(null, { status: destination.existing ? 204 : 201 });
 	}
@@ -338,15 +353,10 @@ async function handleCopyOrMove(input: WriteInput): Promise<Response> {
 		conflict: overwrite ? "overwrite" : "fail",
 		...actorOf(context),
 	});
-	await deps.audit(context, {
-		action: "webdav.write",
-		resourceType: "node",
-		resourceId: copied.copied[0]?.id ?? source.id,
-		metadata: {
-			method,
-			from: hrefFor(segments),
-			to: hrefFor(destinationSegments),
-		},
+	await recordWebdavWrite(context, deps, copied.copied[0]?.id ?? source.id, {
+		method,
+		from: hrefFor(segments),
+		to: hrefFor(destinationSegments),
 	});
 	return new Response(null, { status: destination.existing ? 204 : 201 });
 }

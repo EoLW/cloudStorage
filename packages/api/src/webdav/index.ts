@@ -1,43 +1,16 @@
-export { mapOrpcErrorToResponse } from "./errors";
+/**
+ * WebDAV 协议模块的窄公共面（ADR-0017）：只导出接入层与测试实际使用的入口。
+ * 内部模块（paths/resolve/xml/lock/write/errors/destination）直接相对导入，不在此转发。
+ */
+export { unauthorizedResponse } from "./errors";
 export {
 	createWebdavProtocolHandler,
 	type WebdavProtocolHandler,
 } from "./handler";
-export {
-	type CheckLockResult,
-	checkLock,
-	checkWriteLock,
-	LOCK_KEY_PREFIX,
-	lockKey,
-	type WriteLockGateResult,
-} from "./lock";
-export {
-	hasInvalidWebdavSegments,
-	hrefFor,
-	parseDestinationSegments,
-	parseSegments,
-	resolveForwardedPrefix,
-} from "./paths";
+export { lockKey } from "./lock";
+export { resolveForwardedPrefix } from "./paths";
 export type {
 	LockStore,
-	WebdavAuditEntry,
-	WebdavAuditPort,
-	WebdavFileSpaceFactory,
 	WebdavProtocolDeps,
 	WebdavRequestContext,
-	WebdavStreamFileInput,
-	WebdavStreamFilePort,
 } from "./ports";
-export {
-	parentForSegments,
-	type ResolvedWebdavParent,
-	type ResolvedWebdavPath,
-	resolvePath,
-	type WebdavPathContext,
-} from "./resolve";
-export {
-	buildLockResponse,
-	buildPropfindResponse,
-	escapeXml,
-	type PropfindRow,
-} from "./xml";

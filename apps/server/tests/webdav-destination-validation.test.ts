@@ -514,7 +514,7 @@ describe("WebDAV COPY/MOVE 目标锁与 Destination 校验（直调处理器 + �
 		).toBe(201);
 	});
 
-	it("目标不存在或祖先目录被锁同样 423；带令牌后按既有目标父目录语义返回", async () => {
+	it("目标不存在或祖先目录被锁同样 423；带令牌后放行；目标父缺失 409 先于目标锁", async () => {
 		expect((await put(rootPath("/src.txt"), "src-body")).status).toBe(201);
 		expect((await put(rootPath("/src2.txt"), "src2-body")).status).toBe(201);
 		expect(
@@ -583,7 +583,27 @@ describe("WebDAV COPY/MOVE 目标锁与 Destination 校验（直调处理器 + �
 		expect(await getText(rootPath("/locked-dir/moved.txt"))).toBe("src2-body");
 		expect((await get(rootPath("/src2.txt"))).status).toBe(404);
 
-		// 目标不存在、中间目录也不存在但祖先路径被锁：先 423；带令牌后按既有语义 409
+		// 目标不存在、祖先目录存在且被锁，Overwrite F：父目录校验与 Overwrite 判定先过，再查目标锁 → 423；带令牌后 201。
+		const overwriteFIntoLockedDir = await copyOrMove(
+			"COPY",
+			rootPath("/src.txt"),
+			destinationUrl(rootPath("/locked-dir/overwrite-f.txt")),
+			{ Overwrite: "F" },
+		);
+		await expectTextResponse(overwriteFIntoLockedDir, 423, "资源已被锁定");
+		const overwriteFIntoLockedDirAllowed = await copyOrMove(
+			"COPY",
+			rootPath("/src.txt"),
+			destinationUrl(rootPath("/locked-dir/overwrite-f.txt")),
+			{ Overwrite: "F", If: `(<${dirToken}>)` },
+		);
+		expect(overwriteFIntoLockedDirAllowed.status).toBe(201);
+		expect(await getText(rootPath("/locked-dir/overwrite-f.txt"))).toBe(
+			"src-body",
+		);
+
+		// 中间目录不存在：目标父校验（409）先于目标锁检查，祖先路径上的锁此时不会被查询；
+		// 带锁令牌也仍是 409。
 		const ancestorToken =
 			"opaquelocktoken:dddddddd-1111-4111-8111-111111111111";
 		await lockStore.setIfAbsent(
@@ -591,19 +611,23 @@ describe("WebDAV COPY/MOVE 目标锁与 Destination 校验（直调处理器 + �
 			ancestorToken,
 			60_000,
 		);
-		const lockedGhostParent = await copyOrMove(
+		const missingParentBeforeTargetLock = await copyOrMove(
 			"COPY",
 			rootPath("/src.txt"),
 			destinationUrl(rootPath("/ghost-dir/target.txt")),
 		);
-		await expectTextResponse(lockedGhostParent, 423, "资源已被锁定");
-		const unlockedGhostParent = await copyOrMove(
+		await expectTextResponse(
+			missingParentBeforeTargetLock,
+			409,
+			"目标父目录不存在",
+		);
+		const missingParentWithToken = await copyOrMove(
 			"COPY",
 			rootPath("/src.txt"),
 			destinationUrl(rootPath("/ghost-dir/target.txt")),
 			{ If: `(<${ancestorToken}>)` },
 		);
-		await expectTextResponse(unlockedGhostParent, 409, "目标父目录不存在");
+		await expectTextResponse(missingParentWithToken, 409, "目标父目录不存在");
 	});
 
 	it("根锁与挂载根目录锁：目标祖先链被锁 423，带根令牌同时放行源与目标", async () => {
@@ -646,7 +670,7 @@ describe("WebDAV COPY/MOVE 目标锁与 Destination 校验（直调处理器 + �
 		expect((await get(rootPath("/root-target.txt"))).status).toBe(404);
 	});
 
-	it("顺序：目标锁先于源 404、目标父 409 与 Overwrite 412；源锁仍优先于 Destination 校验", async () => {
+	it("顺序：源 404 与目标父 409 先于目标锁；Overwrite F 412 先于目标锁；源锁仍优先于 Destination 校验", async () => {
 		expect((await put(rootPath("/src.txt"), "src-body")).status).toBe(201);
 		expect((await put(rootPath("/existing.txt"), "old-target")).status).toBe(
 			201,
@@ -658,12 +682,13 @@ describe("WebDAV COPY/MOVE 目标锁与 Destination 校验（直调处理器 + �
 			missingToken,
 			60_000,
 		);
-		const lockedBeforeSource404 = await copyOrMove(
+		// 源不存在：源 404 先于目标锁检查。
+		const source404BeforeTargetLock = await copyOrMove(
 			"COPY",
 			rootPath("/no-source.txt"),
 			destinationUrl(rootPath("/missing-target.txt")),
 		);
-		await expectTextResponse(lockedBeforeSource404, 423, "资源已被锁定");
+		await expectTextResponse(source404BeforeTargetLock, 404, "资源不存在");
 
 		const existingToken =
 			"opaquelocktoken:13131313-1111-4111-8111-111111111111";
@@ -672,21 +697,22 @@ describe("WebDAV COPY/MOVE 目标锁与 Destination 校验（直调处理器 + �
 			existingToken,
 			60_000,
 		);
-		// 目标被锁且 Overwrite F：锁先于 412；带令牌后进入 Overwrite 判定 → 412
-		const lockedBeforeOverwrite = await copyOrMove(
+		// 目标已存在且被锁 + Overwrite F：Overwrite 前置条件（412）先于目标锁检查，即使被锁也不写；
+		// 带令牌同样 412。
+		const overwriteBlockedCopy = await copyOrMove(
 			"COPY",
 			rootPath("/src.txt"),
 			destinationUrl(rootPath("/existing.txt")),
 			{ Overwrite: "F" },
 		);
-		await expectTextResponse(lockedBeforeOverwrite, 423, "资源已被锁定");
-		const overwriteBlockedCopy = await copyOrMove(
+		await expectTextResponse(overwriteBlockedCopy, 412, "目标已存在");
+		const overwriteBlockedCopyWithToken = await copyOrMove(
 			"COPY",
 			rootPath("/src.txt"),
 			destinationUrl(rootPath("/existing.txt")),
 			{ Overwrite: "F", If: `(<${existingToken}>)` },
 		);
-		await expectTextResponse(overwriteBlockedCopy, 412, "目标已存在");
+		await expectTextResponse(overwriteBlockedCopyWithToken, 412, "目标已存在");
 		const overwriteBlockedMove = await copyOrMove(
 			"MOVE",
 			rootPath("/src.txt"),
@@ -694,6 +720,15 @@ describe("WebDAV COPY/MOVE 目标锁与 Destination 校验（直调处理器 + �
 			{ Overwrite: "F", "Lock-Token": `<${existingToken}>` },
 		);
 		await expectTextResponse(overwriteBlockedMove, 412, "目标已存在");
+		expect(await getText(rootPath("/existing.txt"))).toBe("old-target");
+
+		// 目标被锁 + 默认 Overwrite T + 目标已存在：目标锁检查在 Overwrite 判定之后 → 423。
+		const lockedWithDefaultOverwrite = await copyOrMove(
+			"COPY",
+			rootPath("/src.txt"),
+			destinationUrl(rootPath("/existing.txt")),
+		);
+		await expectTextResponse(lockedWithDefaultOverwrite, 423, "资源已被锁定");
 
 		// Destination 校验（主机）先于目标锁：目标被锁但主机不符 → 400
 		const hostBeforeLock = await copyOrMove(
@@ -703,25 +738,30 @@ describe("WebDAV COPY/MOVE 目标锁与 Destination 校验（直调处理器 + �
 		);
 		await expectTextResponse(hostBeforeLock, 400, "Destination 不合法");
 
+		// 中间目录不存在：目标父 409 先于目标锁检查（即使祖先路径被锁），带令牌也仍是 409。
 		const parentToken = "opaquelocktoken:14141414-1111-4111-8111-111111111111";
 		await lockStore.setIfAbsent(
 			lockKey([testRootName, "no-parent-dir"]),
 			parentToken,
 			60_000,
 		);
-		const lockedBeforeParent409 = await copyOrMove(
+		const parent409BeforeTargetLock = await copyOrMove(
 			"COPY",
 			rootPath("/src.txt"),
 			destinationUrl(rootPath("/no-parent-dir/target.txt")),
 		);
-		await expectTextResponse(lockedBeforeParent409, 423, "资源已被锁定");
-		const parentMissingAfterToken = await copyOrMove(
+		await expectTextResponse(
+			parent409BeforeTargetLock,
+			409,
+			"目标父目录不存在",
+		);
+		const parent409WithToken = await copyOrMove(
 			"COPY",
 			rootPath("/src.txt"),
 			destinationUrl(rootPath("/no-parent-dir/target.txt")),
 			{ If: `(<${parentToken}>)` },
 		);
-		await expectTextResponse(parentMissingAfterToken, 409, "目标父目录不存在");
+		await expectTextResponse(parent409WithToken, 409, "目标父目录不存在");
 
 		// 源被锁：公共写门先于 Destination 校验（含非法主机）与目标锁检查
 		expect((await put(rootPath("/locked-src.txt"), "locked-src")).status).toBe(
@@ -785,6 +825,10 @@ describe("WebDAV COPY/MOVE 目标锁与 Destination 校验（直调处理器 + �
 
 	it("锁存储缺失或目标祖先链读取失败：500 既有文案，且不落目标节点与审计", async () => {
 		expect((await put(rootPath("/src.txt"), "src-body")).status).toBe(201);
+		// 目标父目录必须存在：目标父校验先于目标锁检查，才能走到读取目标祖先键的分支。
+		expect(
+			(await request(rootPath("/flaky-dir"), { method: "MKCOL" })).status,
+		).toBe(201);
 		const auditBefore = (await auditRows()).length;
 		const keysBefore = [...storage.listKeys(defaultConnection.id)].sort();
 
@@ -843,7 +887,7 @@ describe("WebDAV COPY/MOVE 目标锁与 Destination 校验（直调处理器 + �
 		expect(await getText(rootPath("/src.txt"))).toBe("src-body");
 		expect((await get(rootPath("/null-store-target.txt"))).status).toBe(404);
 		expect((await get(rootPath("/flaky-dir/target.txt"))).status).toBe(404);
-		expect(await activeChildCount(rootId)).toBe(1);
+		expect(await activeChildCount(rootId)).toBe(2);
 		expect(await auditRows()).toHaveLength(auditBefore);
 		expect([...storage.listKeys(defaultConnection.id)].sort()).toEqual(
 			keysBefore,
@@ -1069,6 +1113,51 @@ describe("WebDAV COPY/MOVE 目标锁与 Destination 校验（直调处理器 + �
 		);
 		expect(prefixCompatFallback.status).toBe(201);
 		expect(await getText(rootPath("/compat-fallback.txt"))).toBe("src-body");
+
+		// 兼容分支仅适用于带 http/https scheme 的绝对 URL：
+		// protocol-relative（原始或清理后以 // 开头）即使带前缀也按允许主机集合校验 → 400。
+		const prefixProtocolRelative = await requestWith(
+			handler,
+			rootPath("/src.txt"),
+			{
+				method: "COPY",
+				headers: {
+					Destination: `//evil.example.com/api/webdav/${testRootName}/compat-protocol-relative.txt`,
+					"X-Forwarded-Prefix": "/api",
+				},
+			},
+		);
+		await expectTextResponse(prefixProtocolRelative, 400, "Destination 不合法");
+		const prefixTabProtocolRelative = await requestWith(
+			handler,
+			rootPath("/src.txt"),
+			{
+				method: "COPY",
+				headers: {
+					Destination: `/\t/evil.example.com/api/webdav/${testRootName}/compat-tab-relative.txt`,
+					"X-Forwarded-Prefix": "/api",
+				},
+			},
+		);
+		await expectTextResponse(
+			prefixTabProtocolRelative,
+			400,
+			"Destination 不合法",
+		);
+		// 非 http(s) 的绝对 URL 即使带前缀同样 400。
+		const prefixNonHttp = await requestWith(handler, rootPath("/src.txt"), {
+			method: "COPY",
+			headers: {
+				Destination: `ftp://drive.example.com/api/webdav/${testRootName}/compat-ftp.txt`,
+				"X-Forwarded-Prefix": "/api",
+			},
+		});
+		await expectTextResponse(prefixNonHttp, 400, "Destination 不合法");
+		expect((await get(rootPath("/compat-protocol-relative.txt"))).status).toBe(
+			404,
+		);
+		expect((await get(rootPath("/compat-tab-relative.txt"))).status).toBe(404);
+		expect((await get(rootPath("/compat-ftp.txt"))).status).toBe(404);
 
 		// 兼容策略仍要求路径在 WebDAV 根内
 		const prefixOutsideRoot = await requestWith(handler, rootPath("/src.txt"), {

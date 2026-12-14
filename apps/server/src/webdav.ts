@@ -3,6 +3,7 @@ import { writeAudit } from "@cloudstorage/api/lib/audit";
 import {
 	createWebdavProtocolHandler,
 	resolveForwardedPrefix,
+	unauthorizedResponse,
 	type WebdavRequestContext,
 } from "@cloudstorage/api/webdav";
 import { eq, webdavCredentials } from "@cloudstorage/db";
@@ -17,36 +18,26 @@ import { createWebdavLockStore } from "./webdav-lock-store";
 // 兼容契约：既有单测直接 import 该辅助；实现已迁入协议模块，这里保留再导出。
 export { resolveForwardedPrefix };
 
-function unauthorized(): Response {
-	return new Response("需要 WebDAV 认证", {
-		status: 401,
-		headers: {
-			"WWW-Authenticate": 'Basic realm="CloudStorage WebDAV", charset="UTF-8"',
-			"Content-Type": "text/plain; charset=utf-8",
-		},
-	});
-}
-
 async function authenticate(
 	deps: Services,
 	c: { req: { header: (name: string) => string | undefined; raw: Request } },
 ): Promise<{ context: WebdavRequestContext } | { error: Response }> {
 	const header = c.req.header("authorization");
-	if (!header?.startsWith("Basic ")) return { error: unauthorized() };
+	if (!header?.startsWith("Basic ")) return { error: unauthorizedResponse() };
 	let decoded: string;
 	try {
 		decoded = Buffer.from(header.slice(6), "base64").toString("utf8");
 	} catch {
-		return { error: unauthorized() };
+		return { error: unauthorizedResponse() };
 	}
 	const separator = decoded.indexOf(":");
-	if (separator < 0) return { error: unauthorized() };
+	if (separator < 0) return { error: unauthorizedResponse() };
 	// Windows 重定向器有时会把服务器名当域前缀拼进用户名（如 localhost\dav_xxx）。
 	const rawUsername = decoded.slice(0, separator);
 	const username = rawUsername.includes("\\")
 		? rawUsername.slice(rawUsername.lastIndexOf("\\") + 1)
 		: rawUsername;
-	if (!username) return { error: unauthorized() };
+	if (!username) return { error: unauthorizedResponse() };
 	const password = decoded.slice(separator + 1);
 	const rows = await deps.db
 		.select()
@@ -54,12 +45,13 @@ async function authenticate(
 		.where(eq(webdavCredentials.username, username))
 		.limit(1);
 	const credential = rows[0];
-	if (!credential || credential.revokedAt) return { error: unauthorized() };
+	if (!credential || credential.revokedAt)
+		return { error: unauthorizedResponse() };
 	if (!(await verifyPasswordHash(password, credential.passwordHash))) {
-		return { error: unauthorized() };
+		return { error: unauthorizedResponse() };
 	}
 	const user = await loadApiUser(deps, credential.userId);
-	if (!user || user.disabled) return { error: unauthorized() };
+	if (!user || user.disabled) return { error: unauthorizedResponse() };
 	await deps.db
 		.update(webdavCredentials)
 		.set({ lastUsedAt: new Date() })

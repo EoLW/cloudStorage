@@ -45,7 +45,7 @@ TDD 红绿记录（工作树根 `D:\tmp\webdav-worktrees\ticket-05`）：
 - COPY：Overwrite F 412；覆盖 204 且目标旧节点进回收站（`originalParentId`、旧对象仍在）；新副本内容可读；新建 201；COPY 进自身子树 400 `不能把文件夹移动或复制到自身及其子目录中`；审计 `{method, from, to}` 与 resourceId。
 - MOVE：Overwrite F 412；同路径 403（含大小写等价写法）；进自身子树 409；覆盖 204 且旧目标进回收站、MOVE 后源 404、目标可读；新名称 201；审计 `{method, from, to}` 与 resourceId。
 - COPY/MOVE 前置顺序：缺/非法/越界/空 Destination 400；源 404 先于目标父 409 与 Overwrite 412。
-- 写门：同步 running 任务时 MKCOL/PUT 403 且不落对象/审计，只读 403 优先于锁存储缺 500；预置文件锁无令牌 423、`If` 令牌放行 201；源被锁且缺 Destination 先 423（锁门先于 Destination）；目录锁阻止子写入、`Lock-Token` 放行；`lockStore: null` → 500 `Redis 不可用，无法安全执行 WebDAV 写操作`；`get` 抛错 → 500 `Redis 不可用，无法校验 WebDAV 锁`。
+- 写门：同步 running 任务时 MKCOL/PUT 403 且不落对象/审计，只读 403 优先于锁存储缺 500；预置 WebDAV 锁无令牌 423、`If` 令牌放行 201；源被锁且缺 Destination 先 423（锁门先于 Destination）；目录锁阻止子写入、`Lock-Token` 放行；`lockStore: null` → 500 `Redis 不可用，无法安全执行 WebDAV 写操作`；`get` 抛错 → 500 `Redis 不可用，无法校验 WebDAV 锁`。
 - PUT 条件请求：If-None-Match `*` 已存在 412 `目标已存在`；If-Match 无目标 412 `目标不存在`、不匹配 412 `版本已变化，请刷新后重试`、匹配与 `*` 放行 204；If-None-Match `*` 新建 201。
 - PUT 物理失败：`failNextPut` 模拟 putObject 抛错 → 500 `写入对象失败：simulated storage write failure`；旧节点仍活跃、旧内容可读、旧对象唯一保留、无审计；新建失败无节点/对象/审计。
 - 错误映射：BAD_REQUEST 400 / UNAUTHORIZED 401+challenge+小写 utf-8 / FORBIDDEN 403 / NOT_FOUND 404 / CONFLICT 409 / TOO_MANY_REQUESTS 429 / 其他 ORPC（GONE）500+原消息 / INTERNAL_SERVER_ERROR 500 / 普通 Error 500+消息 / 空消息与抛非 Error 500 `服务器内部错误`。
@@ -64,3 +64,9 @@ TDD 红绿记录（工作树根 `D:\tmp\webdav-worktrees\ticket-05`）：
 - 顺手项 E2E 范围映射已保留：新增 patterns 后 `tests/tools/e2e-scope.test.ts` 既有 32 条断言原样通过，无需改测试。
 - 工单 06 的 COPY/MOVE 目标锁与 Destination 来源/越界加固仍未做，本工单保持既有行为（例如异构主机 Destination 仍接受、不检查目标锁）；错误状态表仍为本工单迁移后的既有语义，工单 07 再收口。
 - 未修改 `.scratch/dev-environment-hardening/implementation-contract.md`、其他工单文件与规格；未 push。
+
+### 2026-12-15 评审修复补充（impl-review-fixes）
+
+- 术语修正：上文「预置文件锁」改为「预置 WebDAV 锁」（GLOSSARY 避免词：文件锁）。
+- 公共写门与 COPY/MOVE 目标锁门的 500/423 文案与映射抽为 `write.ts` 的 `lockGateResponse()` 共用；`LOCKED` 文案收口到 `lock.ts` 的 `LOCKED_MESSAGE`；5 处审计调用收口为 `recordWebdavWrite()`。写方法业务语义与审计动作名未变。
+- COPY/MOVE 写前顺序经评审修复调整（目标锁改为位于源 404、目标父 409、Overwrite F 412 之后），当前顺序与语义以 `issues/06` 的「评审修复补充」与 `spec.md` 的「评审修复」为准；本工单验收项与 Status 不变。

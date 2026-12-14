@@ -64,3 +64,9 @@ TDD 红绿记录（工作树根 `D:\tmp\webdav-worktrees\ticket-06`）：
 - 新行为带来的预期变化：异构主机绝对 URL 与协议相对 URL 不再被接受（原实现只看 pathname）；非 http/https 绝对 URL 不再被接受；`..` 离开 WebDAV 根与编码 `%2e%2e` 现在明确 400（原实现可能折叠后落到根内或交由后续校验）。
 - 按本轮约定未启动 dev 服务、未跑 E2E；`06-webdav` 端到端断言未改，由 lead 在集成验收阶段运行。
 - 未修改 `.scratch/dev-environment-hardening/implementation-contract.md`、其他工单文件与规格；未 push。
+
+### 2026-12-15 评审修复补充（impl-review-fixes）
+
+- 目标锁顺序调整（Spec 评审 #4 / 用户故事 27）：原顺序把目标锁检查放在源/目标存在性与 Overwrite 判定之前，导致「目标已存在 + Overwrite F + 目标被锁」返回 423。现顺序为：公共写门 → Destination 缺失/校验 400 → 源 404 → 目标父/名 409/400 → Overwrite F 且目标已存在 412 → 目标锁检查（500/423）→ MOVE 自身 403/子树 409 → copy/move。语义：目标被锁且默认 Overwrite（T）→ 423（含目标不存在、祖先/根锁）；目标已存在 + Overwrite F → 412（即使被锁也不写）；Overwrite F 且目标不存在但祖先被锁 → 423；有效 If/Lock-Token 放行。
+- Destination 主机校验收紧（Spec 评审 #3）：无 `x-forwarded-host` 但 `X-Forwarded-Prefix` 非空时的兼容放行分支仅适用于带 http/https scheme 的绝对 URL；protocol-relative（原始或清理后以 `//` 开头）与非 http(s) 目标一律按允许主机集合校验，不匹配 400。既有 `webdav-worker.test.ts:671-733` 的 `https://drive.example.com/api/webdav/...` + prefix 201 保持；上述「协议相对 `//evil/...` 带前缀也会通过」限制已消除。
+- 用例调整（`webdav-destination-validation.test.ts`，有意按新顺序）：原「目标锁先于源 404 / 目标父 409 / Overwrite 412」断言改为源 404、目标父 409、Overwrite F 412 先于目标锁；目标父缺失 + 祖先被锁改为 409（带令牌仍 409）；新增 Overwrite F + 目标不存在 + 祖先被锁 → 423/令牌放行 201；锁存储读取失败用例先建目标父目录以走到目标锁分支。其余既有断言不变。

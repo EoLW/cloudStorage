@@ -7,6 +7,10 @@ import { createFileSpace, type FileSpace } from "@cloudstorage/api/file-space";
 import { writeAudit } from "@cloudstorage/api/lib/audit";
 import { normalizeNameKey } from "@cloudstorage/api/lib/names";
 import {
+	getQuotaSettings,
+	saveQuotaSettings,
+} from "@cloudstorage/api/lib/settings";
+import {
 	createWebdavProtocolHandler,
 	type LockStore,
 	lockKey,
@@ -1160,6 +1164,37 @@ describe("WebDAV 写方法协议（直调处理器 + 真实 PostgreSQL + 内存�
 		).toBe("fresh");
 	});
 
+	it("PUT 配额预检：声明 Content-Length 超过单文件上限返回 400 且不落节点/对象；边界内成功", async () => {
+		const originalQuota = await getQuotaSettings(db);
+		try {
+			await saveQuotaSettings(db, { maxFileSizeBytes: 5 });
+			const auditBefore = (await auditRows()).length;
+			const overLimit = await put(rootPath("/over-limit.txt"), "123456");
+			expect(overLimit.status).toBe(400);
+			expect(overLimit.headers.get("content-type")).toBe(
+				"text/plain; charset=UTF-8",
+			);
+			expect(await overLimit.text()).toBe("文件大小超过系统限制");
+			expect(storage.listKeys(defaultConnection.id)).toEqual([]);
+			expect(await auditRows()).toHaveLength(auditBefore);
+			expect(
+				(await request(rootPath("/over-limit.txt"), { method: "GET" })).status,
+			).toBe(404);
+
+			const atLimit = await put(rootPath("/at-limit.txt"), "12345");
+			expect(atLimit.status).toBe(201);
+			expect(
+				await (
+					await request(rootPath("/at-limit.txt"), { method: "GET" })
+				).text(),
+			).toBe("12345");
+			expect(storage.listKeys(defaultConnection.id)).toHaveLength(1);
+		} finally {
+			await saveQuotaSettings(db, {
+				maxFileSizeBytes: originalQuota.maxFileSizeBytes,
+			});
+		}
+	});
 	it("PUT 物理写入失败：500 文案、旧文件保留、不写审计、清理临时对象", async () => {
 		expect((await put(rootPath("/report.txt"), "version-1")).status).toBe(201);
 		const v1 = await activeNode(rootId, "report.txt");

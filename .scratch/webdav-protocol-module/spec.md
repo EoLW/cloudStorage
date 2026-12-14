@@ -117,3 +117,53 @@ Status: resolved
 - 收口验证（工作树 `ticket-07`）：指定 16 个测试文件 185 条用例全绿（退出码 0）；`bun run check-types` 退出码 0；`bun run lint` 退出码 0；`bun run tracker:check --dir webdav-protocol-module` 退出码 0。
 - 最终验收安排：`06-webdav` E2E 段落由 lead 在合入集成分支后按 TESTING.md 运行（`bun run verify:e2e -- 06-webdav`，需要 Web、API、Worker 与 Redis 同时在线），并补 E2E 证据；本轮实现者按约定未启动 dev 服务、未跑 E2E、未改 E2E 断言、未 push。
 - 已知限制：当前生产路径无代码主动抛 `gone()`，WebDAV 的 410 仅在收到 `GONE` 领域错误时触发；WebDAV 按路径的软删节点仍为 404。其余见工单 07 Comments。
+
+### 2026-12-15 评审修复（impl-review-fixes）
+
+按 Spec/Standards 评审（`D:\tmp\webdav-protocol-notes\review-spec.md`、`review-standards.md`）完成 A–F 批修复；行为修复均先写失败用例再实现（红→绿记录见下）。分支 `ticket/webdav-review-fixes`。工单 05/06/07 的 Status 与勾选保持不变。
+
+**A. 空白末段绕过锁/规范化不一致（评审 #1，高）**
+
+- `packages/api/src/lib/names.ts`：`normalizeNameKey` 改为 `normalizeNfc(name.trim()).toLowerCase()`，与 `validateNodeName` 的 trim 语义同源；更新 `names.ts`、`nodes.ts`、`webdav/lock.ts` 注释。文件空间同名查找、WebDAV 路径解析、锁键、目标锁与 COPY/MOVE samePrefix 都走同一规范化。
+- 用例：`webdav-lock-protocol.test.ts` 新增「空白等价路径与规范化」——LOCK `space.txt` 后 `space.txt%20` 无令牌 PUT、COPY/MOVE 目标为空格写法均 423；`space.txt%20`/`%20space.txt` 带有效 If/Lock-Token 正常覆盖/复制/移动；UNLOCK 后空格写法写入成功；GET/PROPFIND 空格路径命中既有节点。`webdav-lock-store.test.ts` 补锁键 trim 等价；`shared-child-lookup.test.ts` 补查询与 GET 的 trim 命中；`core-rules.test.ts` 补 `normalizeNameKey` trim 断言。
+
+**B. X-Forwarded-Prefix 兼容分支放行 protocol-relative（评审 #3）**
+
+- `packages/api/src/webdav/destination.ts`：新增 `isAbsoluteHttpDestination`（按 WHATWG 规则清理制表符/换行并 trim 后只认 `http://`/`https://`）；无 `x-forwarded-host` 且前缀非空时的放行分支只对显式 http(s) 绝对 URL 生效。`//evil.example.com/...`、`/\t/evil...` 等 protocol-relative 与非 http(s) 目标仍按允许主机集合校验，不匹配 400。
+- 用例：`webdav-destination-validation.test.ts` 新增 prefix + `//evil`、prefix + 制表符版 protocol-relative、prefix + `ftp://` 均 400 且不落节点/审计；既有 `https://drive.example.com/api/webdav/...` + prefix 201 保持。
+- 已知限制：仅凭 `X-Forwarded-Prefix` 无法证明外部主机合法（兼容分支本身限制）；部署方须由反向代理设置/覆盖 `X-Forwarded-Host`，详见工单 06 Comments。
+
+**C. 目标锁与 Overwrite:F 顺序（评审 #4；用户故事 27）**
+
+- `packages/api/src/webdav/write.ts`：`handleCopyOrMove` 顺序调整为 公共写门（只读 403→锁存储 500→源锁 423）→ Destination 缺失/校验 400 → 源解析 404 → 目标父/名 409/400 → Overwrite F 且目标已存在 412 → 目标锁检查（500/423）→ MOVE 自身 403/子树 409 → fileSpace.copy/move → 审计/状态。
+- 语义：目标被锁且默认 Overwrite（T）→ 423（含目标不存在、祖先/根锁）；目标已存在 + Overwrite F → 412（即使被锁也不写）；Overwrite F 且目标不存在但祖先被锁 → 423；有效 If/Lock-Token 放行。
+- 用例（`webdav-destination-validation.test.ts`，有意按新顺序调整）：原「目标锁先于源 404/目标父 409/Overwrite 412」改为「源 404、目标父 409、Overwrite F 412 先于目标锁」；源缺失 + 目标被锁 → 404；目标已存在 + 被锁 + Overwrite F → 412（带令牌仍 412）；目标被锁 + 默认 Overwrite T → 423；目标父缺失 + 祖先被锁 → 409（带令牌仍 409）；新增 Overwrite F + 目标不存在 + 祖先被锁 → 423/令牌放行 201。锁存储失败用例先建目标父目录以走到目标锁读取分支。
+
+**D. 文件数据面 410/500 收尾（评审 #2）**
+
+- `apps/server/src/data-plane.ts`：抽 `goneJson(c)` 统一 410 GONE JSON。`/data/nodes/:id/thumbnail` 先 `getNodeById`：存在且软删 → 410；缩略图缺失（ENOENT）→ 404 `缩略图不存在`；其它意外错误 → 500 `{error:"INTERNAL_SERVER_ERROR",message:"服务器处理请求失败"}`；活跃节点行为不变。`/data/download` 改为只要请求 ids 中存在已软删节点 → 410（即使同时含活跃项），仅活跃项正常 200 打包，均不存在/无活跃 → 404。
+- 用例（`error-status.test.ts`，有意调整）：混合 `ids`（已删 + 活跃）由旧 200 改为 410 GONE；新增仅活跃项 200 打包断言；新增缩略图软删 410（含缩略图文件仍在）、缺失 404、不存在 404、活跃 200、意外错误 500 不泄漏。
+- 已知限制（R1）：share-access 对软删/撤销/过期目标仍抛 NOT_FOUND→404，既有 `share-access.test.ts` 断言不改；WebDAV 按路径软删仍 404，410 仅由 `gone()` 经共享表触发。
+
+**E. 代码清理（Standards #5/#6/#8 与判断项）**
+
+- `packages/api/src/webdav/index.ts` 收窄为外部实际使用面：`createWebdavProtocolHandler`、`WebdavProtocolHandler`、`lockKey`、`resolveForwardedPrefix`、`unauthorizedResponse`、类型 `LockStore`/`WebdavRequestContext`/`WebdavProtocolDeps`；删除 `mapOrpcErrorToResponse`、`checkLock`、`checkWriteLock`、`LOCK_KEY_PREFIX`、paths/resolve/xml 等导出（内部相对导入）。
+- `apps/server/src/webdav.ts` 删除本地 `unauthorized()`，改用 `unauthorizedResponse()`（401 + WWW-Authenticate + `需要 WebDAV 认证`，Content-Type 仍为小写 `utf-8`，认证失败响应逐字节不变）。
+- `write.ts` 抽 `lockGateResponse(gate)` 统一公共写门与目标锁门的 500/423 文案与映射；`LOCKED_MESSAGE` 收口到 `lock.ts`，`handler.ts` 共用（删除两处 `LOCKED` 重复）；`recordWebdavWrite()` 收口 5 处审计调用。
+- 术语：`webdav-lock-protocol.test.ts` 用例标题「取得文件锁」→「取得 WebDAV 锁」；工单 05 Comments「预置文件锁」→「预置 WebDAV 锁」；新代码/新测试中无 WebDAV 锁的「文件锁/上传锁/租约」误用（上传任务 `租约` 为术语表正词）。
+- 未做项：不抽测试脚手架（`resolveDatabaseUrl`/`collectSubtreeIds`/`buildServices` 等，沿用仓库既有「每条用例自带数据」模式）；不移除 `createRedisPortLockStore` 回退（既有 `webdav-worker.test.ts` 依赖，已记兼容限制）；不引入 `WEBDAV_METHODS` 共享常量（方法清单改动面小，本轮未动路由注册）。
+
+**F. WebDAV 配额预检用例（评审 #6）**
+
+- `webdav-protocol-write.test.ts` 新增：`saveQuotaSettings` 临时设 `maxFileSizeBytes=5`（try/finally 恢复原值），声明 Content-Length 6 的 PUT → 400「文件大小超过系统限制」且无节点/对象/审计；边界 5 字节 PUT 201 且可读。该行为实现已存在，用例补齐验收缺口（实现前后均为绿）。
+- 未跑 E2E（按本轮约定）；真实 Redis 上的 Lua 原子行为仍由 E2E/冒烟与 `webdav-lock-store.test.ts` 的 fake eval 覆盖（已知限制）。
+- 已知限制汇总：1) share 软删/撤销/过期仍 404（R1）；2) `createRedisPortLockStore` 为非原子回退（仅在无 ioredis 客户端时构造，既有测试依赖）；3) Destination 主机校验的 prefix 兼容分支仍只在无 `x-forwarded-host` 且目标为 http(s) 绝对 URL 时放行（见工单 06）；4) 字面 `..` 在 Destination 中按 WHATWG URL 折叠，折叠后仍留在 WebDAV 根内时沿用既有语义放行（编码点段仍 400）；5) 方法清单仍分散在服务层路由注册、handler 与 write 分派处（本轮未收敛）；6) 纯空白路径段（如 `%20`）经 trim 后归一为空串，锁键会等同根键；节点名不允许纯空白（`validateNodeName` 400），不存在可被覆盖的同名节点。
+
+验证（工作树 `D:\tmp\webdav-worktrees\ticket-review-fixes`）：
+
+- 指定 16 个测试文件 → 退出码 0，`Test Files 16 passed (16)`、`Tests 202 passed (202)`。
+- 额外回归 `apps/server/tests/uploads-overwrite.test.ts`（normalizeNameKey 影响面）→ 退出码 0，`Test Files 1 passed (1)`、`Tests 6 passed (6)`。
+- `bun run check-types` → 退出码 0（`Tasks: 7 successful, 7 total`）。
+- `bun run lint` → 退出码 0。
+- `bun run tracker:check --dir webdav-protocol-module` → 退出码 0。
+- 未启动 dev 服务、未跑 E2E、未 push。
