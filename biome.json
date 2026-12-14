@@ -34,7 +34,8 @@
 			"!blob-report",
 			"!coverage",
 			"!apps/server/storage",
-			"!assets"
+			"!assets",
+			"!packages/api/prototypes"
 		]
 	},
 	"formatter": {
