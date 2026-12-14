@@ -24,7 +24,6 @@ import { normalizeCookieSecure } from "@cloudstorage/auth";
 import type { Database } from "@cloudstorage/db";
 import { sha256Hex } from "@cloudstorage/storage";
 import { ORPCError } from "@orpc/server";
-import { ZipArchive } from "archiver";
 import type { Hono } from "hono";
 
 import { createContext } from "./context";
@@ -271,45 +270,6 @@ async function streamNodeContent(
 	return streamResponse(object.stream, 200, headers);
 }
 
-async function buildZipStream(
-	context: ApiContext,
-	roots: { id: string; name: string }[],
-): Promise<Readable> {
-	const objects = objectModule(context);
-	const archive = new ZipArchive({ zlib: { level: 6 } });
-	const entries: { id: string; path: string }[] = [];
-	for (const root of roots) {
-		const node = await getNodeById(context.db, root.id);
-		if (!node || node.deletedAt) continue;
-		if (node.type === "file") {
-			entries.push({ id: node.id, path: root.name });
-			continue;
-		}
-		archive.append(Buffer.alloc(0), { name: `${root.name}/` });
-		const subtreeEntries = await objects.collectPathEntries([node.id]);
-		const nodePrefix = `${node.name}/`;
-		for (const entry of subtreeEntries) {
-			const relativePath = entry.path.startsWith(nodePrefix)
-				? entry.path.slice(nodePrefix.length)
-				: entry.path;
-			entries.push({
-				id: entry.id,
-				path: `${root.name}/${relativePath}`,
-			});
-		}
-	}
-	for (const entry of entries) {
-		try {
-			const { object } = await objects.readObject(entry.id);
-			archive.append(object.stream, { name: entry.path });
-		} catch {
-			// 工单 01 保留现有静默跳过语义；统一读取失败策略在 02 的 packZip 中收口。
-		}
-	}
-	void archive.finalize();
-	return archive;
-}
-
 function shareAccessFor(context: ApiContext) {
 	return createShareAccess({
 		db: context.db,
@@ -525,9 +485,9 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 		try {
 			const node = await getActiveNode(auth.context.db, c.req.param("id"));
 			if (node.type !== "folder") throw badRequest("该节点不是文件夹");
-			const stream = await buildZipStream(auth.context, [
-				{ id: node.id, name: node.name },
-			]);
+			const stream = await objectModule(auth.context).packZip({
+				roots: [{ id: node.id, name: node.name, includeDirectoryEntry: true }],
+			});
 			return streamResponse(stream, 200, {
 				"Content-Type": "application/zip",
 				"Content-Disposition": contentDisposition(
@@ -553,27 +513,43 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 		if ("error" in auth) return auth.error;
 		const ids = (c.req.query("ids") ?? "").split(",").filter(Boolean);
 		if (!ids.length) return json(c, 400, "BAD_REQUEST", "缺少下载项目");
-		const roots: { id: string; name: string }[] = [];
-		let hasDeleted = false;
-		for (const id of ids) {
-			const node = await getNodeById(auth.context.db, id);
-			if (node && !node.deletedAt) {
-				roots.push({ id: node.id, name: node.name });
-			} else if (node?.deletedAt) {
-				hasDeleted = true;
+		try {
+			const roots: { id: string; name: string }[] = [];
+			let hasDeleted = false;
+			for (const id of ids) {
+				const node = await getNodeById(auth.context.db, id);
+				if (node && !node.deletedAt) {
+					roots.push({ id: node.id, name: node.name });
+				} else if (node?.deletedAt) {
+					hasDeleted = true;
+				}
 			}
+			// 只要请求中存在已软删节点就统一 410：混合活跃项也不静默丢弃已删除项。
+			if (hasDeleted) return goneJson(c);
+			if (!roots.length) {
+				return json(c, 404, "NOT_FOUND", "下载内容不存在");
+			}
+			const stream = await objectModule(auth.context).packZip({
+				roots: roots.map((root) => ({
+					id: root.id,
+					name: root.name,
+					includeDirectoryEntry: true,
+				})),
+			});
+			return streamResponse(stream, 200, {
+				"Content-Type": "application/zip",
+				"Content-Disposition": contentDisposition("attachment", "download.zip"),
+				"Cache-Control": "no-store",
+			});
+		} catch (error) {
+			return nodeReadErrorResponse(
+				c,
+				auth.context.db,
+				ids[0] ?? "",
+				error,
+				"下载内容不存在",
+			);
 		}
-		// 只要请求中存在已软删节点就统一 410：混合活跃项也不静默丢弃已删除项。
-		if (hasDeleted) return goneJson(c);
-		if (!roots.length) {
-			return json(c, 404, "NOT_FOUND", "下载内容不存在");
-		}
-		const stream = await buildZipStream(auth.context, roots);
-		return streamResponse(stream, 200, {
-			"Content-Type": "application/zip",
-			"Content-Disposition": contentDisposition("attachment", "download.zip"),
-			"Cache-Control": "no-store",
-		});
 	});
 
 	app.get("/data/shares/:token", async (c) => {
@@ -657,9 +633,11 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 				expectedType: "folder",
 			});
 			const target = authorized.node;
-			const stream = await buildZipStream(context, [
-				{ id: target.id, name: target.name },
-			]);
+			const stream = await objectModule(context).packZip({
+				roots: [
+					{ id: target.id, name: target.name, includeDirectoryEntry: true },
+				],
+			});
 			return streamResponse(
 				stream,
 				200,
