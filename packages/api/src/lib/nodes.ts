@@ -96,30 +96,6 @@ export async function buildBreadcrumb(
 	return [{ id: null, name: options.rootLabel ?? "全部文件" }, ...crumbs];
 }
 
-export async function collectSubtreeIds(
-	db: Database,
-	rootIds: string[],
-): Promise<string[]> {
-	const result = new Set<string>(rootIds);
-	let frontier = [...rootIds];
-	let guard = 0;
-	while (frontier.length && guard < 1000) {
-		const rows = await db
-			.select({ id: driveNodes.id })
-			.from(driveNodes)
-			.where(inArray(driveNodes.parentId, frontier));
-		const next: string[] = [];
-		for (const row of rows) {
-			if (result.has(row.id)) continue;
-			result.add(row.id);
-			next.push(row.id);
-		}
-		frontier = next;
-		guard += 1;
-	}
-	return [...result];
-}
-
 export async function nodeRelativePath(
 	db: Database,
 	nodeId: string,

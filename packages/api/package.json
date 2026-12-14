@@ -17,12 +17,17 @@
 		"@orpc/openapi": "catalog:",
 		"@orpc/server": "catalog:",
 		"@orpc/zod": "catalog:",
+		"archiver": "^8.0.0",
 		"mime-types": "^3.0.2",
+		"sharp": "^0.35.6",
+		"unzipper": "^0.12.5",
 		"zod": "catalog:"
 	},
 	"devDependencies": {
 		"@cloudstorage/config": "workspace:*",
+		"@types/archiver": "^8.0.0",
 		"@types/mime-types": "^3.0.1",
+		"@types/unzipper": "^0.10.11",
 		"typescript": "catalog:"
 	}
 }
