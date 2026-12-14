@@ -2,6 +2,12 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { Readable } from "node:stream";
 import type { Context as ApiContext } from "@cloudstorage/api/context";
+import {
+	badRequest,
+	gone,
+	httpStatusForDomainError,
+	notFound,
+} from "@cloudstorage/api/lib/errors";
 import { extensionOf, guessMimeType } from "@cloudstorage/api/lib/names";
 import {
 	collectSubtreeIds,
@@ -18,6 +24,7 @@ import {
 import { normalizeCookieSecure } from "@cloudstorage/auth";
 import {
 	and,
+	type Database,
 	eq,
 	objectPlacements,
 	storageConnections,
@@ -74,6 +81,22 @@ function json(
 	message: string,
 ): Response {
 	return c.json({ error: code, message }, status);
+}
+
+/**
+ * 已软删资源的统一 410 JSON：状态码查共享领域错误表，响应体固定 `{ error: "GONE", message: "资源已删除" }`；
+ * 节点读取、缩略图与批量下载共用，避免重复拼装 gone() 的映射结果。
+ */
+function goneJson(c: {
+	json: (body: unknown, status?: number) => Response;
+}): Response {
+	const deleted = gone();
+	return json(
+		c,
+		httpStatusForDomainError(deleted.code),
+		deleted.code,
+		deleted.message,
+	);
 }
 
 /**
@@ -134,7 +157,7 @@ async function adminContext(
 
 async function filePlacement(context: ApiContext, nodeId: string) {
 	const node = await getActiveNode(context.db, nodeId);
-	if (node.type !== "file") throw new Error("NOT_FILE");
+	if (node.type !== "file") throw badRequest("该节点不是文件");
 	const placements = await context.db
 		.select({ placement: objectPlacements, connection: storageConnections })
 		.from(objectPlacements)
@@ -150,7 +173,7 @@ async function filePlacement(context: ApiContext, nodeId: string) {
 		)
 		.orderBy(objectPlacements.createdAt);
 	const first = placements[0];
-	if (!first) throw new Error("NO_PLACEMENT");
+	if (!first) throw notFound("文件不存在");
 	return { node, placement: first.placement, connection: first.connection };
 }
 
@@ -327,17 +350,6 @@ async function buildZipStream(
 	return archive;
 }
 
-const ORPC_ERROR_STATUS: Record<string, number> = {
-	BAD_REQUEST: 400,
-	UNAUTHORIZED: 401,
-	FORBIDDEN: 403,
-	NOT_FOUND: 404,
-	CONFLICT: 409,
-	GONE: 410,
-	TOO_MANY_REQUESTS: 429,
-	INTERNAL_SERVER_ERROR: 500,
-};
-
 function shareAccessFor(context: ApiContext) {
 	return createShareAccess({
 		db: context.db,
@@ -356,10 +368,47 @@ function shareErrorResponse(
 	fallbackMessage = "分享内容不存在",
 ): Response {
 	if (error instanceof ORPCError) {
-		const status = ORPC_ERROR_STATUS[error.code] ?? 404;
-		return json(c, status, error.code, error.message || fallbackMessage);
+		return json(
+			c,
+			httpStatusForDomainError(error.code),
+			error.code,
+			error.message || fallbackMessage,
+		);
 	}
-	return json(c, 404, "NOT_FOUND", fallbackMessage);
+	return json(c, 500, "INTERNAL_SERVER_ERROR", fallbackMessage);
+}
+
+/**
+ * 节点/文件夹读取路由的统一错误映射：领域错误状态查共享表，响应体保持 JSON `{ error, message }`。
+ * - 资源不存在：按路由原有文案返回 404 NOT_FOUND；
+ * - 存在但已软删（deletedAt 非空）：在 catch 中按 id 查库区分，返回 410 GONE；不改全局
+ *   getActiveNode 语义，分享访问对软删目标仍按 NOT_FOUND 404；
+ * - 其余领域错误按共享表映射（如 400 BAD_REQUEST 的「该节点不是文件/文件夹」）；
+ * - 未知错误统一 500，message 用通用文案，不泄漏内部细节。
+ */
+async function nodeReadErrorResponse(
+	c: { json: (body: unknown, status?: number) => Response },
+	db: Database,
+	nodeId: string,
+	error: unknown,
+	notFoundMessage: string,
+): Promise<Response> {
+	if (error instanceof ORPCError) {
+		const status = httpStatusForDomainError(error.code);
+		if (status === 404) {
+			const node = await getNodeById(db, nodeId).catch(() => null);
+			if (node?.deletedAt) return goneJson(c);
+			return json(c, 404, "NOT_FOUND", notFoundMessage);
+		}
+		if (status === 410) {
+			return json(c, 410, "GONE", error.message || "资源已删除");
+		}
+		if (status === 500) {
+			return json(c, 500, "INTERNAL_SERVER_ERROR", "服务器处理请求失败");
+		}
+		return json(c, status, error.code, error.message || "服务器处理请求失败");
+	}
+	return json(c, 500, "INTERNAL_SERVER_ERROR", "服务器处理请求失败");
 }
 
 export function registerDataPlane(app: Hono, deps: Services): void {
@@ -414,10 +463,13 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 				c.req.header("if-none-match"),
 			);
 		} catch (error) {
-			const message = (error as Error).message;
-			if (message === "NOT_FILE")
-				return json(c, 400, "BAD_REQUEST", "该节点不是文件");
-			return json(c, 404, "NOT_FOUND", "文件不存在");
+			return nodeReadErrorResponse(
+				c,
+				auth.context.db,
+				c.req.param("id"),
+				error,
+				"文件不存在",
+			);
 		}
 	});
 
@@ -434,10 +486,13 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 				c.req.header("if-none-match"),
 			);
 		} catch (error) {
-			const message = (error as Error).message;
-			if (message === "NOT_FILE")
-				return json(c, 400, "BAD_REQUEST", "该节点不是文件");
-			return json(c, 404, "NOT_FOUND", "文件不存在");
+			return nodeReadErrorResponse(
+				c,
+				auth.context.db,
+				c.req.param("id"),
+				error,
+				"文件不存在",
+			);
 		}
 	});
 
@@ -447,6 +502,9 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 		const nodeId = c.req.param("id");
 		const thumbnailPath = `${auth.context.storage.rootDir}/.thumbnails/${nodeId}.webp`;
 		try {
+			// 先按 id 判断节点是否已被软删：已删除资源统一 410，即使缩略图文件仍在。
+			const node = await getNodeById(auth.context.db, nodeId);
+			if (node?.deletedAt) return goneJson(c);
 			const info = await stat(thumbnailPath);
 			if (!info.isFile() || info.size === 0) {
 				return json(c, 404, "NOT_FOUND", "缩略图不存在");
@@ -457,8 +515,12 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 				"Cache-Control": "private, max-age=86400",
 				"X-Content-Type-Options": "nosniff",
 			});
-		} catch {
-			return json(c, 404, "NOT_FOUND", "缩略图不存在");
+		} catch (error) {
+			// 缩略图缺失（ENOENT）仍是既有 404；其它意外错误统一 500，不泄漏内部细节。
+			if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+				return json(c, 404, "NOT_FOUND", "缩略图不存在");
+			}
+			return json(c, 500, "INTERNAL_SERVER_ERROR", "服务器处理请求失败");
 		}
 	});
 
@@ -467,8 +529,7 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 		if ("error" in auth) return auth.error;
 		try {
 			const node = await getActiveNode(auth.context.db, c.req.param("id"));
-			if (node.type !== "folder")
-				return json(c, 400, "BAD_REQUEST", "该节点不是文件夹");
+			if (node.type !== "folder") throw badRequest("该节点不是文件夹");
 			const stream = await buildZipStream(auth.context, [
 				{ id: node.id, name: node.name },
 			]);
@@ -480,8 +541,14 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 				),
 				"Cache-Control": "no-store",
 			});
-		} catch {
-			return json(c, 404, "NOT_FOUND", "文件夹不存在");
+		} catch (error) {
+			return nodeReadErrorResponse(
+				c,
+				auth.context.db,
+				c.req.param("id"),
+				error,
+				"文件夹不存在",
+			);
 		}
 	});
 
@@ -490,12 +557,21 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 		if ("error" in auth) return auth.error;
 		const ids = (c.req.query("ids") ?? "").split(",").filter(Boolean);
 		if (!ids.length) return json(c, 400, "BAD_REQUEST", "缺少下载项目");
-		const roots = [];
+		const roots: { id: string; name: string }[] = [];
+		let hasDeleted = false;
 		for (const id of ids) {
 			const node = await getNodeById(auth.context.db, id);
-			if (node && !node.deletedAt) roots.push({ id: node.id, name: node.name });
+			if (node && !node.deletedAt) {
+				roots.push({ id: node.id, name: node.name });
+			} else if (node?.deletedAt) {
+				hasDeleted = true;
+			}
 		}
-		if (!roots.length) return json(c, 404, "NOT_FOUND", "下载内容不存在");
+		// 只要请求中存在已软删节点就统一 410：混合活跃项也不静默丢弃已删除项。
+		if (hasDeleted) return goneJson(c);
+		if (!roots.length) {
+			return json(c, 404, "NOT_FOUND", "下载内容不存在");
+		}
 		const stream = await buildZipStream(auth.context, roots);
 		return streamResponse(stream, 200, {
 			"Content-Type": "application/zip",

@@ -1,6 +1,6 @@
 # 上传租约存数据库，用条件更新保证单写者
 
-上传任务需要「同一时刻只有一个写入者」，而校验租约与推进进度必须原子完成：先确认租约有效、再把 `uploaded_bytes` 推进一步，两步之间不能留窗口。租约因此落在 `upload_tasks` 的 `lease_id` 与 `lease_expires_at` 两列，分片写入以 `WHERE id = ? AND lease_id = ? AND uploaded_bytes = ?` 的条件更新一次完成校验与推进，影响 0 行即视为租约失效。ADR-0012 中「上传租约存 Redis」一句与实现不符，以本文为准。
+上传任务需要「同一时刻只有一个写入者」，而校验租约与推进进度必须原子完成：先确认租约有效、再把 `uploaded_bytes` 推进一步，两步之间不能留窗口。租约因此落在 `upload_tasks` 的 `lease_id` 与 `lease_expires_at` 两列，分片写入以 `WHERE id = ? AND lease_id = ? AND uploaded_bytes = ?` 的条件更新一次完成校验与推进，影响 0 行即视为租约失效。
 
 ## Considered Options
 

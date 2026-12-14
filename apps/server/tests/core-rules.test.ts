@@ -123,11 +123,15 @@ describe("路径与对象键安全", () => {
 });
 
 describe("展示名重名归一化", () => {
-	it("按 Unicode NFC 与大小写不敏感识别重名", () => {
+	it("按 trim、Unicode NFC 与大小写不敏感识别重名", () => {
 		const composed = "caf\u00e9.txt";
 		const decomposed = "cafe\u0301.txt";
 		expect(normalizeNameKey(composed)).toBe(normalizeNameKey(decomposed));
 		expect(normalizeNameKey("Report.PDF")).toBe(normalizeNameKey("report.pdf"));
+		// 首尾空白与节点写入的 trim 语义同源：空白写法命中同一匹配键。
+		expect(normalizeNameKey("  Report.PDF  ")).toBe(
+			normalizeNameKey("report.pdf"),
+		);
 	});
 
 	it("拒绝非法展示名", () => {
