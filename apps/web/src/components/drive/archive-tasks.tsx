@@ -17,6 +17,7 @@ const ACTIVE = new Set(["queued", "running"]);
 export function ArchiveTasks() {
 	const queryClient = useQueryClient();
 	const previousStatus = useRef(new Map<string, string>());
+	const hasLoaded = useRef(false);
 
 	const archiveQuery = useQuery({
 		queryKey: ["archives"],
@@ -35,17 +36,22 @@ export function ArchiveTasks() {
 	];
 
 	useEffect(() => {
-		for (const item of archiveQuery.data?.items ?? []) {
+		const items = archiveQuery.data?.items;
+		if (!items) return;
+		// 首次加载只记录既有任务；之后新出现的任务即使首次观测时已是终态
+		// （任务在下次轮询前完成/失败），也要提示并刷新列表。
+		const firstLoad = !hasLoaded.current;
+		hasLoaded.current = true;
+		for (const item of items) {
 			const before = previousStatus.current.get(item.id);
 			previousStatus.current.set(item.id, item.status);
-			if (before && before !== item.status) {
-				if (item.status === "completed") {
-					toast.success(item.type === "zip" ? "压缩完成" : "解压完成");
-					void queryClient.invalidateQueries({ queryKey: ["files"] });
-				}
-				if (item.status === "failed") {
-					toast.error(`${item.name} 处理失败：${item.error ?? "未知错误"}`);
-				}
+			if (firstLoad || before === item.status) continue;
+			if (item.status === "completed") {
+				toast.success(item.type === "zip" ? "压缩完成" : "解压完成");
+				void queryClient.invalidateQueries({ queryKey: ["files"] });
+			}
+			if (item.status === "failed") {
+				toast.error(`${item.name} 处理失败：${item.error ?? "未知错误"}`);
 			}
 		}
 	}, [archiveQuery.data, queryClient]);
