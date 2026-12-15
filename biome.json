@@ -37,6 +37,7 @@
 			"!assets",
 			"!.scratch",
 			"!_tmp",
+			"!.tmp-probe",
 			"!tmp-list*.txt"
 		]
 	},

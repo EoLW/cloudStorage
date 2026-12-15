@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: resolved
 
 # 后台任务拆为归档与同步两个深模块，对象读取与打包收口为共享模块
 
