@@ -1,4 +1,5 @@
 import { rm } from "node:fs/promises";
+import type { FetchLike } from "@cloudstorage/api/ai";
 import type {
 	QueueJobName,
 	QueuePort,
@@ -261,6 +262,8 @@ export type Services = {
 	queueConnection: Redis;
 	mailer: SmtpMailer;
 	storage: StorageService;
+	aiFetch?: FetchLike;
+	aiSseHeartbeatMs?: number;
 	close(): Promise<void>;
 };
 

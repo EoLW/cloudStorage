@@ -1,4 +1,13 @@
-import type { AiDocumentIndexStatus, Database } from "@cloudstorage/db";
+import type {
+	AiChatCitation,
+	AiChatMessageRole,
+	AiChatMessageStatus,
+	AiChatScopeType,
+	AiChatTokenUsage,
+	AiChunkLocator,
+	AiDocumentIndexStatus,
+	Database,
+} from "@cloudstorage/db";
 
 import type { QueuePort, StorageService } from "../context";
 
@@ -259,6 +268,122 @@ export type AiRebuildWorkspaceResult = {
 export type AiRecoverStaleIndexingResult = {
 	recoveredNodeIds: string[];
 };
+
+export type AiRetrievalScope = {
+	scopeType: AiChatScopeType;
+	scopeNodeId?: string | null;
+};
+
+export type AiRetrieveInput = {
+	query: string;
+	scope: AiRetrievalScope;
+	topK?: number;
+	minSimilarity?: number;
+	signal?: AbortSignal;
+};
+
+export type AiRetrievalHit = {
+	chunkId: string;
+	nodeId: string;
+	nodeName: string;
+	mimeType: string | null;
+	extension: string | null;
+	size: number;
+	chunkIndex: number;
+	content: string;
+	locator: AiChunkLocator;
+	score: number;
+	vectorScore: number | null;
+	keywordScore: number | null;
+};
+
+export type AiRetrieveResult = {
+	hits: AiRetrievalHit[];
+	shortCircuited: boolean;
+	vectorCandidateCount: number;
+	keywordCandidateCount: number;
+};
+
+export type AiChatStreamStage = "rewriting" | "retrieving" | "generating";
+
+export type AiChatSessionSummary = {
+	id: string;
+	title: string;
+	scopeType: AiChatScopeType;
+	scopeNodeId: string | null;
+	scopeNodeName: string | null;
+	readOnly: boolean;
+	readOnlyReason: string | null;
+	messageCount: number;
+	createdAt: string;
+	updatedAt: string;
+};
+
+export type AiChatMessageItem = {
+	id: string;
+	sessionId: string;
+	role: AiChatMessageRole;
+	status: AiChatMessageStatus;
+	content: string;
+	citations: AiChatCitation[];
+	model: string | null;
+	usage: AiChatTokenUsage | null;
+	createdAt: string;
+};
+
+export type AiChatSessionDetail = {
+	session: AiChatSessionSummary;
+	messages: AiChatMessageItem[];
+};
+
+export type AiChatAvailability = {
+	enabled: boolean;
+	configured: boolean;
+};
+
+export type AiChatStreamInput = {
+	userId: string;
+	sessionId?: string;
+	question: string;
+	scopeType?: AiChatScopeType;
+	scopeNodeId?: string | null;
+	signal?: AbortSignal;
+};
+
+export type AiChatSseEvent =
+	| {
+			type: "session";
+			session: AiChatSessionSummary;
+			created: boolean;
+	  }
+	| {
+			type: "status";
+			stage: AiChatStreamStage;
+			message: string;
+	  }
+	| {
+			type: "citations";
+			citations: AiChatCitation[];
+	  }
+	| {
+			type: "delta";
+			text: string;
+	  }
+	| {
+			type: "done";
+			sessionId: string;
+			messageId: string;
+			status: Extract<AiChatMessageStatus, "completed" | "refused" | "aborted">;
+			content: string;
+			citations: AiChatCitation[];
+			model: string | null;
+			usage: AiChatTokenUsage | null;
+	  }
+	| {
+			type: "error";
+			code: string;
+			message: string;
+	  };
 
 export type AiModuleDeps = {
 	db: Database;

@@ -9,6 +9,7 @@ import {
 	uniqueIndex,
 } from "drizzle-orm/pg-core";
 
+import { user } from "./auth";
 import { driveNodes } from "./drive";
 
 export const AI_EMBEDDING_COLUMN_DIMENSIONS = 1536;
@@ -22,6 +23,26 @@ export const AI_DOCUMENT_INDEX_STATUSES = [
 ] as const;
 
 export type AiDocumentIndexStatus = (typeof AI_DOCUMENT_INDEX_STATUSES)[number];
+
+export const AI_CHAT_SCOPE_TYPES = ["workspace", "folder", "file"] as const;
+export type AiChatScopeType = (typeof AI_CHAT_SCOPE_TYPES)[number];
+
+export const AI_CHAT_MESSAGE_ROLES = ["user", "assistant"] as const;
+export type AiChatMessageRole = (typeof AI_CHAT_MESSAGE_ROLES)[number];
+
+export const AI_CHAT_MESSAGE_STATUSES = [
+	"completed",
+	"aborted",
+	"refused",
+	"error",
+] as const;
+export type AiChatMessageStatus = (typeof AI_CHAT_MESSAGE_STATUSES)[number];
+
+export type AiChatTokenUsage = {
+	promptTokens: number;
+	completionTokens: number;
+	totalTokens: number;
+};
 
 export type AiChunkLocator =
 	| {
@@ -113,5 +134,82 @@ export const aiDocumentChunks = pgTable(
 	],
 );
 
+export type AiChatCitation = {
+	index: number;
+	chunkId: string;
+	nodeId: string;
+	nodeName: string;
+	mimeType?: string | null;
+	extension?: string | null;
+	size?: number | null;
+	score: number;
+	vectorScore?: number | null;
+	keywordScore?: number | null;
+	locator: AiChunkLocator;
+	used: boolean;
+};
+
+export const aiChatSessions = pgTable(
+	"ai_chat_sessions",
+	{
+		id: text("id").primaryKey(),
+		userId: text("user_id")
+			.notNull()
+			.references(() => user.id, { onDelete: "cascade" }),
+		title: text("title").notNull(),
+		scopeType: text("scope_type").$type<AiChatScopeType>().notNull(),
+		scopeNodeId: text("scope_node_id").references(() => driveNodes.id, {
+			onDelete: "set null",
+		}),
+		scopeNodeName: text("scope_node_name"),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		index("ai_chat_sessions_user_updated_idx").on(
+			table.userId,
+			table.updatedAt,
+		),
+		index("ai_chat_sessions_scope_node_idx").on(table.scopeNodeId),
+	],
+);
+
+export const aiChatMessages = pgTable(
+	"ai_chat_messages",
+	{
+		id: text("id").primaryKey(),
+		sessionId: text("session_id")
+			.notNull()
+			.references(() => aiChatSessions.id, { onDelete: "cascade" }),
+		role: text("role").$type<AiChatMessageRole>().notNull(),
+		status: text("status")
+			.$type<AiChatMessageStatus>()
+			.default("completed")
+			.notNull(),
+		content: text("content").notNull(),
+		citations: jsonb("citations")
+			.$type<AiChatCitation[]>()
+			.default([])
+			.notNull(),
+		model: text("model"),
+		usage: jsonb("usage").$type<AiChatTokenUsage>(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(table) => [
+		index("ai_chat_messages_session_created_idx").on(
+			table.sessionId,
+			table.createdAt,
+		),
+	],
+);
+
 export type AiDocumentIndexRow = typeof aiDocumentIndexes.$inferSelect;
 export type AiDocumentChunkRow = typeof aiDocumentChunks.$inferSelect;
+export type AiChatSessionRow = typeof aiChatSessions.$inferSelect;
+export type AiChatMessageRow = typeof aiChatMessages.$inferSelect;

@@ -28,5 +28,6 @@ export function systemContext(deps: Services): ApiContext {
 		mailer: deps.mailer,
 		redis: deps.redis,
 		now: () => new Date(),
+		aiFetch: deps.aiFetch,
 	};
 }

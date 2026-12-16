@@ -4,7 +4,7 @@ import { AI_ERROR_CODES, createAiModule, isAiError } from "../ai";
 import type { Context } from "../context";
 import { founderProcedure, protectedProcedure } from "../index";
 import { writeAudit } from "../lib/audit";
-import { badRequest, forbidden, notFound } from "../lib/errors";
+import { badRequest, conflict, forbidden, gone, notFound } from "../lib/errors";
 
 function aiFromContext(context: Context) {
 	return createAiModule({
@@ -21,6 +21,12 @@ function rethrowOrpcAiError(error: unknown): never {
 	if (isAiError(error)) {
 		if (error.code === AI_ERROR_CODES.NOT_FOUND) {
 			throw notFound(error.message);
+		}
+		if (error.code === AI_ERROR_CODES.AI_SCOPE_GONE) {
+			throw gone(error.message);
+		}
+		if (error.code === AI_ERROR_CODES.AI_SESSION_READ_ONLY) {
+			throw conflict(error.message, error.details);
 		}
 		if (
 			error.code === AI_ERROR_CODES.BAD_REQUEST ||
@@ -185,6 +191,60 @@ export const aiRouter = {
 					metadata: { force, ...result },
 				});
 				return result;
+			} catch (error) {
+				rethrowOrpcAiError(error);
+			}
+		}),
+
+	getChatAvailability: protectedProcedure.handler(async ({ context }) => {
+		return aiFromContext(context).getChatAvailability();
+	}),
+
+	listSessions: protectedProcedure
+		.input(
+			z
+				.object({
+					limit: z.number().int().min(1).max(100).optional(),
+				})
+				.optional(),
+		)
+		.handler(async ({ input, context }) => {
+			const items = await aiFromContext(context).listChatSessions({
+				userId: context.user.id,
+				limit: input?.limit,
+			});
+			return { items };
+		}),
+
+	getSession: protectedProcedure
+		.input(
+			z.object({
+				sessionId: z.string().trim().min(1),
+			}),
+		)
+		.handler(async ({ input, context }) => {
+			try {
+				return await aiFromContext(context).getChatSession({
+					userId: context.user.id,
+					sessionId: input.sessionId,
+				});
+			} catch (error) {
+				rethrowOrpcAiError(error);
+			}
+		}),
+
+	deleteSession: protectedProcedure
+		.input(
+			z.object({
+				sessionId: z.string().trim().min(1),
+			}),
+		)
+		.handler(async ({ input, context }) => {
+			try {
+				return await aiFromContext(context).deleteChatSession({
+					userId: context.user.id,
+					sessionId: input.sessionId,
+				});
 			} catch (error) {
 				rethrowOrpcAiError(error);
 			}
