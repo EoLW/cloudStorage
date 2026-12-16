@@ -2,11 +2,14 @@
 
 import { Button, Chip, Drawer, Separator, Skeleton } from "@heroui/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Star, StarOff } from "lucide-react";
+import { Download, RotateCw, Star, StarOff } from "lucide-react";
+import { useState } from "react";
 import { toast } from "sonner";
 
+import { AiIndexBadge } from "@/components/drive/ai-index-badge";
 import { FileGlyph } from "@/components/drive/file-icon";
 import { api, downloadUrl, errorMessage, folderZipUrl } from "@/lib/api";
+import { isAiIndexableFile } from "@/lib/file-kinds";
 import { formatBytes, formatDateTime } from "@/lib/format";
 
 import styles from "./details-drawer.module.css";
@@ -30,6 +33,7 @@ export function DetailsDrawer({
 	onOpenChange: (open: boolean) => void;
 }) {
 	const queryClient = useQueryClient();
+	const [triggeringIndex, setTriggeringIndex] = useState(false);
 	const detailQuery = useQuery({
 		queryKey: ["files", "detail", nodeId],
 		queryFn: () => api.files.get({ id: nodeId as string }),
@@ -37,6 +41,41 @@ export function DetailsDrawer({
 	});
 
 	const detail = detailQuery.data;
+	const indexable = Boolean(detail && isAiIndexableFile(detail.node));
+	const aiStatusQuery = useQuery({
+		queryKey: ["ai", "index-status", "detail", nodeId],
+		queryFn: () => api.ai.getIndexStatus({ nodeIds: [nodeId as string] }),
+		enabled: open && Boolean(nodeId) && indexable,
+		refetchInterval: (query) => {
+			const item = nodeId ? query.state.data?.items[nodeId] : undefined;
+			return item?.status === "pending" || item?.status === "indexing"
+				? 4000
+				: false;
+		},
+		retry: false,
+	});
+	const aiEnabled = aiStatusQuery.data?.summary.enabled ?? false;
+	const aiStatusItem = nodeId ? aiStatusQuery.data?.items[nodeId] : undefined;
+
+	async function triggerIndex() {
+		if (!detail) return;
+		setTriggeringIndex(true);
+		try {
+			const result = await api.ai.indexNode({ nodeId: detail.node.id });
+			toast.success(
+				result.enqueued
+					? "已加入文档索引队列"
+					: result.status === "ready"
+						? "文档索引已就绪"
+						: "正在建立文档索引",
+			);
+			await queryClient.invalidateQueries({ queryKey: ["ai", "index-status"] });
+		} catch (error) {
+			toast.error(errorMessage(error));
+		} finally {
+			setTriggeringIndex(false);
+		}
+	}
 
 	async function toggleFavorite() {
 		if (!detail) {
@@ -148,6 +187,24 @@ export function DetailsDrawer({
 										value={detail.node.storageConnectionName || "—"}
 									/>
 									<Field label="分享链接" value={`${detail.shareCount} 个`} />
+									{indexable && (aiEnabled || aiStatusItem) ? (
+										<Field
+											label="文档索引"
+											value={
+												<AiIndexBadge
+													aiEnabled={aiEnabled}
+													compact
+													item={aiStatusItem}
+												/>
+											}
+										/>
+									) : null}
+									{indexable &&
+									(aiStatusItem?.status === "failed" ||
+										aiStatusItem?.status === "skipped") &&
+									aiStatusItem.error ? (
+										<Field label="索引说明" value={aiStatusItem.error} />
+									) : null}
 									{detail.node.type === "folder" ? (
 										<Field
 											label="子项数量"
@@ -155,6 +212,28 @@ export function DetailsDrawer({
 										/>
 									) : null}
 								</div>
+
+								{indexable &&
+								aiEnabled &&
+								aiStatusItem?.status !== "pending" &&
+								aiStatusItem?.status !== "indexing" &&
+								!(
+									aiStatusItem?.status === "ready" &&
+									aiStatusItem.currentModelMatched
+								) ? (
+									<Button
+										fullWidth
+										isPending={triggeringIndex}
+										onPress={() => void triggerIndex()}
+										size="sm"
+										variant="tertiary"
+									>
+										<RotateCw className="size-3.5" />
+										{aiStatusItem?.status === "failed"
+											? "重试文档索引"
+											: "建立文档索引"}
+									</Button>
+								) : null}
 
 								<Separator />
 

@@ -157,6 +157,45 @@ export function isTextLike(
 	return kind === "markdown" || kind === "code" || kind === "text";
 }
 
+const AI_EXTRA_TEXT_MIME_TYPES = new Set([
+	"application/json",
+	"application/yaml",
+	"application/x-yaml",
+	"application/xml",
+	"application/javascript",
+	"text/javascript",
+]);
+
+const DOCX_MIME_TYPE =
+	"application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+/**
+ * 判断文件节点是否属于 AI 文档索引支持的格式（与服务端 classifyAiDocumentKind 保持一致）。
+ */
+export function isAiIndexableFile(
+	node: Pick<FileNode, "name" | "extension" | "type" | "mimeType">,
+): boolean {
+	if (node.type !== "file") {
+		return false;
+	}
+	const kind = getFileKind(node);
+	if (
+		kind === "markdown" ||
+		kind === "text" ||
+		kind === "code" ||
+		kind === "pdf" ||
+		kind === "docx"
+	) {
+		return true;
+	}
+	const mime = (node.mimeType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+	return (
+		node.name.trim().toLowerCase() === "dockerfile" ||
+		mime === DOCX_MIME_TYPE ||
+		AI_EXTRA_TEXT_MIME_TYPES.has(mime)
+	);
+}
+
 export const IMAGE_MIME_BY_EXT: Record<string, string> = {
 	jpg: "image/jpeg",
 	jpeg: "image/jpeg",
