@@ -329,10 +329,16 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 				});
 
 				if (resolvedSessionId) {
+					const sid = resolvedSessionId;
+					await queryClient.cancelQueries({
+						queryKey: ["ai", "session", sid],
+					});
 					await Promise.all([
 						queryClient.invalidateQueries({ queryKey: ["ai", "sessions"] }),
-						queryClient.invalidateQueries({
-							queryKey: ["ai", "session", resolvedSessionId],
+						queryClient.fetchQuery({
+							queryKey: ["ai", "session", sid],
+							queryFn: () => api.ai.getSession({ sessionId: sid }),
+							staleTime: 0,
 						}),
 					]);
 				}
@@ -360,20 +366,17 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 					const sid = streamingSessionIdRef.current;
 					if (sid) {
 						await new Promise((resolve) => setTimeout(resolve, 250));
-						await Promise.all([
+						const [, refreshed] = await Promise.all([
 							queryClient.invalidateQueries({ queryKey: ["ai", "sessions"] }),
-							queryClient.invalidateQueries({
+							queryClient.fetchQuery({
 								queryKey: ["ai", "session", sid],
+								queryFn: () => api.ai.getSession({ sessionId: sid }),
+								staleTime: 0,
 							}),
 						]);
 						if (!hasPartialText) {
 							setStreamState(null);
 						} else {
-							const refreshed = queryClient.getQueryData<AiChatSessionDetail>([
-								"ai",
-								"session",
-								sid,
-							]);
 							const lastMsg =
 								refreshed?.messages[refreshed.messages.length - 1];
 							if (

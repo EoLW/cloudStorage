@@ -32,6 +32,10 @@
 	gap: 0.25rem;
 }
 
+.closeTrigger {
+	position: static;
+}
+
 .scopeBar {
 	display: flex;
 	align-items: center;

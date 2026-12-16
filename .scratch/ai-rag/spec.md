@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: resolved
 
 # Phase 1：私有文档问答（RAG）与异步索引闭环
 
