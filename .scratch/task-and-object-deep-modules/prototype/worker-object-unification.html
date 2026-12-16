@@ -1,0 +1,1334 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>原型：任务控制面与执行面合一 + 统一对象读取与打包</title>
+<style>
+  :root {
+    --bg: #f5f3ee;
+    --panel: #ffffff;
+    --ink: #1f2421;
+    --muted: #6b7169;
+    --line: #ddd8cd;
+    --accent: #0f766e;
+    --accent-soft: #e6f4f1;
+    --warn: #b45309;
+    --warn-soft: #fff4e5;
+    --danger: #b91c1c;
+    --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    line-height: 1.55;
+  }
+  main {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 32px 20px 64px;
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+  }
+  header .kicker {
+    text-transform: uppercase;
+    letter-spacing: .14em;
+    font-size: 11px;
+    color: var(--muted);
+    margin: 0 0 6px;
+  }
+  h1 {
+    font-size: 26px;
+    line-height: 1.25;
+    margin: 0 0 10px;
+    letter-spacing: -.01em;
+  }
+  h2 {
+    font-size: 14px;
+    text-transform: uppercase;
+    letter-spacing: .08em;
+    margin: 0 0 12px;
+    color: #3b423c;
+  }
+  h3 { font-size: 16px; margin: 0 0 6px; }
+  h4 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 6px; }
+  p { margin: 0; }
+  .question {
+    border-left: 3px solid var(--accent);
+    background: var(--panel);
+    border-radius: 0 12px 12px 0;
+    padding: 14px 18px;
+    font-size: 14px;
+    color: #333b35;
+  }
+  .question strong { color: var(--ink); }
+  .prototype-note {
+    margin-top: 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 18px;
+  }
+  .state-grid {
+    display: grid;
+    grid-template-columns: 1.15fr .85fr;
+    gap: 18px;
+  }
+  .stack { display: flex; flex-direction: column; gap: 18px; }
+  .empty { color: var(--muted); font-size: 13px; padding: 6px 0; }
+  .task {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px;
+    background: #fff;
+    margin-bottom: 12px;
+  }
+  .task:last-child { margin-bottom: 0; }
+  .task-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 8px;
+  }
+  .task-title { font-weight: 600; font-size: 14px; }
+  .task-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .badge {
+    font-size: 11px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: #f7f5f0;
+    white-space: nowrap;
+  }
+  .badge.running { background: var(--accent-soft); border-color: #a8d5ce; color: var(--accent); }
+  .badge.completed { background: #e8f5e9; border-color: #b7d8ba; color: #1e6b2d; }
+  .badge.failed { background: #fdecec; border-color: #f0b8b8; color: var(--danger); }
+  .badge.paused { background: var(--warn-soft); border-color: #efcf9d; color: var(--warn); }
+  .badge.cancelled { background: #f0eeea; border-color: #d7d1c6; color: #6b7169; }
+  .progress {
+    height: 6px;
+    background: #eeeae1;
+    border-radius: 999px;
+    overflow: hidden;
+    margin: 8px 0 10px;
+  }
+  .progress > span { display: block; height: 100%; background: var(--accent); }
+  .task-meta { font-size: 12.5px; color: #4b534c; display: flex; flex-direction: column; gap: 3px; }
+  .task-meta .err { color: var(--danger); }
+  .item-list { list-style: none; padding: 0; margin: 8px 0 0; display: flex; flex-direction: column; gap: 4px; }
+  .item { display: flex; align-items: baseline; gap: 6px; font-size: 12px; color: #3d453e; flex-wrap: wrap; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #c9c4b8; display: inline-block; flex: none; position: relative; top: -1px; }
+  .dot.copied { background: #2f8f4e; }
+  .dot.failed, .dot.conflict { background: var(--danger); }
+  .dot.pending { background: #c9c4b8; }
+  .item .err { color: var(--danger); }
+  .muted { color: var(--muted); }
+  .actions { margin-top: 12px; display: flex; flex-direction: column; gap: 7px; }
+  .btn-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  button {
+    font: inherit;
+    color: inherit;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 7px 11px;
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1.3;
+  }
+  button:hover:not(:disabled) { border-color: #b9b2a4; background: #faf9f6; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover:not(:disabled) { background: #0b655e; border-color: #0b655e; }
+  .role {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: .06em;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .role.router { color: var(--accent); border-color: #a8d5ce; background: var(--accent-soft); }
+  .role.worker { color: #7c3aed; border-color: #d7c7f5; background: #f5efff; }
+  .role.data { color: #0369a1; border-color: #b8d7ea; background: #eef7fc; }
+  .role.env { color: var(--warn); border-color: #efcf9d; background: var(--warn-soft); }
+  .actor { font-size: 10px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
+  .actor.router { color: var(--accent); border-color: #a8d5ce; background: var(--accent-soft); }
+  .actor.worker { color: #7c3aed; border-color: #d7c7f5; background: #f5efff; }
+  .actor.data { color: #0369a1; border-color: #b8d7ea; background: #eef7fc; }
+  .actor.env { color: var(--warn); border-color: #efcf9d; background: var(--warn-soft); }
+  .log-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    max-height: 280px;
+    overflow: auto;
+  }
+  .log {
+    display: flex;
+    gap: 7px;
+    align-items: baseline;
+    padding: 5px 0;
+    border-bottom: 1px dashed #eee9df;
+    font-size: 12px;
+    color: #343b35;
+  }
+  .log:last-child { border-bottom: none; }
+  .log .seq { color: #b3ac9f; font-family: var(--mono); font-size: 10px; min-width: 22px; }
+  .log.warn { color: var(--warn); }
+  .log.fail { color: var(--danger); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #eee9df; font-size: 12.5px; vertical-align: top; }
+  th { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
+  tr.deleted td { color: #9b978e; }
+  code, .mono { font-family: var(--mono); font-size: 12px; }
+  .group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    padding: 10px 0;
+    border-top: 1px dashed var(--line);
+  }
+  .group:first-of-type { border-top: none; }
+  .picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 4px; }
+  select {
+    font: inherit;
+    font-size: 13px;
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
+    color: var(--ink);
+  }
+  .hint { font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .tab.active { background: #1f2421; border-color: #1f2421; color: #fff; }
+  .tab.active:hover { background: #1f2421; }
+  .scenario-head p { font-size: 13.5px; color: #404840; }
+  .steps { list-style: none; padding: 0; margin: 16px 0 0; display: flex; flex-direction: column; gap: 10px; }
+  .step { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .step-no {
+    width: 22px; height: 22px; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 11px; color: var(--muted);
+    border: 1px solid var(--line); background: #faf9f6;
+    flex: none;
+  }
+  .step.done .step-no { background: var(--accent-soft); border-color: #a8d5ce; color: var(--accent); }
+  .step .step-note { font-size: 12px; color: var(--muted); flex-basis: 100%; padding-left: 32px; }
+  .done-note { margin-top: 14px; font-size: 13px; color: var(--accent); }
+  details { border-top: 1px solid var(--line); padding-top: 16px; }
+  summary { cursor: pointer; font-size: 13px; font-weight: 600; color: #3b423c; }
+  .api-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px; margin: 14px 0; }
+  .api-grid code { display: block; line-height: 1.7; word-break: break-word; color: #33403a; }
+  footer { font-size: 11.5px; color: #8b877e; }
+  @media (max-width: 860px) {
+    .state-grid { grid-template-columns: 1fr; }
+    .api-grid { grid-template-columns: 1fr; }
+    h1 { font-size: 22px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="kicker">Prototype · 一次性设计探针</p>
+    <h1>任务控制面与执行面合一，对象读取与打包只留一个实现</h1>
+    <div class="question">
+      <p><strong>要回答的问题：</strong>把归档/同步任务的控制面（router）与执行面（worker）收进同一个任务深模块，
+      并把对象定位、子树收集、缩略图路径、流式指纹统一到一个对象模块之后——
+      <strong>取消、暂停、重试、目标冲突、对象缺失这些边界还站得住吗？</strong>
+      三个入口（控制面、执行面、数据面）是否真的只剩下薄适配器？</p>
+      <p class="prototype-note">这是原型，不是生产实现。状态只存在浏览器内存里；内容指纹用 8 位 FNV 模拟流式 SHA-256，刷新即丢失。</p>
+    </div>
+  </header>
+
+  <section>
+    <h2>当前状态</h2>
+    <div class="state-grid">
+      <div class="panel">
+        <h2>任务</h2>
+        <div id="tasks"></div>
+      </div>
+      <div class="stack">
+        <div class="panel">
+          <h2>对象访问记录</h2>
+          <ul class="log-list" id="reads"></ul>
+        </div>
+        <div class="panel">
+          <h2>适配器调用记录</h2>
+          <ul class="log-list" id="calls"></ul>
+        </div>
+      </div>
+    </div>
+    <div class="panel" style="margin-top: 18px;">
+      <h2>文件与对象放置</h2>
+      <div style="overflow-x: auto;">
+        <table>
+          <thead>
+            <tr><th>文件</th><th>所在目录</th><th>活跃对象放置</th><th>缩略图</th></tr>
+          </thead>
+          <tbody id="files"></tbody>
+        </table>
+      </div>
+      <p class="hint" style="margin: 10px 0 0;">「缺失对象.pdf」没有对象放置；「已删除.pdf」处于回收状态。两者在子树收集和读取时的表现不同。</p>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>自由操作</h2>
+    <p class="hint">随时可点，顺序随意。任务卡里的按钮也始终可点：非法操作由深模块拒绝并留下原因，而不是把按钮藏掉。</p>
+    <div class="picker">
+      <label for="file-select">目标文件：</label>
+      <select id="file-select"></select>
+    </div>
+    <div class="group">
+      <span class="role router">控制面</span>
+      <button data-free="createZip">创建归档任务（打包「项目资料」）</button>
+      <button data-free="createSync">创建同步任务（默认 → 备份）</button>
+      <button data-free="reset">重置演示</button>
+    </div>
+    <div class="group">
+      <span class="role worker">执行面</span>
+      <button data-free="thumb">为所选文件生成缩略图</button>
+    </div>
+    <div class="group">
+      <span class="role data">数据面</span>
+      <button data-free="read">读取所选文件</button>
+      <button data-free="zip">打包「项目资料」ZIP</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>引导场景</h2>
+    <div class="tabs" id="scenario-tabs"></div>
+    <div id="scenario-body"></div>
+  </section>
+
+  <section class="panel">
+    <details>
+      <summary>原型里的模块接口（可搬走的逻辑）</summary>
+      <div class="api-grid">
+        <div>
+          <h4>控制面 · router 适配器只调这些</h4>
+          <code>createZipTask(state, nodeIds)</code>
+          <code>createSyncTask(state, sourceId, targetId)</code>
+          <code>cancelTask / pauseTask / resumeTask / retryTask(state, taskId)</code>
+        </div>
+        <div>
+          <h4>执行面 · worker 适配器只转发</h4>
+          <code>runTaskStep(state, taskId)</code>
+          <code>runTaskToEnd(state, taskId)</code>
+          <code>generateThumbnail(state, nodeId)</code>
+        </div>
+        <div>
+          <h4>数据面 · data-plane 适配器只调这些</h4>
+          <code>dataPlaneRead(state, nodeId)</code>
+          <code>dataPlaneZip(state, rootIds)</code>
+        </div>
+        <div>
+          <h4>对象模块 · 上面三者共用，不暴露给适配器</h4>
+          <code>resolveNodeObject / resolveObjectByKey</code>
+          <code>collectEntries / thumbnailPath</code>
+          <code>ensurePlacement / writeObject / fingerprint</code>
+        </div>
+      </div>
+      <p class="hint" style="margin-bottom: 0;">演示辅助：<code>seedObject</code> 只用于模拟「环境里另一个写入者」或修复源对象，不属于生产接口。
+      所有状态变更都经一个纯函数式模块完成，页面只负责把状态画出来。</p>
+    </details>
+  </section>
+
+  <footer>
+    原型文件：.scratch/task-and-object-deep-modules/prototype/worker-object-unification.html · 对应架构审查候选 #03
+  </footer>
+</main>
+
+<script>
+/* ======================================================================
+   原型逻辑：纯模块，不引用 DOM。状态全部是可 structuredClone 的普通对象。
+   注意：这里把 worker 的一个「条目」当作一步，因此取消/暂停只会在步间边界生效；
+   真实实现里还需在流读取过程中响应取消信号。
+   ====================================================================== */
+const TaskWorld = (() => {
+  const encoder = new TextEncoder();
+  const TERMINAL = new Set(["completed", "failed", "cancelled"]);
+  const STATUS_LABELS = {
+    queued: "排队中",
+    running: "执行中",
+    paused: "已暂停",
+    completed: "已完成",
+    failed: "失败",
+    cancelled: "已取消",
+    pending: "待处理",
+    copied: "已复制",
+    conflict: "冲突",
+  };
+
+  const clone = (state) => structuredClone(state);
+  const byteLength = (text) => encoder.encode(text).length;
+
+  /** 流式内容指纹（生产替换为 SHA-256；调用方必须共用同一实现）。 */
+  function fingerprint(chunks) {
+    let hash = 2166136261;
+    for (const chunk of chunks) {
+      const bytes = encoder.encode(chunk);
+      for (let i = 0; i < bytes.length; i += 1) {
+        hash ^= bytes[i];
+        hash = Math.imul(hash, 16777619) >>> 0;
+      }
+    }
+    return hash.toString(16).padStart(8, "0");
+  }
+
+  function addCall(state, actor, text, kind = "info") {
+    state.callSeq += 1;
+    state.calls.push({ seq: state.callSeq, actor, text, kind });
+  }
+
+  function statusLabel(status) {
+    return STATUS_LABELS[status] ?? status;
+  }
+
+  function findTask(state, taskId) {
+    return state.tasks.find((task) => task.id === taskId) ?? null;
+  }
+
+  function activePlacement(state, nodeId) {
+    return state.placements.find((p) => p.nodeId === nodeId && p.status === "active") ?? null;
+  }
+
+  /* ---------- 对象模块：定位、收集、路径、哈希、放置登记 ---------- */
+
+  function logRead(state, entry) {
+    state.readSeq += 1;
+    state.reads.push({ seq: state.readSeq, ...entry });
+  }
+
+  function resolveNodeObject(state, nodeId, caller) {
+    const node = state.nodes[nodeId];
+    const fail = (error) => {
+      logRead(state, { caller, nodeId, name: node?.name ?? nodeId, ok: false, error });
+      return { ok: false, error, node: node ?? null };
+    };
+    if (!node) return fail("节点不存在");
+    if (node.deletedAt) return fail("节点已删除");
+    if (node.type !== "file") return fail("不是文件");
+    const placement = activePlacement(state, nodeId);
+    if (!placement) return fail("没有活跃对象放置");
+    const object = state.objects[placement.connectionId + "/" + placement.objectKey];
+    if (!object) return fail("对象内容不存在");
+    logRead(state, {
+      caller,
+      nodeId,
+      name: node.name,
+      ok: true,
+      connectionId: placement.connectionId,
+      objectKey: placement.objectKey,
+      size: object.size,
+      checksum: object.checksum,
+    });
+    return { ok: true, node, placement, object };
+  }
+
+  function resolveObjectByKey(state, connectionId, objectKey, caller, label) {
+    const object = state.objects[connectionId + "/" + objectKey];
+    if (!object) {
+      logRead(state, { caller, name: label, ok: false, error: "对象内容不存在", connectionId, objectKey });
+      return { ok: false, error: "对象内容不存在" };
+    }
+    logRead(state, {
+      caller,
+      name: label,
+      ok: true,
+      connectionId,
+      objectKey,
+      size: object.size,
+      checksum: object.checksum,
+    });
+    return { ok: true, object };
+  }
+
+  function collectFrom(state, nodeId, prefix) {
+    const node = state.nodes[nodeId];
+    if (!node || node.deletedAt) return [];
+    if (node.type === "file") {
+      return [{ nodeId, path: prefix ? prefix + "/" + node.name : node.name }];
+    }
+    const childPrefix = prefix ? prefix + "/" + node.name : node.name;
+    const entries = [];
+    for (const childId of node.childIds) {
+      entries.push(...collectFrom(state, childId, childPrefix));
+    }
+    return entries;
+  }
+
+  /** 子树收集：归档、数据面 ZIP 与子树展示共用。已删除节点不进入结果。 */
+  function collectEntries(state, rootIds) {
+    const entries = [];
+    for (const rootId of rootIds) {
+      const node = state.nodes[rootId];
+      if (!node || node.deletedAt) continue;
+      if (node.type === "file") {
+        entries.push({ nodeId: rootId, path: node.name });
+      } else {
+        entries.push(...collectFrom(state, rootId, ""));
+      }
+    }
+    return entries;
+  }
+
+  /** 缩略图路径的唯一来源。 */
+  function thumbnailPath(state, nodeId) {
+    return state.storageRoot + "/.thumbnails/" + nodeId + ".webp";
+  }
+
+  function writeObject(state, connectionId, objectKey, content) {
+    const checksum = fingerprint([content]);
+    const size = byteLength(content);
+    state.objects[connectionId + "/" + objectKey] = {
+      connectionId,
+      objectKey,
+      content,
+      size,
+      checksum,
+    };
+    return checksum;
+  }
+
+  function ensurePlacement(state, nodeId, connectionId, objectKey, size, checksum) {
+    const existing = state.placements.find(
+      (p) => p.nodeId === nodeId && p.connectionId === connectionId && p.status === "active",
+    );
+    if (existing) return "existing";
+    state.placements.push({
+      id: "plc-" + state.counters.placement++,
+      nodeId,
+      connectionId,
+      objectKey,
+      size,
+      checksum,
+      status: "active",
+      createdAt: state.counters.placement,
+    });
+    return "created";
+  }
+
+  /* ---------- 初始世界 ---------- */
+
+  function createInitialWorld() {
+    const state = {
+      storageRoot: "/srv/cloudstorage",
+      connections: {
+        c1: { id: "c1", name: "默认连接" },
+        c2: { id: "c2", name: "备份连接" },
+      },
+      nodes: {
+        root: { id: "root", type: "folder", name: "我的文件", parentId: null, childIds: ["d1", "f1", "f2"] },
+        d1: { id: "d1", type: "folder", name: "项目资料", parentId: "root", childIds: ["f4", "f5", "f6", "f3"] },
+      },
+      objects: {},
+      placements: [],
+      thumbnails: {},
+      tasks: [],
+      reads: [],
+      calls: [],
+      callSeq: 0,
+      readSeq: 0,
+      counters: { zip: 1, sync: 1, zipResult: 1, placement: 1 },
+    };
+
+    const files = [
+      ["f1", "root", "预算.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "c1", "budget.xlsx", "预算表内容：差旅 12000，设备 38000", false],
+      ["f2", "root", "封面.png", "image/png", "c1", "cover.png", "PNG-封面图字节", false],
+      ["f4", "d1", "方案.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "c1", "plan.docx", "方案文档：迁移计划与回滚步骤", false],
+      ["f5", "d1", "截图.png", "image/png", "c1", "shot.png", "PNG-截图字节", false],
+      ["f6", "d1", "已删除.pdf", "application/pdf", "c1", "deleted.pdf", "已删除文件的字节", true],
+      ["f3", "d1", "缺失对象.pdf", "application/pdf", null, null, null, false],
+    ];
+
+    for (const item of files) {
+      const id = item[0];
+      const parentId = item[1];
+      const name = item[2];
+      const mimeType = item[3];
+      const connectionId = item[4];
+      const objectKey = item[5];
+      const content = item[6];
+      const deleted = item[7];
+      const node = { id, type: "file", name, parentId, mimeType, childIds: [] };
+      if (deleted) node.deletedAt = 1;
+      state.nodes[id] = node;
+      if (content === null) continue;
+      const checksum = writeObject(state, connectionId, objectKey, content);
+      const size = byteLength(content);
+      const createdAt = state.counters.placement++;
+      state.placements.push({
+        id: "plc-" + state.counters.placement,
+        nodeId: id,
+        connectionId,
+        objectKey,
+        size,
+        checksum,
+        status: "active",
+        createdAt,
+      });
+    }
+    return state;
+  }
+
+  /* ---------- 控制面 ---------- */
+
+  function createZipTask(state, nodeIds) {
+    const next = clone(state);
+    const roots = nodeIds.filter((id) => {
+      const node = next.nodes[id];
+      return node && !node.deletedAt;
+    });
+    if (!roots.length) {
+      addCall(next, "控制面", "创建归档任务被拒绝：没有可归档的节点", "warn");
+      return next;
+    }
+    const id = "zip-" + next.counters.zip++;
+    const first = next.nodes[roots[0]];
+    next.tasks.push({
+      id,
+      type: "zip",
+      name: "归档-" + id + ".zip",
+      status: "queued",
+      nodeIds: roots,
+      parentId: first.parentId ?? "root",
+      entries: null,
+      cursor: 0,
+      parts: [],
+      progress: 0,
+      result: null,
+      error: null,
+    });
+    addCall(next, "控制面", "创建归档任务 " + id + "：打包「" + roots.map((rootId) => next.nodes[rootId].name).join("、") + "」→ 入队");
+    return next;
+  }
+
+  function createSyncTask(state, sourceId, targetId) {
+    const next = clone(state);
+    if (!next.connections[sourceId] || !next.connections[targetId]) {
+      addCall(next, "控制面", "创建同步任务被拒绝：源连接或目标连接不存在", "warn");
+      return next;
+    }
+    if (sourceId === targetId) {
+      addCall(next, "控制面", "创建同步任务被拒绝：源连接和目标连接不能相同", "warn");
+      return next;
+    }
+    const seen = new Map();
+    for (const placement of next.placements) {
+      if (placement.connectionId !== sourceId || placement.status !== "active") continue;
+      const node = next.nodes[placement.nodeId];
+      if (!node || node.deletedAt || seen.has(node.id)) continue;
+      seen.set(node.id, {
+        nodeId: node.id,
+        name: node.name,
+        objectKey: placement.objectKey,
+        checksum: placement.checksum,
+        status: "pending",
+        error: null,
+      });
+    }
+    const items = [...seen.values()];
+    const id = "sync-" + next.counters.sync++;
+    next.tasks.push({
+      id,
+      type: "sync",
+      status: "queued",
+      sourceConnectionId: sourceId,
+      targetConnectionId: targetId,
+      items,
+      total: items.length,
+      completed: 0,
+      failed: 0,
+      conflicts: 0,
+      progress: 0,
+      error: null,
+    });
+    addCall(
+      next,
+      "控制面",
+      "创建同步任务 " + id + "：" + items.length + " 个对象（" +
+        next.connections[sourceId].name + " → " + next.connections[targetId].name + "）",
+    );
+    return next;
+  }
+
+  function cancelTask(state, taskId) {
+    const next = clone(state);
+    const task = findTask(next, taskId);
+    if (!task) {
+      addCall(next, "控制面", "取消失败：任务 " + taskId + " 不存在", "warn");
+      return next;
+    }
+    const allowed = task.type === "zip"
+      ? ["queued", "running"]
+      : ["queued", "running", "paused"];
+    if (!allowed.includes(task.status)) {
+      addCall(next, "控制面", task.id + " 处于「" + statusLabel(task.status) + "」，不能取消", "warn");
+      return next;
+    }
+    task.status = "cancelled";
+    if (task.type === "zip") task.error = "用户已取消";
+    addCall(next, "控制面", task.id + " 已取消");
+    return next;
+  }
+
+  function pauseTask(state, taskId) {
+    const next = clone(state);
+    const task = findTask(next, taskId);
+    if (!task) {
+      addCall(next, "控制面", "暂停失败：任务 " + taskId + " 不存在", "warn");
+      return next;
+    }
+    if (task.type !== "sync" || !["queued", "running"].includes(task.status)) {
+      addCall(next, "控制面", task.id + " 处于「" + statusLabel(task.status) + "」，不能暂停", "warn");
+      return next;
+    }
+    task.status = "paused";
+    addCall(next, "控制面", task.id + " 已暂停");
+    return next;
+  }
+
+  function resumeTask(state, taskId) {
+    const next = clone(state);
+    const task = findTask(next, taskId);
+    if (!task) {
+      addCall(next, "控制面", "恢复失败：任务 " + taskId + " 不存在", "warn");
+      return next;
+    }
+    if (task.type !== "sync" || task.status !== "paused") {
+      addCall(next, "控制面", task.id + " 处于「" + statusLabel(task.status) + "」，不能恢复", "warn");
+      return next;
+    }
+    task.status = "queued";
+    task.error = null;
+    addCall(next, "控制面", task.id + " 已恢复：重新入队");
+    return next;
+  }
+
+  function recountSync(task) {
+    task.completed = task.items.filter((item) => item.status === "copied").length;
+    task.failed = task.items.filter((item) => item.status === "failed").length;
+    task.conflicts = task.items.filter((item) => item.status === "conflict").length;
+  }
+
+  function retryTask(state, taskId) {
+    const next = clone(state);
+    const task = findTask(next, taskId);
+    if (!task) {
+      addCall(next, "控制面", "重试失败：任务 " + taskId + " 不存在", "warn");
+      return next;
+    }
+    if (task.type === "zip") {
+      if (!["failed", "cancelled"].includes(task.status)) {
+        addCall(next, "控制面", task.id + " 处于「" + statusLabel(task.status) + "」，只有失败或已取消的归档任务可重试", "warn");
+        return next;
+      }
+      task.status = "queued";
+      task.error = null;
+      task.progress = 0;
+      task.entries = null;
+      task.cursor = 0;
+      task.parts = [];
+      task.result = null;
+      addCall(next, "控制面", task.id + " 重试：下次执行从头收集条目");
+      return next;
+    }
+    if (task.status !== "failed") {
+      addCall(next, "控制面", task.id + " 处于「" + statusLabel(task.status) + "」，只有失败的同步任务可重试失败项", "warn");
+      return next;
+    }
+    let reset = 0;
+    for (const item of task.items) {
+      if (item.status !== "failed") continue;
+      item.status = "pending";
+      item.error = null;
+      reset += 1;
+    }
+    recountSync(task);
+    task.progress = Math.min(99, Math.floor(((task.completed + task.failed + task.conflicts) / Math.max(1, task.total)) * 100));
+    task.status = "queued";
+    task.error = null;
+    addCall(next, "控制面", task.id + " 重试：" + reset + " 个失败项重置为待处理（聚合计数从条目重算）");
+    return next;
+  }
+
+  /* ---------- 执行面 ---------- */
+
+  function runZipStep(next, task) {
+    if (!task.entries) {
+      task.entries = collectEntries(next, task.nodeIds);
+      task.cursor = 0;
+      task.parts = [];
+      addCall(next, "执行面", task.id + " 开始：收集 " + task.entries.length + " 个条目（共享子树收集）");
+    }
+    if (task.cursor >= task.entries.length) {
+      finalizeZip(next, task);
+      return next;
+    }
+    const entry = task.entries[task.cursor];
+    task.cursor += 1;
+    const access = resolveNodeObject(next, entry.nodeId, "worker·ZIP 打包");
+    if (!access.ok) {
+      addCall(next, "执行面", task.id + " 跳过「" + entry.path + "」：" + access.error, "warn");
+    } else {
+      task.parts.push(entry.path);
+    }
+    task.progress = Math.min(90, 10 + Math.floor((task.cursor / Math.max(1, task.entries.length)) * 80));
+    if (task.cursor >= task.entries.length) finalizeZip(next, task);
+    return next;
+  }
+
+  function finalizeZip(next, task) {
+    const parentId = task.parentId ?? "root";
+    const parent = next.nodes[parentId] ?? next.nodes.root;
+    const name = task.name;
+    const resultNodeId = "zip-result-" + next.counters.zipResult++;
+    const content = "ZIP 内容：" + (task.parts.join("、") || "（空）");
+    const checksum = writeObject(next, "c1", "archives/" + task.id + ".zip", content);
+    const size = byteLength(content);
+    next.nodes[resultNodeId] = {
+      id: resultNodeId,
+      type: "file",
+      name,
+      parentId: parent.id,
+      mimeType: "application/zip",
+      childIds: [],
+    };
+    parent.childIds.push(resultNodeId);
+    next.placements.push({
+      id: "plc-" + next.counters.placement++,
+      nodeId: resultNodeId,
+      connectionId: "c1",
+      objectKey: "archives/" + task.id + ".zip",
+      size,
+      checksum,
+      status: "active",
+      createdAt: next.counters.placement,
+    });
+    task.result = name + "（" + task.parts.length + " 个文件）";
+    task.status = "completed";
+    task.progress = 100;
+    task.error = null;
+    addCall(next, "执行面", task.id + " 完成并提交归档结果 " + name);
+  }
+
+  function runSyncStep(next, task) {
+    const item = task.items.find((candidate) => candidate.status === "pending");
+    if (!item) {
+      finalizeSync(next, task);
+      return next;
+    }
+    const targetKey = task.targetConnectionId + "/" + item.objectKey;
+    const targetExisting = next.objects[targetKey];
+    const sourceName = next.connections[task.sourceConnectionId]?.name ?? task.sourceConnectionId;
+    const targetName = next.connections[task.targetConnectionId]?.name ?? task.targetConnectionId;
+
+    if (targetExisting) {
+      let same = true;
+      if (item.checksum) {
+        resolveObjectByKey(next, task.targetConnectionId, item.objectKey, "worker·同步校验", item.name + "（目标已有对象）");
+        same = targetExisting.checksum === item.checksum;
+      }
+      if (!same) {
+        item.status = "conflict";
+        item.error = "目标对象校验和不一致，未自动覆盖";
+        addCall(next, "执行面", task.id + " 冲突：「" + item.name + "」目标已有不同内容，不覆盖", "warn");
+      } else {
+        const result = ensurePlacement(next, item.nodeId, task.targetConnectionId, item.objectKey, targetExisting.size, targetExisting.checksum);
+        item.status = "copied";
+        item.error = null;
+        addCall(next, "执行面", task.id + " 复用目标已有对象：「" + item.name + "」（放置" + (result === "existing" ? "已存在" : "补登记") + "）");
+      }
+    } else {
+      const source = resolveObjectByKey(next, task.sourceConnectionId, item.objectKey, "worker·同步复制", item.name);
+      if (!source.ok) {
+        item.status = "failed";
+        item.error = source.error;
+        addCall(next, "执行面", task.id + " 失败：「" + item.name + "」（" + source.error + "）", "warn");
+      } else {
+        const checksum = writeObject(next, task.targetConnectionId, item.objectKey, source.object.content);
+        if (item.checksum && checksum !== item.checksum) {
+          item.status = "conflict";
+          item.error = "复制后校验和不一致";
+          addCall(next, "执行面", task.id + " 冲突：「" + item.name + "」复制后校验和不一致", "warn");
+        } else {
+          const placed = ensurePlacement(next, item.nodeId, task.targetConnectionId, item.objectKey, source.object.size, checksum);
+          item.status = "copied";
+          item.error = null;
+          addCall(next, "执行面", task.id + " 复制完成：「" + item.name + "」" + sourceName + " → " + targetName + "（放置" + (placed === "existing" ? "复用" : "新增") + "，流式指纹一致）");
+        }
+      }
+    }
+
+    recountSync(task);
+    task.progress = Math.min(99, Math.floor(((task.completed + task.failed + task.conflicts) / Math.max(1, task.total)) * 100));
+    if (!task.items.some((candidate) => candidate.status === "pending")) finalizeSync(next, task);
+    return next;
+  }
+
+  function finalizeSync(next, task) {
+    if (task.failed > 0) {
+      task.status = "failed";
+      task.error = "部分文件同步失败，请查看逐项诊断";
+      task.progress = Math.min(99, task.progress);
+    } else {
+      task.status = "completed";
+      task.progress = 100;
+      task.error = null;
+    }
+    addCall(
+      next,
+      "执行面",
+      task.id + " 结束：" + statusLabel(task.status) + "（完成 " + task.completed + "，失败 " + task.failed + "，冲突 " + task.conflicts + "）",
+    );
+  }
+
+  function runTaskStep(state, taskId) {
+    const next = clone(state);
+    const task = findTask(next, taskId);
+    if (!task) {
+      addCall(next, "执行面", "worker 收到不存在的任务 " + taskId, "warn");
+      return next;
+    }
+    if (task.status === "paused") {
+      addCall(next, "执行面", task.id + " 已暂停，执行面退出（不推进任何条目）");
+      return next;
+    }
+    if (TERMINAL.has(task.status)) {
+      addCall(next, "执行面", task.id + " 已处于「" + statusLabel(task.status) + "」，执行面不做任何事");
+      return next;
+    }
+    if (task.status === "queued") task.status = "running";
+    if (task.type === "zip") return runZipStep(next, task);
+    return runSyncStep(next, task);
+  }
+
+  function runTaskToEnd(state, taskId) {
+    let current = state;
+    for (let guard = 0; guard < 500; guard += 1) {
+      const task = findTask(current, taskId);
+      if (!task || !["queued", "running"].includes(task.status)) break;
+      current = runTaskStep(current, taskId);
+    }
+    return current;
+  }
+
+  function generateThumbnail(state, nodeId) {
+    const next = clone(state);
+    const node = next.nodes[nodeId];
+    if (!node || node.deletedAt || node.type !== "file") {
+      addCall(next, "执行面", "缩略图跳过 " + nodeId + "：不是可用文件", "warn");
+      return next;
+    }
+    const mime = node.mimeType ?? "";
+    if (!mime.startsWith("image/") || mime === "image/svg+xml") {
+      addCall(next, "执行面", "缩略图跳过「" + node.name + "」：不是可生成缩略图的图片", "warn");
+      return next;
+    }
+    const access = resolveNodeObject(next, nodeId, "worker·缩略图");
+    if (!access.ok) {
+      addCall(next, "执行面", "缩略图失败「" + node.name + "」：" + access.error, "warn");
+      return next;
+    }
+    const path = thumbnailPath(next, nodeId);
+    next.thumbnails[nodeId] = path;
+    addCall(next, "执行面", "生成缩略图「" + node.name + "」→ " + path + "（路径由对象模块给出）");
+    return next;
+  }
+
+  /* ---------- 数据面 ---------- */
+
+  function dataPlaneRead(state, nodeId) {
+    const next = clone(state);
+    resolveNodeObject(next, nodeId, "数据面·下载");
+    return next;
+  }
+
+  function dataPlaneZip(state, rootIds) {
+    const next = clone(state);
+    const entries = collectEntries(next, rootIds);
+    let readable = 0;
+    let skipped = 0;
+    for (const entry of entries) {
+      const access = resolveNodeObject(next, entry.nodeId, "数据面·ZIP 打包");
+      if (access.ok) readable += 1;
+      else skipped += 1;
+    }
+    addCall(
+      next,
+      "数据面",
+      "打包 ZIP：「" + rootIds.map((id) => next.nodes[id]?.name ?? id).join("、") + "」→ " +
+        entries.length + " 个条目，" + readable + " 可读 / " + skipped + " 跳过（共享子树与对象定位）",
+    );
+    return next;
+  }
+
+  /* ---------- 环境辅助（仅原型场景用） ---------- */
+
+  function seedObject(state, connectionId, objectKey, content, note) {
+    const next = clone(state);
+    writeObject(next, connectionId, objectKey, content);
+    addCall(next, "环境", note ?? ("写入对象 " + connectionId + "/" + objectKey));
+    return next;
+  }
+
+  return {
+    createInitialWorld,
+    createZipTask,
+    createSyncTask,
+    cancelTask,
+    pauseTask,
+    resumeTask,
+    retryTask,
+    runTaskStep,
+    runTaskToEnd,
+    generateThumbnail,
+    dataPlaneRead,
+    dataPlaneZip,
+    seedObject,
+  };
+})();
+
+/* ======================================================================
+   页面：只摆按钮和画状态，不掺业务规则。
+   ====================================================================== */
+
+const STATUS = {
+  queued: "排队中",
+  running: "执行中",
+  paused: "已暂停",
+  completed: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+  pending: "待处理",
+  copied: "已复制",
+  conflict: "冲突",
+};
+
+const SCENARIOS = [
+  {
+    title: "正常归档",
+    description: "把「项目资料」打成 ZIP。文件夹里有一个已删除的文件和一个缺少对象放置的文件：前者不进入子树，后者读取时跳过；其余两个文件经同一对象模块读入。",
+    setup: null,
+    steps: [
+      { label: "控制面：创建归档任务（打包「项目资料」）", run: (w) => TaskWorld.createZipTask(w, ["d1"]) },
+      { label: "执行面：执行一步", note: "开始收集子树：3 个条目，已删除的文件被排除；读入第一个可读文件。", run: (w) => TaskWorld.runTaskStep(w, "zip-1") },
+      { label: "执行面：执行一步", note: "读入第二个图片文件。", run: (w) => TaskWorld.runTaskStep(w, "zip-1") },
+      { label: "执行面：执行一步", note: "「缺失对象.pdf」没有活跃对象放置，被跳过；任务提交包含 2 个文件的归档结果。", run: (w) => TaskWorld.runTaskStep(w, "zip-1") },
+    ],
+  },
+  {
+    title: "归档中取消",
+    description: "任务跑到一半时控制面取消。执行面下一次被唤醒时必须看到终态并退出，不能把已取消改成已完成。",
+    setup: null,
+    steps: [
+      { label: "控制面：创建归档任务（打包「项目资料」）", run: (w) => TaskWorld.createZipTask(w, ["d1"]) },
+      { label: "执行面：执行一步", note: "1 个条目已入包，任务处于执行中。", run: (w) => TaskWorld.runTaskStep(w, "zip-1") },
+      { label: "控制面：取消任务", note: "取消只改同一个任务对象的终态，不要求执行面配合。", run: (w) => TaskWorld.cancelTask(w, "zip-1") },
+      { label: "执行面：再执行一步", note: "执行面看到 cancelled，什么都不做；任务保持已取消。", run: (w) => TaskWorld.runTaskStep(w, "zip-1") },
+    ],
+  },
+  {
+    title: "同步暂停与恢复",
+    description: "同步任务每步处理一个对象。暂停后执行面不得继续；恢复后只处理剩余待处理项，已完成项不重做。",
+    setup: null,
+    steps: [
+      { label: "控制面：创建同步任务（默认 → 备份）", run: (w) => TaskWorld.createSyncTask(w, "c1", "c2") },
+      { label: "执行面：执行一步", note: "4 个对象中完成第 1 个。", run: (w) => TaskWorld.runTaskStep(w, "sync-1") },
+      { label: "控制面：暂停任务", note: "任务变为已暂停。", run: (w) => TaskWorld.pauseTask(w, "sync-1") },
+      { label: "执行面：再执行一步", note: "执行面看到 paused，退出且不推进条目。", run: (w) => TaskWorld.runTaskStep(w, "sync-1") },
+      { label: "控制面：恢复任务", note: "任务重新入队，已完成的第 1 个对象保持 copied。", run: (w) => TaskWorld.resumeTask(w, "sync-1") },
+      { label: "执行面：执行到结束", note: "剩余 3 个对象完成；目标连接上有 4 个对象放置，任务标为已完成。", run: (w) => TaskWorld.runTaskToEnd(w, "sync-1") },
+    ],
+  },
+  {
+    title: "目标已有旧对象",
+    description: "备份连接上已经有一个同名对象，但内容和源不同。执行面不得自动覆盖，应记冲突；注意：冲突不会让任务失败，任务仍以「已完成（含冲突）」收尾。",
+    setup: (w) => TaskWorld.seedObject(w, "c2", "budget.xlsx", "备份连接上的旧版本字节", "环境：备份连接已有 budget.xlsx（旧内容）"),
+    steps: [
+      { label: "控制面：创建同步任务（默认 → 备份）", run: (w) => TaskWorld.createSyncTask(w, "c1", "c2") },
+      { label: "执行面：执行一步", note: "第一个对象在目标已有不同内容 → conflict，不覆盖，源放置保持不变。", run: (w) => TaskWorld.runTaskStep(w, "sync-1") },
+      { label: "执行面：执行到结束", note: "其余 3 个对象复制成功；任务 completed，conflicts = 1。", run: (w) => TaskWorld.runTaskToEnd(w, "sync-1") },
+    ],
+  },
+  {
+    title: "失败项重试",
+    description: "一个对象在源连接中缺失，同步失败；环境补回对象后重试，只重置失败项，聚合计数从条目重算，任务可以真正恢复成功。",
+    setup: (w) => {
+      const next = TaskWorld.createSyncTask(w, "c1", "c2");
+      // 环境变化：源连接上的 cover.png 丢失（不经过模块，模拟外部存储故障）
+      delete next.objects["c1/cover.png"];
+      return TaskWorld.runTaskToEnd(next, "sync-1");
+    },
+    steps: [
+      { label: "环境：补回源对象「封面.png」", run: (w) => TaskWorld.seedObject(w, "c1", "cover.png", "PNG-封面图字节", "环境：修复源对象 封面.png（c1/cover.png）") },
+      { label: "控制面：重试失败项", note: "只有 failed 的条目回到 pending；completed 3、failed 1 → failed 0，任务重新入队。", run: (w) => TaskWorld.retryTask(w, "sync-1") },
+      { label: "执行面：执行到结束", note: "补回的对象复制成功，任务 4/4 完成。", run: (w) => TaskWorld.runTaskToEnd(w, "sync-1") },
+    ],
+  },
+  {
+    title: "一次对象访问",
+    description: "数据面下载、缩略图和 ZIP 打包都从同一个对象模块取得活动放置、缩略图路径和内容读取；缺失放置只影响那一个条目。",
+    setup: null,
+    steps: [
+      { label: "数据面：读取「封面.png」", run: (w) => TaskWorld.dataPlaneRead(w, "f2") },
+      { label: "执行面：生成「封面.png」缩略图", note: "缩略图路径由对象模块的唯一实现给出。", run: (w) => TaskWorld.generateThumbnail(w, "f2") },
+      { label: "数据面：读取「缺失对象.pdf」", note: "没有活跃对象放置 → 读取被拒绝并记入访问记录。", run: (w) => TaskWorld.dataPlaneRead(w, "f3") },
+      { label: "数据面：打包「项目资料」ZIP", note: "共享子树收集：已删除的文件不进入结果，缺失放置的文件被跳过。", run: (w) => TaskWorld.dataPlaneZip(w, ["d1"]) },
+    ],
+  },
+];
+
+let world = TaskWorld.createInitialWorld();
+let activeScenario = null;
+let stepDone = [];
+let selectedFileId = "f2";
+
+const $ = (id) => document.getElementById(id);
+const esc = (value) =>
+  String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
+
+function actorClass(actor) {
+  if (actor.includes("控制面")) return "router";
+  if (actor.includes("执行面")) return "worker";
+  if (actor.includes("数据面")) return "data";
+  if (actor.includes("环境")) return "env";
+  return "";
+}
+
+function connName(connectionId) {
+  return world.connections[connectionId]?.name ?? connectionId;
+}
+
+function placementFor(nodeId) {
+  return world.placements.find((p) => p.nodeId === nodeId && p.status === "active") ?? null;
+}
+
+function renderTasks() {
+  if (!world.tasks.length) {
+    return '<p class="empty">还没有任务。用下面的按钮创建一个归档任务或同步任务。</p>';
+  }
+  return [...world.tasks]
+    .reverse()
+    .map((task) => {
+      const status = '<span class="badge ' + esc(task.status) + '">' + esc(STATUS[task.status] ?? task.status) + '</span>';
+      const progress = Math.max(0, Math.min(100, task.progress ?? 0));
+      const isZip = task.type === "zip";
+      const title = isZip ? "归档任务 " + task.id : "同步任务 " + task.id;
+      const sub = isZip
+        ? "打包：" + task.nodeIds.map((id) => world.nodes[id]?.name ?? id).join("、")
+        : connName(task.sourceConnectionId) + " → " + connName(task.targetConnectionId) + " · " + task.total + " 个对象";
+      let details = "";
+      if (isZip) {
+        const total = task.entries ? task.entries.length : null;
+        const parts = task.parts ? task.parts.length : 0;
+        details += '<div class="task-meta"><div>条目：已处理 ' + task.cursor + '/' + (total ?? "待收集") + ' · 已入包 ' + parts + '</div>'
+          + (task.result ? '<div>结果：' + esc(task.result) + '</div>' : "")
+          + (task.error ? '<div class="err">错误：' + esc(task.error) + '</div>' : "")
+          + '</div>';
+      } else {
+        const itemHtml = task.items.map((item) => {
+          const error = item.error ? '<span class="err">' + esc(item.error) + '</span>' : "";
+          return '<li class="item"><span class="dot ' + esc(item.status) + '"></span>' + esc(item.name)
+            + ' <span class="muted">' + esc(STATUS[item.status] ?? item.status) + '</span>' + error + '</li>';
+        }).join("");
+        details += '<div class="task-meta"><div>完成 ' + task.completed + ' · 失败 ' + task.failed + ' · 冲突 ' + task.conflicts + ' / 共 ' + task.total + '</div>'
+          + (task.error ? '<div class="err">错误：' + esc(task.error) + '</div>' : "")
+          + '<ul class="item-list">' + itemHtml + '</ul></div>';
+      }
+      const btn = (act, label) => '<button data-act="' + act + '" data-task="' + esc(task.id) + '">' + label + '</button>';
+      return '<article class="task">'
+        + '<div class="task-head"><div><div class="task-title">' + esc(title) + '</div><div class="task-sub">' + esc(sub) + '</div></div>' + status + '</div>'
+        + '<div class="progress"><span style="width:' + progress + '%"></span></div>'
+        + details
+        + '<div class="actions">'
+        + '<div class="btn-row"><span class="role worker">执行面</span>' + btn("runStep", "执行一步") + btn("runAll", "执行到结束") + '</div>'
+        + '<div class="btn-row"><span class="role router">控制面</span>' + btn("cancel", "取消") + btn("pause", "暂停") + btn("resume", "恢复") + btn("retry", "重试失败项") + '</div>'
+        + '</div></article>';
+    })
+    .join("");
+}
+
+function renderReads() {
+  if (!world.reads.length) return '<li class="empty">尚无对象访问。</li>';
+  return [...world.reads]
+    .reverse()
+    .slice(0, 30)
+    .map((entry) => {
+      const cls = entry.ok ? "" : "fail";
+      const where = entry.ok
+        ? connName(entry.connectionId) + " / " + entry.objectKey + " · " + entry.size + " B · 指纹 " + entry.checksum
+        : entry.error;
+      return '<li class="log ' + cls + '"><span class="seq">#' + entry.seq + '</span><span class="actor ' + actorClass(entry.caller) + '">' + esc(entry.caller) + '</span><span>「' + esc(entry.name) + '」→ ' + esc(where) + '</span></li>';
+    })
+    .join("");
+}
+
+function renderCalls() {
+  if (!world.calls.length) return '<li class="empty">尚无调用。</li>';
+  return [...world.calls]
+    .reverse()
+    .slice(0, 40)
+    .map((call) => {
+      const warn = call.kind === "warn" ? "warn" : "";
+      return '<li class="log ' + warn + '"><span class="seq">#' + call.seq + '</span><span class="actor ' + actorClass(call.actor) + '">' + esc(call.actor) + '</span><span>' + esc(call.text) + '</span></li>';
+    })
+    .join("");
+}
+
+function renderFiles() {
+  return Object.values(world.nodes)
+    .filter((node) => node.type === "file")
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((node) => {
+      const parent = node.parentId ? world.nodes[node.parentId] : null;
+      const placement = placementFor(node.id);
+      const placed = placement ? connName(placement.connectionId) + " / " + placement.objectKey : "无活跃对象放置（读取会被跳过）";
+      const thumb = world.thumbnails[node.id] ? "已生成：" + world.thumbnails[node.id] : "未生成";
+      const name = node.name + (node.deletedAt ? "（已删除）" : "");
+      return '<tr class="' + (node.deletedAt ? "deleted" : "") + '">'
+        + '<td>' + esc(name) + '</td>'
+        + '<td>' + esc(parent ? parent.name : "—") + '</td>'
+        + '<td class="mono">' + esc(placed) + '</td>'
+        + '<td class="mono">' + esc(thumb) + '</td>'
+        + '</tr>';
+    })
+    .join("");
+}
+
+function renderFileSelect() {
+  const select = $("file-select");
+  const files = Object.values(world.nodes).filter((node) => node.type === "file" && !node.deletedAt);
+  if (!files.some((node) => node.id === selectedFileId) && files.length) selectedFileId = files[0].id;
+  select.innerHTML = files
+    .map((node) => '<option value="' + esc(node.id) + '"' + (node.id === selectedFileId ? " selected" : "") + '>' + esc(node.name) + '</option>')
+    .join("");
+}
+
+function renderScenarioTabs() {
+  $("scenario-tabs").innerHTML = SCENARIOS.map((scenario, index) => '<button class="tab ' + (index === activeScenario ? "active" : "") + '" data-scenario-tab="' + index + '">' + esc(scenario.title) + '</button>').join("");
+}
+
+function renderScenarioBody() {
+  if (activeScenario === null) {
+    $("scenario-body").innerHTML = '<p class="empty">选一个场景开始。每个场景都会把演示重置到已知初始状态，然后按步骤点击。</p>';
+    return;
+  }
+  const scenario = SCENARIOS[activeScenario];
+  const nextIndex = stepDone.indexOf(false);
+  const steps = scenario.steps.map((step, index) => {
+    const done = stepDone[index];
+    const isNext = index === nextIndex;
+    const cls = done ? "step done" : isNext ? "step next" : "step";
+    const note = step.note ? '<span class="step-note">' + esc(step.note) + '</span>' : "";
+    return '<li class="' + cls + '">'
+      + '<span class="step-no">' + (done ? "✓" : index + 1) + '</span>'
+      + '<button class="' + (isNext ? "primary" : "") + '" data-scenario-tab="' + activeScenario + '" data-scenario-step="' + index + '"' + (isNext ? "" : " disabled") + '>' + esc(step.label) + '</button>'
+      + note + '</li>';
+  }).join("");
+  const doneNote = nextIndex === -1 ? '<p class="done-note">场景走完了。可以在任务卡里自由点击，或换个场景。</p>' : "";
+  $("scenario-body").innerHTML = '<div class="scenario-head"><h3>' + esc(scenario.title) + '</h3><p>' + esc(scenario.description) + '</p></div>'
+    + '<ol class="steps">' + steps + '</ol>' + doneNote;
+}
+
+function render() {
+  $("tasks").innerHTML = renderTasks();
+  $("reads").innerHTML = renderReads();
+  $("calls").innerHTML = renderCalls();
+  $("files").innerHTML = renderFiles();
+  renderFileSelect();
+  renderScenarioTabs();
+  renderScenarioBody();
+}
+
+function startScenario(index) {
+  const scenario = SCENARIOS[index];
+  let next = TaskWorld.createInitialWorld();
+  if (scenario.setup) next = scenario.setup(next);
+  world = next;
+  activeScenario = index;
+  stepDone = scenario.steps.map(() => false);
+  render();
+}
+
+function runScenarioStep(scenarioIndex, stepIndex) {
+  if (scenarioIndex !== activeScenario) return;
+  if (stepIndex !== stepDone.indexOf(false)) return;
+  world = SCENARIOS[scenarioIndex].steps[stepIndex].run(world);
+  stepDone[stepIndex] = true;
+  render();
+}
+
+const FREE = {
+  createZip: () => TaskWorld.createZipTask(world, ["d1"]),
+  createSync: () => TaskWorld.createSyncTask(world, "c1", "c2"),
+  reset: () => {
+    activeScenario = null;
+    stepDone = [];
+    return TaskWorld.createInitialWorld();
+  },
+  read: () => TaskWorld.dataPlaneRead(world, selectedFileId),
+  thumb: () => TaskWorld.generateThumbnail(world, selectedFileId),
+  zip: () => TaskWorld.dataPlaneZip(world, ["d1"]),
+};
+
+const TASK_ACTIONS = {
+  runStep: TaskWorld.runTaskStep,
+  runAll: TaskWorld.runTaskToEnd,
+  cancel: TaskWorld.cancelTask,
+  pause: TaskWorld.pauseTask,
+  resume: TaskWorld.resumeTask,
+  retry: TaskWorld.retryTask,
+};
+
+document.addEventListener("click", (event) => {
+  const button = event.target.closest("button");
+  if (!button || button.disabled) return;
+  if (button.dataset.free) {
+    const action = FREE[button.dataset.free];
+    if (!action) return;
+    world = action();
+    render();
+    return;
+  }
+  if (button.dataset.act) {
+    const action = TASK_ACTIONS[button.dataset.act];
+    if (!action) return;
+    world = action(world, button.dataset.task);
+    render();
+    return;
+  }
+  if (button.dataset.scenarioStep !== undefined) {
+    runScenarioStep(Number(button.dataset.scenarioTab), Number(button.dataset.scenarioStep));
+    return;
+  }
+  if (button.dataset.scenarioTab !== undefined) {
+    startScenario(Number(button.dataset.scenarioTab));
+  }
+});
+
+document.addEventListener("change", (event) => {
+  if (event.target.id === "file-select") selectedFileId = event.target.value;
+});
+
+render();
+</script>
+</body>
+</html>

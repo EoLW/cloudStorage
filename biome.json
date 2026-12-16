@@ -34,7 +34,11 @@
 			"!blob-report",
 			"!coverage",
 			"!apps/server/storage",
-			"!assets"
+			"!assets",
+			"!.scratch",
+			"!_tmp",
+			"!.tmp-probe",
+			"!tmp-list*.txt"
 		]
 	},
 	"formatter": {

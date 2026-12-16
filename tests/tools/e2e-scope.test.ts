@@ -243,6 +243,10 @@ describe("映射分支", () => {
 			name: "后台任务（worker、ZIP、缩略图、同步）",
 			paths: [
 				"apps/server/src/worker.ts",
+				"packages/api/src/archives.ts",
+				"packages/api/src/archives/zip.ts",
+				"packages/api/src/sync.ts",
+				"packages/api/src/sync/execute.ts",
 				"packages/api/src/routers/archives.ts",
 				"apps/web/src/components/drive/archive-tasks.tsx",
 			],

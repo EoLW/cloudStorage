@@ -6,15 +6,14 @@ import {
 	badRequest,
 	gone,
 	httpStatusForDomainError,
-	notFound,
 } from "@cloudstorage/api/lib/errors";
 import { extensionOf, guessMimeType } from "@cloudstorage/api/lib/names";
+import { getActiveNode, getNodeById } from "@cloudstorage/api/lib/nodes";
 import {
-	collectSubtreeIds,
-	getActiveNode,
-	getChildren,
-	getNodeById,
-} from "@cloudstorage/api/lib/nodes";
+	createObjectModule,
+	isObjectError,
+	type ObjectModule,
+} from "@cloudstorage/api/objects";
 import { createShareAccess } from "@cloudstorage/api/share-access";
 import {
 	createUploadTaskModule,
@@ -22,16 +21,9 @@ import {
 	type UploadErrorCode,
 } from "@cloudstorage/api/uploads";
 import { normalizeCookieSecure } from "@cloudstorage/auth";
-import {
-	and,
-	type Database,
-	eq,
-	objectPlacements,
-	storageConnections,
-} from "@cloudstorage/db";
+import type { Database } from "@cloudstorage/db";
 import { sha256Hex } from "@cloudstorage/storage";
 import { ORPCError } from "@orpc/server";
-import { ZipArchive } from "archiver";
 import type { Hono } from "hono";
 
 import { createContext } from "./context";
@@ -58,6 +50,14 @@ function uploadTaskModule(context: ApiContext) {
 		db: context.db,
 		storage: context.storage,
 		queue: context.queue,
+		now: context.now,
+	});
+}
+
+function objectModule(context: ApiContext): ObjectModule {
+	return createObjectModule({
+		db: context.db,
+		storage: context.storage,
 		now: context.now,
 	});
 }
@@ -155,28 +155,6 @@ async function adminContext(
 	return { context: context as AuthenticatedContext };
 }
 
-async function filePlacement(context: ApiContext, nodeId: string) {
-	const node = await getActiveNode(context.db, nodeId);
-	if (node.type !== "file") throw badRequest("该节点不是文件");
-	const placements = await context.db
-		.select({ placement: objectPlacements, connection: storageConnections })
-		.from(objectPlacements)
-		.innerJoin(
-			storageConnections,
-			eq(objectPlacements.connectionId, storageConnections.id),
-		)
-		.where(
-			and(
-				eq(objectPlacements.nodeId, node.id),
-				eq(objectPlacements.status, "active"),
-			),
-		)
-		.orderBy(objectPlacements.createdAt);
-	const first = placements[0];
-	if (!first) throw notFound("文件不存在");
-	return { node, placement: first.placement, connection: first.connection };
-}
-
 type RangeResult = { start: number; end: number } | null | "invalid";
 
 function parseRange(header: string | undefined, size: number): RangeResult {
@@ -253,10 +231,9 @@ async function streamNodeContent(
 	rangeHeader?: string,
 	ifNoneMatch?: string,
 ): Promise<Response> {
-	const { node, placement, connection } = await filePlacement(context, nodeId);
-	const adapter = context.storage.adapterFor(connection);
-	const adapterStat = await adapter.statObject(placement.objectKey);
-	const size = adapterStat?.size ?? Number(placement.size);
+	const objects = objectModule(context);
+	const { node, placement, stat: objectStat } = await objects.statFile(nodeId);
+	const size = objectStat?.size ?? Number(placement.size);
 	const mime =
 		node.mimeType ?? guessMimeType(node.name) ?? "application/octet-stream";
 	const etag = `"${placement.checksum ?? `${node.id}-${size}`}"`;
@@ -280,8 +257,8 @@ async function streamNodeContent(
 		return new Response(null, { status: 416, headers });
 	}
 
-	const object = await adapter.getObject(
-		placement.objectKey,
+	const { object } = await objects.readObject(
+		nodeId,
 		range ? { start: range.start, end: range.end } : undefined,
 	);
 	if (range) {
@@ -291,63 +268,6 @@ async function streamNodeContent(
 	}
 	headers["Content-Length"] = String(size);
 	return streamResponse(object.stream, 200, headers);
-}
-
-async function collectFilesUnder(
-	context: ApiContext,
-	rootId: string,
-	prefix: string,
-): Promise<{ id: string; path: string }[]> {
-	const node = await getNodeById(context.db, rootId);
-	if (!node || node.deletedAt) return [];
-	if (node.type === "file") {
-		return [
-			{ id: node.id, path: prefix ? `${prefix}/${node.name}` : node.name },
-		];
-	}
-	const result: { id: string; path: string }[] = [];
-	const children = await getChildren(context.db, node.id);
-	for (const child of children) {
-		result.push(
-			...(await collectFilesUnder(
-				context,
-				child.id,
-				prefix ? `${prefix}/${node.name}` : node.name,
-			)),
-		);
-		if (result.length > 20_000) break;
-	}
-	return result;
-}
-
-async function buildZipStream(
-	context: ApiContext,
-	roots: { id: string; name: string }[],
-): Promise<Readable> {
-	const archive = new ZipArchive({ zlib: { level: 6 } });
-	const entries: { id: string; path: string }[] = [];
-	for (const root of roots) {
-		const node = await getNodeById(context.db, root.id);
-		if (!node || node.deletedAt) continue;
-		if (node.type === "file") {
-			entries.push({ id: node.id, path: root.name });
-			continue;
-		}
-		archive.append(Buffer.alloc(0), { name: `${root.name}/` });
-		entries.push(...(await collectFilesUnder(context, node.id, root.name)));
-	}
-	for (const entry of entries) {
-		try {
-			const { placement, connection } = await filePlacement(context, entry.id);
-			const adapter = context.storage.adapterFor(connection);
-			const object = await adapter.getObject(placement.objectKey);
-			archive.append(object.stream, { name: entry.path });
-		} catch {
-			// 无法读取的项目跳过，ZIP 仍可完成。
-		}
-	}
-	void archive.finalize();
-	return archive;
 }
 
 function shareAccessFor(context: ApiContext) {
@@ -367,6 +287,11 @@ function shareErrorResponse(
 	error: unknown,
 	fallbackMessage = "分享内容不存在",
 ): Response {
+	const objectResponse = objectErrorResponse(c, error, {
+		notFound: "文件不存在",
+		notFile: "该节点不是文件",
+	});
+	if (objectResponse) return objectResponse;
 	if (error instanceof ORPCError) {
 		return json(
 			c,
@@ -379,10 +304,34 @@ function shareErrorResponse(
 }
 
 /**
+ * 对象模块错误码到数据面响应：状态码与文案沿用改造前行为，未知内部细节不泄漏。
+ * 返回 null 表示不是对象模块错误，交给调用方继续映射。
+ */
+function objectErrorResponse(
+	c: { json: (body: unknown, status?: number) => Response },
+	error: unknown,
+	messages: { notFound: string; notFile: string },
+): Response | null {
+	if (!isObjectError(error)) return null;
+	switch (error.code) {
+		case "node_not_found":
+		case "placement_missing":
+			return json(c, 404, "NOT_FOUND", messages.notFound);
+		case "node_deleted":
+			return goneJson(c);
+		case "not_a_file":
+			return json(c, 400, "BAD_REQUEST", messages.notFile);
+		default:
+			return json(c, 500, "INTERNAL_SERVER_ERROR", "服务器处理请求失败");
+	}
+}
+
+/**
  * 节点/文件夹读取路由的统一错误映射：领域错误状态查共享表，响应体保持 JSON `{ error, message }`。
  * - 资源不存在：按路由原有文案返回 404 NOT_FOUND；
- * - 存在但已软删（deletedAt 非空）：在 catch 中按 id 查库区分，返回 410 GONE；不改全局
+ * - 存在但已软删（deletedAt 非空）：返回 410 GONE；不改全局
  *   getActiveNode 语义，分享访问对软删目标仍按 NOT_FOUND 404；
+ * - 对象模块错误按稳定错误码映射（已删除 410、非文件 400、读取失败 500）；
  * - 其余领域错误按共享表映射（如 400 BAD_REQUEST 的「该节点不是文件/文件夹」）；
  * - 未知错误统一 500，message 用通用文案，不泄漏内部细节。
  */
@@ -392,7 +341,13 @@ async function nodeReadErrorResponse(
 	nodeId: string,
 	error: unknown,
 	notFoundMessage: string,
+	notFileMessage = "该节点不是文件",
 ): Promise<Response> {
+	const objectResponse = objectErrorResponse(c, error, {
+		notFound: notFoundMessage,
+		notFile: notFileMessage,
+	});
+	if (objectResponse) return objectResponse;
 	if (error instanceof ORPCError) {
 		const status = httpStatusForDomainError(error.code);
 		if (status === 404) {
@@ -500,7 +455,7 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 		const auth = await adminContext(deps, c);
 		if ("error" in auth) return auth.error;
 		const nodeId = c.req.param("id");
-		const thumbnailPath = `${auth.context.storage.rootDir}/.thumbnails/${nodeId}.webp`;
+		const thumbnailPath = objectModule(auth.context).thumbnailPath(nodeId);
 		try {
 			// 先按 id 判断节点是否已被软删：已删除资源统一 410，即使缩略图文件仍在。
 			const node = await getNodeById(auth.context.db, nodeId);
@@ -530,9 +485,9 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 		try {
 			const node = await getActiveNode(auth.context.db, c.req.param("id"));
 			if (node.type !== "folder") throw badRequest("该节点不是文件夹");
-			const stream = await buildZipStream(auth.context, [
-				{ id: node.id, name: node.name },
-			]);
+			const stream = await objectModule(auth.context).packZip({
+				roots: [{ id: node.id, name: node.name, includeDirectoryEntry: true }],
+			});
 			return streamResponse(stream, 200, {
 				"Content-Type": "application/zip",
 				"Content-Disposition": contentDisposition(
@@ -548,6 +503,7 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 				c.req.param("id"),
 				error,
 				"文件夹不存在",
+				"该节点不是文件夹",
 			);
 		}
 	});
@@ -557,27 +513,43 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 		if ("error" in auth) return auth.error;
 		const ids = (c.req.query("ids") ?? "").split(",").filter(Boolean);
 		if (!ids.length) return json(c, 400, "BAD_REQUEST", "缺少下载项目");
-		const roots: { id: string; name: string }[] = [];
-		let hasDeleted = false;
-		for (const id of ids) {
-			const node = await getNodeById(auth.context.db, id);
-			if (node && !node.deletedAt) {
-				roots.push({ id: node.id, name: node.name });
-			} else if (node?.deletedAt) {
-				hasDeleted = true;
+		try {
+			const roots: { id: string; name: string }[] = [];
+			let hasDeleted = false;
+			for (const id of ids) {
+				const node = await getNodeById(auth.context.db, id);
+				if (node && !node.deletedAt) {
+					roots.push({ id: node.id, name: node.name });
+				} else if (node?.deletedAt) {
+					hasDeleted = true;
+				}
 			}
+			// 只要请求中存在已软删节点就统一 410：混合活跃项也不静默丢弃已删除项。
+			if (hasDeleted) return goneJson(c);
+			if (!roots.length) {
+				return json(c, 404, "NOT_FOUND", "下载内容不存在");
+			}
+			const stream = await objectModule(auth.context).packZip({
+				roots: roots.map((root) => ({
+					id: root.id,
+					name: root.name,
+					includeDirectoryEntry: true,
+				})),
+			});
+			return streamResponse(stream, 200, {
+				"Content-Type": "application/zip",
+				"Content-Disposition": contentDisposition("attachment", "download.zip"),
+				"Cache-Control": "no-store",
+			});
+		} catch (error) {
+			return nodeReadErrorResponse(
+				c,
+				auth.context.db,
+				ids[0] ?? "",
+				error,
+				"下载内容不存在",
+			);
 		}
-		// 只要请求中存在已软删节点就统一 410：混合活跃项也不静默丢弃已删除项。
-		if (hasDeleted) return goneJson(c);
-		if (!roots.length) {
-			return json(c, 404, "NOT_FOUND", "下载内容不存在");
-		}
-		const stream = await buildZipStream(auth.context, roots);
-		return streamResponse(stream, 200, {
-			"Content-Type": "application/zip",
-			"Content-Disposition": contentDisposition("attachment", "download.zip"),
-			"Cache-Control": "no-store",
-		});
 	});
 
 	app.get("/data/shares/:token", async (c) => {
@@ -661,9 +633,11 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 				expectedType: "folder",
 			});
 			const target = authorized.node;
-			const stream = await buildZipStream(context, [
-				{ id: target.id, name: target.name },
-			]);
+			const stream = await objectModule(context).packZip({
+				roots: [
+					{ id: target.id, name: target.name, includeDirectoryEntry: true },
+				],
+			});
 			return streamResponse(
 				stream,
 				200,
@@ -682,10 +656,4 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 	});
 }
 
-export {
-	collectSubtreeIds,
-	extensionOf,
-	getActiveNode,
-	sha256Hex,
-	streamNodeContent,
-};
+export { extensionOf, getActiveNode, sha256Hex, streamNodeContent };

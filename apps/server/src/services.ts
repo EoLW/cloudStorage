@@ -1,5 +1,4 @@
 import { rm } from "node:fs/promises";
-import { join } from "node:path";
 import type {
 	QueueJobName,
 	QueuePort,
@@ -11,6 +10,7 @@ import {
 	getSmtpSettings,
 	resolveSmtpPassword,
 } from "@cloudstorage/api/lib/settings";
+import { thumbnailPathFor } from "@cloudstorage/api/objects";
 import { createAuth } from "@cloudstorage/auth";
 import { createDb, type Database } from "@cloudstorage/db";
 import {
@@ -23,6 +23,11 @@ import { Redis } from "ioredis";
 import nodemailer from "nodemailer";
 
 import { ENV } from "./env.server";
+import {
+	enqueueWithTerminalCleanup,
+	type QueueClientForEnqueue,
+	withTimeout,
+} from "./queue-enqueue";
 import { resolveStorageRoot as resolveStorageRootFromEnv } from "./storage-root";
 
 export type ServerEnv = typeof ENV;
@@ -69,7 +74,7 @@ export function createStorageService(
 			});
 		},
 		async removeThumbnail(nodeId: string): Promise<void> {
-			await rm(join(rootDir, ".thumbnails", `${nodeId}.webp`), {
+			await rm(thumbnailPathFor(rootDir, nodeId), {
 				force: true,
 			}).catch(() => undefined);
 		},
@@ -125,29 +130,6 @@ class RedisAdapter implements RedisPort {
 	}
 }
 
-function withTimeout<T>(
-	promise: Promise<T>,
-	milliseconds: number,
-	label: string,
-): Promise<T> {
-	return new Promise<T>((resolve, reject) => {
-		const timer = setTimeout(
-			() => reject(new Error(`${label}超时，请检查 Redis 是否可用`)),
-			milliseconds,
-		);
-		promise.then(
-			(value) => {
-				clearTimeout(timer);
-				resolve(value);
-			},
-			(error) => {
-				clearTimeout(timer);
-				reject(error);
-			},
-		);
-	});
-}
-
 class BullQueueAdapter implements QueuePort {
 	private readonly queue: Queue;
 
@@ -168,20 +150,12 @@ class BullQueueAdapter implements QueuePort {
 		payload: Record<string, unknown>,
 		options?: { jobId?: string; delayMs?: number },
 	): Promise<void> {
-		try {
-			await withTimeout(this.queue.waitUntilReady(), 5000, "队列连接");
-			await withTimeout(
-				this.queue.add(name, payload, {
-					jobId: options?.jobId,
-					delay: options?.delayMs,
-				}),
-				5000,
-				"任务入队",
-			);
-		} catch (error) {
-			console.error("[queue] 入队失败", (error as Error).message);
-			throw error;
-		}
+		await enqueueWithTerminalCleanup(
+			this.queue as unknown as QueueClientForEnqueue,
+			name,
+			payload,
+			options,
+		);
 	}
 
 	async health(): Promise<boolean> {

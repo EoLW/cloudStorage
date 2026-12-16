@@ -30,6 +30,7 @@ import {
 	validateNodeName,
 } from "./lib/names";
 import { findActiveChildByName } from "./lib/nodes";
+import { collectSubtreeNodeIds, isThumbnailEligible } from "./objects";
 
 export type FileSpaceDeps = {
 	db: Database;
@@ -187,12 +188,6 @@ function newId(prefix: string): string {
 	return `${prefix}_${crypto.randomUUID().replace(/-/g, "")}`;
 }
 
-function isThumbnailEligible(mimeType: string | null | undefined): boolean {
-	return Boolean(
-		mimeType?.startsWith("image/") && mimeType !== "image/svg+xml",
-	);
-}
-
 async function collectBytes(
 	body: Buffer | Uint8Array | Readable,
 ): Promise<Buffer> {
@@ -249,37 +244,6 @@ async function getActiveChildren(
 		.where(and(parentCondition, isNull(driveNodes.deletedAt)));
 }
 
-async function collectSubtreeIds(
-	executor: DbExecutor,
-	rootIds: string[],
-	options?: { activeOnly?: boolean },
-): Promise<string[]> {
-	const result = new Set<string>(rootIds);
-	let frontier = [...rootIds];
-	let guard = 0;
-	while (frontier.length && guard < 1000) {
-		const condition = options?.activeOnly
-			? and(
-					inArray(driveNodes.parentId, frontier),
-					isNull(driveNodes.deletedAt),
-				)
-			: inArray(driveNodes.parentId, frontier);
-		const rows = await executor
-			.select({ id: driveNodes.id })
-			.from(driveNodes)
-			.where(condition);
-		const next: string[] = [];
-		for (const row of rows) {
-			if (result.has(row.id)) continue;
-			result.add(row.id);
-			next.push(row.id);
-		}
-		frontier = next;
-		guard += 1;
-	}
-	return [...result];
-}
-
 async function softDeleteSubtree(
 	executor: DbExecutor,
 	rootIds: string[],
@@ -287,9 +251,7 @@ async function softDeleteSubtree(
 	batchId: string,
 	actor?: ActorInfo,
 ): Promise<string[]> {
-	const subtreeIds = await collectSubtreeIds(executor, rootIds, {
-		activeOnly: true,
-	});
+	const subtreeIds = await collectSubtreeNodeIds(executor, rootIds);
 	if (!subtreeIds.length) return [];
 	await executor
 		.update(driveNodes)
@@ -1080,7 +1042,9 @@ export function createFileSpace(deps: FileSpaceDeps) {
 					const { normalized } = validateNodeName(finalName);
 					const timestamp = now();
 
-					const subtree = await collectSubtreeIds(tx, [id]);
+					const subtree = await collectSubtreeNodeIds(tx, [id], {
+						includeDeleted: true,
+					});
 					await tx
 						.update(driveNodes)
 						.set({
@@ -1151,7 +1115,9 @@ export function createFileSpace(deps: FileSpaceDeps) {
 		}
 
 		const { allNodeIds, orphanObjects } = await db.transaction(async (tx) => {
-			const subtreeIds = await collectSubtreeIds(tx, validRootIds);
+			const subtreeIds = await collectSubtreeNodeIds(tx, validRootIds, {
+				includeDeleted: true,
+			});
 			if (!subtreeIds.length) {
 				return {
 					allNodeIds: [] as string[],

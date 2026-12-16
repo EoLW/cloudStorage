@@ -8,6 +8,10 @@ import { toast } from "sonner";
 
 import { api, errorMessage } from "@/lib/api";
 import type { ArchiveTaskInfo } from "@/lib/api-types";
+import {
+	createArchiveTaskObservationState,
+	observeArchiveTasks,
+} from "@/lib/archive-task-observation";
 import { formatPercent } from "@/lib/format";
 
 import styles from "./archive-tasks.module.css";
@@ -16,7 +20,7 @@ const ACTIVE = new Set(["queued", "running"]);
 
 export function ArchiveTasks() {
 	const queryClient = useQueryClient();
-	const previousStatus = useRef(new Map<string, string>());
+	const observation = useRef(createArchiveTaskObservationState());
 
 	const archiveQuery = useQuery({
 		queryKey: ["archives"],
@@ -35,17 +39,17 @@ export function ArchiveTasks() {
 	];
 
 	useEffect(() => {
-		for (const item of archiveQuery.data?.items ?? []) {
-			const before = previousStatus.current.get(item.id);
-			previousStatus.current.set(item.id, item.status);
-			if (before && before !== item.status) {
-				if (item.status === "completed") {
-					toast.success(item.type === "zip" ? "压缩完成" : "解压完成");
-					void queryClient.invalidateQueries({ queryKey: ["files"] });
-				}
-				if (item.status === "failed") {
-					toast.error(`${item.name} 处理失败：${item.error ?? "未知错误"}`);
-				}
+		const items = archiveQuery.data?.items;
+		if (!items) return;
+		const result = observeArchiveTasks(observation.current, items);
+		observation.current = result.state;
+		for (const event of result.events) {
+			if (event.kind === "toast-success") {
+				toast.success(event.message);
+			} else if (event.kind === "toast-error") {
+				toast.error(event.message);
+			} else {
+				void queryClient.invalidateQueries({ queryKey: ["files"] });
 			}
 		}
 	}, [archiveQuery.data, queryClient]);
