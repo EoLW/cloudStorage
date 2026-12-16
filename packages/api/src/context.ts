@@ -97,6 +97,10 @@ export type Context = {
 	mailer: MailerPort;
 	redis: RedisPort | null;
 	now: () => Date;
+	aiFetch?: (
+		input: string | URL | Request,
+		init?: RequestInit,
+	) => Promise<Response>;
 };
 
 export type ProtectedContext = Context & { user: ApiUser; session: Session };
