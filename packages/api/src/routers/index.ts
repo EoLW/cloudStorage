@@ -1,5 +1,6 @@
 import { publicProcedure } from "../index";
 import { adminRouter } from "./admin";
+import { aiRouter } from "./ai";
 import { archivesRouter } from "./archives";
 import { auditRouter } from "./audit";
 import { authRouter } from "./auth";
@@ -32,6 +33,7 @@ export const appRouter = {
 	webdav: webdavRouter,
 	audit: auditRouter,
 	archives: archivesRouter,
+	ai: aiRouter,
 	health: healthRouter,
 	healthCheck: healthRouter.healthCheck,
 };
