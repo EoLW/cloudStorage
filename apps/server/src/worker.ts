@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { createAiModule } from "@cloudstorage/api/ai";
 import { createArchiveTaskModule } from "@cloudstorage/api/archives";
 import type { Context as ApiContext } from "@cloudstorage/api/context";
 import { createFileSpace } from "@cloudstorage/api/file-space";
@@ -34,6 +35,27 @@ function archiveTaskModule(context: ApiContext) {
 		queue: context.queue,
 		now: context.now,
 	});
+}
+
+function aiModule(context: ApiContext) {
+	return createAiModule({
+		db: context.db,
+		encryptionKey: context.env.STORAGE_ENCRYPTION_KEY,
+		storage: context.storage,
+		queue: context.queue,
+		fetch: context.aiFetch,
+		now: context.now,
+	});
+}
+
+export async function recoverStaleAiIndexes(deps: Services): Promise<string[]> {
+	const result = await aiModule(systemContext(deps)).recoverStaleIndexing();
+	if (result.recoveredNodeIds.length > 0) {
+		console.info(
+			`[worker:ai] 已回收 ${result.recoveredNodeIds.length} 条超时 indexing 记录`,
+		);
+	}
+	return result.recoveredNodeIds;
 }
 
 export async function runTrashCleanup(deps: Services): Promise<void> {
@@ -114,6 +136,19 @@ export async function handleWorkerJob(
 		case "thumbnail.generate": {
 			const context = systemContext(deps);
 			await objectModule(context).generateThumbnail(String(data?.nodeId));
+			return;
+		}
+		case "ai.index":
+		case "ai.reindex": {
+			const context = systemContext(deps);
+			const force = Boolean(
+				job.name === "ai.reindex" &&
+					(job.data as { force?: unknown } | undefined)?.force,
+			);
+			await aiModule(context).indexNode({
+				nodeId: String(data?.nodeId ?? ""),
+				force,
+			});
 			return;
 		}
 		case "cleanup.trash":
@@ -236,6 +271,9 @@ async function main(): Promise<void> {
 	const { mainWorker, aiWorker } = startWorkers(deps);
 	await scheduleCleanups(deps).catch((error) => {
 		console.error("[worker] 无法注册定时清理任务", (error as Error).message);
+	});
+	await recoverStaleAiIndexes(deps).catch((error) => {
+		console.error("[worker:ai] 无法回收超时索引记录", (error as Error).message);
 	});
 	console.log("BullMQ Worker 已启动（主队列 + cloudstorage-ai），等待后台任务");
 

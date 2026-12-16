@@ -1,0 +1,604 @@
+{
+	"type": "diff",
+	"version": "10",
+	"dialect": "postgres",
+	"id": "a6dcdbbe-d3ac-43e7-b1b8-ad3dcd4a0140",
+	"prevIds": ["c6c5df80-680b-4352-8c75-ccbfd14d2f5a"],
+	"footprints": [
+		{
+			"statementType": "create_table",
+			"statementTarget": ["table", "public", "ai_document_chunks"],
+			"writes": [
+				"s|tbl|public.ai_document_chunks",
+				"n|tbl|public.ai_document_chunks",
+				"e|tbl|public.ai_document_chunks",
+				"n|rel|public.ai_document_chunks",
+				"n|type|public.ai_document_chunks",
+				"n|rel|public.ai_document_chunks_pkey"
+			],
+			"reads": ["n|sch|public"]
+		},
+		{
+			"statementType": "create_table",
+			"statementTarget": ["table", "public", "ai_document_indexes"],
+			"writes": [
+				"s|tbl|public.ai_document_indexes",
+				"n|tbl|public.ai_document_indexes",
+				"e|tbl|public.ai_document_indexes",
+				"n|rel|public.ai_document_indexes",
+				"n|type|public.ai_document_indexes",
+				"n|rel|public.ai_document_indexes_pkey"
+			],
+			"reads": ["n|sch|public"]
+		},
+		{
+			"statementType": "create_index",
+			"statementTarget": [
+				"index",
+				"public",
+				"ai_document_chunks",
+				"ai_document_chunks_node_chunk_idx"
+			],
+			"writes": [
+				"s|idx|public.ai_document_chunks_node_chunk_idx",
+				"n|idx|public.ai_document_chunks_node_chunk_idx",
+				"e|idx|public.ai_document_chunks_node_chunk_idx",
+				"n|rel|public.ai_document_chunks_node_chunk_idx"
+			],
+			"reads": [
+				"n|tbl|public.ai_document_chunks",
+				"n|sch|public",
+				"n|col|public.ai_document_chunks.node_id",
+				"n|col|public.ai_document_chunks.chunk_index"
+			]
+		},
+		{
+			"statementType": "create_index",
+			"statementTarget": [
+				"index",
+				"public",
+				"ai_document_indexes",
+				"ai_document_indexes_reuse_idx"
+			],
+			"writes": [
+				"s|idx|public.ai_document_indexes_reuse_idx",
+				"n|idx|public.ai_document_indexes_reuse_idx",
+				"e|idx|public.ai_document_indexes_reuse_idx",
+				"n|rel|public.ai_document_indexes_reuse_idx"
+			],
+			"reads": [
+				"n|tbl|public.ai_document_indexes",
+				"n|sch|public",
+				"n|col|public.ai_document_indexes.status",
+				"n|col|public.ai_document_indexes.content_sha256",
+				"n|col|public.ai_document_indexes.embedding_model",
+				"n|col|public.ai_document_indexes.embedding_dimensions"
+			]
+		},
+		{
+			"statementType": "create_index",
+			"statementTarget": [
+				"index",
+				"public",
+				"ai_document_indexes",
+				"ai_document_indexes_status_updated_idx"
+			],
+			"writes": [
+				"s|idx|public.ai_document_indexes_status_updated_idx",
+				"n|idx|public.ai_document_indexes_status_updated_idx",
+				"e|idx|public.ai_document_indexes_status_updated_idx",
+				"n|rel|public.ai_document_indexes_status_updated_idx"
+			],
+			"reads": [
+				"n|tbl|public.ai_document_indexes",
+				"n|sch|public",
+				"n|col|public.ai_document_indexes.status",
+				"n|col|public.ai_document_indexes.updated_at"
+			]
+		},
+		{
+			"statementType": "create_fk",
+			"statementTarget": ["table", "public", "ai_document_chunks"],
+			"writes": [
+				"s|fk|public.ai_document_chunks.ai_document_chunks_node_id_drive_nodes_id_fkey",
+				"n|fk|public.ai_document_chunks.ai_document_chunks_node_id_drive_nodes_id_fkey",
+				"e|fk|public.ai_document_chunks.ai_document_chunks_node_id_drive_nodes_id_fkey",
+				"n|con|public.ai_document_chunks.ai_document_chunks_node_id_drive_nodes_id_fkey"
+			],
+			"reads": [
+				"n|tbl|public.ai_document_chunks",
+				"n|sch|public",
+				"n|tbl|public.drive_nodes",
+				"n|sch|public",
+				"n|col|public.ai_document_chunks.node_id",
+				"n|col|public.drive_nodes.id",
+				"e|uniqueness|public.drive_nodes.id"
+			]
+		},
+		{
+			"statementType": "create_fk",
+			"statementTarget": ["table", "public", "ai_document_indexes"],
+			"writes": [
+				"s|fk|public.ai_document_indexes.ai_document_indexes_node_id_drive_nodes_id_fkey",
+				"n|fk|public.ai_document_indexes.ai_document_indexes_node_id_drive_nodes_id_fkey",
+				"e|fk|public.ai_document_indexes.ai_document_indexes_node_id_drive_nodes_id_fkey",
+				"n|con|public.ai_document_indexes.ai_document_indexes_node_id_drive_nodes_id_fkey"
+			],
+			"reads": [
+				"n|tbl|public.ai_document_indexes",
+				"n|sch|public",
+				"n|tbl|public.drive_nodes",
+				"n|sch|public",
+				"n|col|public.ai_document_indexes.node_id",
+				"n|col|public.drive_nodes.id",
+				"e|uniqueness|public.drive_nodes.id"
+			]
+		}
+	],
+	"deltas": [
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"name": "ai_document_chunks",
+				"isRlsEnabled": false,
+				"entityType": "tables"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"name": "ai_document_indexes",
+				"isRlsEnabled": false,
+				"entityType": "tables"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_chunks",
+				"name": "id",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_chunks",
+				"name": "node_id",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_chunks",
+				"name": "chunk_index",
+				"type": "integer",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_chunks",
+				"name": "content",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_chunks",
+				"name": "token_count",
+				"type": "integer",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_chunks",
+				"name": "locator",
+				"type": "jsonb",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_chunks",
+				"name": "embedding",
+				"type": "halfvec(1536)",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_chunks",
+				"name": "created_at",
+				"type": "timestamp with time zone",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": "now()",
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_indexes",
+				"name": "node_id",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_indexes",
+				"name": "status",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": "'pending'",
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_indexes",
+				"name": "content_sha256",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": false,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_indexes",
+				"name": "embedding_model",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": false,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_indexes",
+				"name": "embedding_dimensions",
+				"type": "integer",
+				"typeSchema": null,
+				"notNull": false,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_indexes",
+				"name": "chunk_count",
+				"type": "integer",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": "0",
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_indexes",
+				"name": "error",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": false,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_indexes",
+				"name": "indexed_at",
+				"type": "timestamp with time zone",
+				"typeSchema": null,
+				"notNull": false,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_indexes",
+				"name": "created_at",
+				"type": "timestamp with time zone",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": "now()",
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_indexes",
+				"name": "updated_at",
+				"type": "timestamp with time zone",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": "now()",
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_chunks",
+				"name": "ai_document_chunks_node_chunk_idx",
+				"nameExplicit": true,
+				"columns": [
+					{
+						"value": "node_id",
+						"isExpression": false,
+						"asc": true,
+						"nullsFirst": false,
+						"opclass": null
+					},
+					{
+						"value": "chunk_index",
+						"isExpression": false,
+						"asc": true,
+						"nullsFirst": false,
+						"opclass": null
+					}
+				],
+				"isUnique": true,
+				"where": null,
+				"with": "",
+				"method": "btree",
+				"entityType": "indexes"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_indexes",
+				"name": "ai_document_indexes_reuse_idx",
+				"nameExplicit": true,
+				"columns": [
+					{
+						"value": "status",
+						"isExpression": false,
+						"asc": true,
+						"nullsFirst": false,
+						"opclass": null
+					},
+					{
+						"value": "content_sha256",
+						"isExpression": false,
+						"asc": true,
+						"nullsFirst": false,
+						"opclass": null
+					},
+					{
+						"value": "embedding_model",
+						"isExpression": false,
+						"asc": true,
+						"nullsFirst": false,
+						"opclass": null
+					},
+					{
+						"value": "embedding_dimensions",
+						"isExpression": false,
+						"asc": true,
+						"nullsFirst": false,
+						"opclass": null
+					}
+				],
+				"isUnique": false,
+				"where": null,
+				"with": "",
+				"method": "btree",
+				"entityType": "indexes"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_indexes",
+				"name": "ai_document_indexes_status_updated_idx",
+				"nameExplicit": true,
+				"columns": [
+					{
+						"value": "status",
+						"isExpression": false,
+						"asc": true,
+						"nullsFirst": false,
+						"opclass": null
+					},
+					{
+						"value": "updated_at",
+						"isExpression": false,
+						"asc": true,
+						"nullsFirst": false,
+						"opclass": null
+					}
+				],
+				"isUnique": false,
+				"where": null,
+				"with": "",
+				"method": "btree",
+				"entityType": "indexes"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_chunks",
+				"name": "ai_document_chunks_node_id_drive_nodes_id_fkey",
+				"nameExplicit": false,
+				"columns": ["node_id"],
+				"schemaTo": "public",
+				"tableTo": "drive_nodes",
+				"columnsTo": ["id"],
+				"onUpdate": "NO ACTION",
+				"onDelete": "CASCADE",
+				"entityType": "fks"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_indexes",
+				"name": "ai_document_indexes_node_id_drive_nodes_id_fkey",
+				"nameExplicit": false,
+				"columns": ["node_id"],
+				"schemaTo": "public",
+				"tableTo": "drive_nodes",
+				"columnsTo": ["id"],
+				"onUpdate": "NO ACTION",
+				"onDelete": "CASCADE",
+				"entityType": "fks"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_chunks",
+				"name": "ai_document_chunks_pkey",
+				"columns": ["id"],
+				"nameExplicit": false,
+				"entityType": "pks"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_indexes",
+				"name": "ai_document_indexes_pkey",
+				"columns": ["node_id"],
+				"nameExplicit": false,
+				"entityType": "pks"
+			}
+		}
+	]
+}

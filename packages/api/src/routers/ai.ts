@@ -1,9 +1,38 @@
 import { z } from "zod";
 
-import { createAiModule, isAiError } from "../ai";
-import { founderProcedure } from "../index";
+import { AI_ERROR_CODES, createAiModule, isAiError } from "../ai";
+import type { Context } from "../context";
+import { founderProcedure, protectedProcedure } from "../index";
 import { writeAudit } from "../lib/audit";
-import { badRequest } from "../lib/errors";
+import { badRequest, forbidden, notFound } from "../lib/errors";
+
+function aiFromContext(context: Context) {
+	return createAiModule({
+		db: context.db,
+		encryptionKey: context.env.STORAGE_ENCRYPTION_KEY,
+		storage: context.storage,
+		queue: context.queue,
+		fetch: context.aiFetch,
+		now: context.now,
+	});
+}
+
+function rethrowOrpcAiError(error: unknown): never {
+	if (isAiError(error)) {
+		if (error.code === AI_ERROR_CODES.NOT_FOUND) {
+			throw notFound(error.message);
+		}
+		if (
+			error.code === AI_ERROR_CODES.BAD_REQUEST ||
+			error.code === AI_ERROR_CODES.AI_DIMENSION_MISMATCH ||
+			error.code === AI_ERROR_CODES.AI_DISABLED ||
+			error.code === AI_ERROR_CODES.AI_NOT_CONFIGURED
+		) {
+			throw badRequest(error.message);
+		}
+	}
+	throw error;
+}
 
 const modelBaseUrlSchema = z.string().trim().max(500);
 const modelNameSchema = z.string().trim().max(200);
@@ -47,26 +76,14 @@ const probeInputSchema = z.object({
 
 export const aiRouter = {
 	getConfig: founderProcedure.handler(async ({ context }) => {
-		const ai = createAiModule({
-			db: context.db,
-			encryptionKey: context.env.STORAGE_ENCRYPTION_KEY,
-			fetch: context.aiFetch,
-			now: context.now,
-		});
-		return ai.getConfig();
+		return aiFromContext(context).getConfig();
 	}),
 
 	updateConfig: founderProcedure
 		.input(updateConfigInputSchema)
 		.handler(async ({ input, context }) => {
-			const ai = createAiModule({
-				db: context.db,
-				encryptionKey: context.env.STORAGE_ENCRYPTION_KEY,
-				fetch: context.aiFetch,
-				now: context.now,
-			});
 			try {
-				const result = await ai.updateConfig(input);
+				const result = await aiFromContext(context).updateConfig(input);
 				await writeAudit(context, {
 					action: "ai.config.update",
 					resourceType: "settings",
@@ -91,26 +108,85 @@ export const aiRouter = {
 						retrieval: result.config.retrieval,
 						embeddingModelChanged: result.embeddingModelChanged,
 						embeddingDimensionsChanged: result.embeddingDimensionsChanged,
+						needsRebuild: result.needsRebuild,
 					},
 				});
 				return result;
 			} catch (error) {
-				if (isAiError(error) && error.code === "BAD_REQUEST") {
-					throw badRequest(error.message);
-				}
-				throw error;
+				rethrowOrpcAiError(error);
 			}
 		}),
 
 	probeConnection: founderProcedure
 		.input(probeInputSchema)
 		.handler(async ({ input, context }) => {
-			const ai = createAiModule({
-				db: context.db,
-				encryptionKey: context.env.STORAGE_ENCRYPTION_KEY,
-				fetch: context.aiFetch,
-				now: context.now,
-			});
-			return ai.probeConnection(input);
+			return aiFromContext(context).probeConnection(input);
+		}),
+
+	getIndexStatus: protectedProcedure
+		.input(
+			z
+				.object({
+					nodeIds: z.array(z.string().min(1)).max(500).optional(),
+				})
+				.optional(),
+		)
+		.handler(async ({ input, context }) => {
+			return aiFromContext(context).getIndexStatus(input);
+		}),
+
+	indexNode: protectedProcedure
+		.input(
+			z.object({
+				nodeId: z.string().min(1),
+				force: z.boolean().optional(),
+			}),
+		)
+		.handler(async ({ input, context }) => {
+			if (input.force && context.user.role !== "founder") {
+				throw forbidden("只有创始人管理员可以强制重建文档索引");
+			}
+			try {
+				const result = await aiFromContext(context).triggerNodeIndex(input);
+				await writeAudit(context, {
+					action: "ai.index.trigger",
+					resourceType: "node",
+					resourceId: input.nodeId,
+					metadata: {
+						force: Boolean(input.force),
+						status: result.status,
+						enqueued: result.enqueued,
+					},
+				});
+				return result;
+			} catch (error) {
+				rethrowOrpcAiError(error);
+			}
+		}),
+
+	rebuildWorkspace: founderProcedure
+		.input(
+			z
+				.object({
+					force: z.boolean().optional(),
+				})
+				.optional(),
+		)
+		.handler(async ({ input, context }) => {
+			const force = Boolean(input?.force);
+			try {
+				const result = await aiFromContext(context).rebuildWorkspace({
+					force,
+				});
+				await writeAudit(context, {
+					action: force ? "ai.index.rebuild_force" : "ai.index.rebuild",
+					resourceType: "ai_index",
+					resourceId: "workspace",
+					metadata: { force, ...result },
+				});
+				return result;
+			} catch (error) {
+				rethrowOrpcAiError(error);
+			}
 		}),
 };
