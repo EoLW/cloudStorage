@@ -164,6 +164,7 @@ function createAttemptSignal(
 ): {
 	signal: AbortSignal;
 	isTimedOut: () => boolean;
+	clearTimer: () => void;
 	cleanup: () => void;
 } {
 	const controller = new AbortController();
@@ -189,6 +190,9 @@ function createAttemptSignal(
 	return {
 		signal: controller.signal,
 		isTimedOut: () => timedOut,
+		clearTimer: () => {
+			clearTimeout(timer);
+		},
 		cleanup: () => {
 			clearTimeout(timer);
 			externalSignal?.removeEventListener("abort", onExternalAbort);
@@ -214,8 +218,13 @@ async function fetchWithRetry(
 		timeoutMs: number;
 		maxRetries: number;
 		signal?: AbortSignal;
+		keepSignalAfterResponse?: boolean;
 	},
-): Promise<{ response: Response; latencyMs: number }> {
+): Promise<{
+	response: Response;
+	latencyMs: number;
+	cleanupSignal: () => void;
+}> {
 	const { timeoutMs, maxRetries, signal: externalSignal } = options;
 	const start = Date.now();
 
@@ -230,11 +239,21 @@ async function fetchWithRetry(
 				...init,
 				signal: attemptSignal.signal,
 			});
-			attemptSignal.cleanup();
 
 			if (response.ok) {
-				return { response, latencyMs: Math.max(0, Date.now() - start) };
+				if (options.keepSignalAfterResponse) {
+					attemptSignal.clearTimer();
+				} else {
+					attemptSignal.cleanup();
+				}
+				return {
+					response,
+					latencyMs: Math.max(0, Date.now() - start),
+					cleanupSignal: attemptSignal.cleanup,
+				};
 			}
+
+			attemptSignal.cleanup();
 
 			const detail = await readErrorMessage(response);
 			const retryable = isRetryableStatus(response.status);
@@ -419,7 +438,7 @@ export function createOpenAiCompatibleClient(
 				body.max_tokens = request.maxTokens;
 			}
 
-			const { response } = await fetchWithRetry(
+			const { response, cleanupSignal } = await fetchWithRetry(
 				resolvedDeps,
 				url,
 				{
@@ -427,10 +446,16 @@ export function createOpenAiCompatibleClient(
 					headers: buildHeaders(request.apiKey),
 					body: JSON.stringify(body),
 				},
-				{ timeoutMs, maxRetries, signal: request.signal },
+				{
+					timeoutMs,
+					maxRetries,
+					signal: request.signal,
+					keepSignalAfterResponse: true,
+				},
 			);
 
 			if (!response.body) {
+				cleanupSignal();
 				throw new AiError(
 					AI_ERROR_CODES.AI_UPSTREAM_ERROR,
 					"对话模型流式响应缺少可读数据流",
@@ -442,6 +467,19 @@ export function createOpenAiCompatibleClient(
 			let buffer = "";
 			let resolvedModel = request.model;
 			let usage: AiTokenUsage | undefined;
+
+			const onAbort = () => {
+				void reader.cancel().catch(() => undefined);
+			};
+			if (request.signal) {
+				if (request.signal.aborted) {
+					await reader.cancel().catch(() => undefined);
+					cleanupSignal();
+					reader.releaseLock();
+					throw new AiError(AI_ERROR_CODES.AI_ABORTED, "请求已取消");
+				}
+				request.signal.addEventListener("abort", onAbort, { once: true });
+			}
 
 			try {
 				while (true) {
@@ -487,7 +525,16 @@ export function createOpenAiCompatibleClient(
 						}
 					}
 				}
+			} catch (error) {
+				if (request.signal?.aborted && !isAiError(error)) {
+					throw new AiError(AI_ERROR_CODES.AI_ABORTED, "请求已取消", {
+						cause: error,
+					});
+				}
+				throw error;
 			} finally {
+				request.signal?.removeEventListener("abort", onAbort);
+				cleanupSignal();
 				reader.releaseLock();
 			}
 

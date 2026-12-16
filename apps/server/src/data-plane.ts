@@ -1,6 +1,12 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { Readable } from "node:stream";
+import {
+	AI_ERROR_CODES,
+	type AiChatSseEvent,
+	createAiModule,
+	isAiError,
+} from "@cloudstorage/api/ai";
 import type { Context as ApiContext } from "@cloudstorage/api/context";
 import {
 	badRequest,
@@ -25,6 +31,7 @@ import type { Database } from "@cloudstorage/db";
 import { sha256Hex } from "@cloudstorage/storage";
 import { ORPCError } from "@orpc/server";
 import type { Hono } from "hono";
+import { z } from "zod";
 
 import { createContext } from "./context";
 import type { Services } from "./services";
@@ -366,7 +373,207 @@ async function nodeReadErrorResponse(
 	return json(c, 500, "INTERNAL_SERVER_ERROR", "服务器处理请求失败");
 }
 
+const DEFAULT_AI_SSE_HEARTBEAT_MS = 15_000;
+const SSE_KEEPALIVE_COMMENT = ": ping\n\n";
+
+const aiChatStreamInputSchema = z.object({
+	sessionId: z.string().trim().min(1).optional(),
+	question: z
+		.string()
+		.trim()
+		.min(1, "请输入提问内容")
+		.max(4_000, "提问内容长度不能超过 4000 个字符"),
+	scopeType: z.enum(["workspace", "folder", "file"]).optional(),
+	scopeNodeId: z.string().trim().min(1).nullable().optional(),
+});
+
+function formatSseEventFrame(event: AiChatSseEvent): string {
+	return `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+}
+
+function aiChatPreFlightErrorResponse(
+	c: { json: (body: unknown, status?: number) => Response },
+	error: unknown,
+): Response {
+	if (!isAiError(error)) {
+		return json(c, 500, "INTERNAL_SERVER_ERROR", "发起问答失败");
+	}
+	switch (error.code) {
+		case AI_ERROR_CODES.NOT_FOUND:
+			return json(c, 404, "NOT_FOUND", error.message);
+		case AI_ERROR_CODES.AI_SCOPE_GONE:
+			return json(c, 410, "GONE", error.message);
+		case AI_ERROR_CODES.AI_SESSION_READ_ONLY:
+			return c.json(
+				{
+					error: "SESSION_READ_ONLY",
+					message: error.message,
+					readOnly: true,
+				},
+				409,
+			);
+		case AI_ERROR_CODES.AI_DISABLED:
+		case AI_ERROR_CODES.AI_NOT_CONFIGURED:
+		case AI_ERROR_CODES.AI_DIMENSION_MISMATCH:
+		case AI_ERROR_CODES.BAD_REQUEST:
+			return json(c, 400, error.code, error.message);
+		default:
+			return json(c, 500, "INTERNAL_SERVER_ERROR", error.message);
+	}
+}
+
 export function registerDataPlane(app: Hono, deps: Services): void {
+	app.post("/data/ai/chat/stream", async (c) => {
+		const auth = await adminContext(deps, c);
+		if ("error" in auth) {
+			await drainRequestBody(c.req.raw.body, 1024 * 1024);
+			return auth.error;
+		}
+		const { context } = auth;
+
+		let rawBody: unknown;
+		try {
+			rawBody = await c.req.json();
+		} catch {
+			return json(c, 400, "BAD_REQUEST", "请求体不是有效的 JSON");
+		}
+		const parsed = aiChatStreamInputSchema.safeParse(rawBody);
+		if (!parsed.success) {
+			const firstIssue = parsed.error.issues[0];
+			return json(
+				c,
+				400,
+				"BAD_REQUEST",
+				firstIssue?.message ?? "问答请求参数无效",
+			);
+		}
+
+		const streamAbort = new AbortController();
+		const rawSignal = c.req.raw.signal;
+		const onRawAbort = () => {
+			streamAbort.abort(rawSignal?.reason);
+		};
+		if (rawSignal) {
+			if (rawSignal.aborted) {
+				streamAbort.abort(rawSignal.reason);
+			} else {
+				rawSignal.addEventListener("abort", onRawAbort, { once: true });
+			}
+		}
+
+		const ai = createAiModule({
+			db: context.db,
+			encryptionKey: context.env.STORAGE_ENCRYPTION_KEY,
+			storage: context.storage,
+			queue: context.queue,
+			fetch: context.aiFetch,
+			now: context.now,
+		});
+
+		let chatTurn: Awaited<ReturnType<typeof ai.streamChat>>;
+		try {
+			chatTurn = await ai.streamChat({
+				userId: context.user.id,
+				sessionId: parsed.data.sessionId,
+				question: parsed.data.question,
+				scopeType: parsed.data.scopeType,
+				scopeNodeId: parsed.data.scopeNodeId,
+				signal: streamAbort.signal,
+			});
+		} catch (error) {
+			rawSignal?.removeEventListener("abort", onRawAbort);
+			return aiChatPreFlightErrorResponse(c, error);
+		}
+
+		const encoder = new TextEncoder();
+		const heartbeatMs = deps.aiSseHeartbeatMs ?? DEFAULT_AI_SSE_HEARTBEAT_MS;
+		let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+		let pumpPromise: Promise<void> | null = null;
+		let streamClosed = false;
+
+		const readable = new ReadableStream<Uint8Array>({
+			start(controller) {
+				if (heartbeatMs > 0) {
+					heartbeatTimer = setInterval(() => {
+						if (streamClosed || streamAbort.signal.aborted) return;
+						try {
+							controller.enqueue(encoder.encode(SSE_KEEPALIVE_COMMENT));
+						} catch {
+							// 流已关闭时忽略
+						}
+					}, heartbeatMs);
+					heartbeatTimer.unref?.();
+				}
+
+				pumpPromise = (async () => {
+					try {
+						for await (const event of chatTurn.events) {
+							if (streamClosed || streamAbort.signal.aborted) {
+								continue;
+							}
+							try {
+								controller.enqueue(encoder.encode(formatSseEventFrame(event)));
+							} catch {
+								streamClosed = true;
+							}
+						}
+					} catch (error) {
+						if (!streamClosed && !streamAbort.signal.aborted) {
+							const message =
+								error instanceof Error && error.message
+									? error.message
+									: "AI 问答流式生成失败";
+							try {
+								controller.enqueue(
+									encoder.encode(
+										formatSseEventFrame({
+											type: "error",
+											code: "INTERNAL_SERVER_ERROR",
+											message,
+										}),
+									),
+								);
+							} catch {
+								// 流已关闭时忽略
+							}
+						}
+					} finally {
+						streamClosed = true;
+						if (heartbeatTimer !== undefined) {
+							clearInterval(heartbeatTimer);
+							heartbeatTimer = undefined;
+						}
+						rawSignal?.removeEventListener("abort", onRawAbort);
+						try {
+							controller.close();
+						} catch {
+							// 已关闭或已取消时忽略
+						}
+					}
+				})();
+			},
+			async cancel() {
+				streamClosed = true;
+				if (heartbeatTimer !== undefined) {
+					clearInterval(heartbeatTimer);
+					heartbeatTimer = undefined;
+				}
+				streamAbort.abort(new Error("client_cancelled"));
+				if (pumpPromise) {
+					await pumpPromise.catch(() => undefined);
+				}
+			},
+		});
+
+		return new Response(readable, {
+			status: 200,
+			headers: {
+				"Content-Type": "text/event-stream; charset=utf-8",
+				"Cache-Control": "no-cache, no-transform",
+				"X-Accel-Buffering": "no",
+			},
+		});
+	});
 	app.post("/data/uploads/:id/chunks", async (c) => {
 		const body = c.req.raw.body;
 		const auth = await adminContext(deps, c);

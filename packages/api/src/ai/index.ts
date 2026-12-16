@@ -1,4 +1,11 @@
 import {
+	deleteUserChatSession,
+	getAiChatAvailability,
+	getUserChatSessionDetail,
+	listUserChatSessions,
+	startAiChatStream,
+} from "./chat";
+import {
 	createOpenAiCompatibleClient,
 	type OpenAiCompatibleClient,
 } from "./client";
@@ -16,10 +23,16 @@ import {
 	recoverStaleAiIndexingRecords,
 	triggerSingleNodeIndex,
 } from "./indexer";
+import { retrieveRelevantChunks } from "./retriever";
 import type {
+	AiChatAvailability,
 	AiChatCompletionRequest,
 	AiChatCompletionResponse,
+	AiChatSessionDetail,
+	AiChatSessionSummary,
+	AiChatSseEvent,
 	AiChatStreamEvent,
+	AiChatStreamInput,
 	AiConfigPublic,
 	AiConfigResolved,
 	AiConfigUpdateInput,
@@ -33,10 +46,23 @@ import type {
 	AiProbeResult,
 	AiRebuildWorkspaceResult,
 	AiRecoverStaleIndexingResult,
+	AiRetrieveInput,
+	AiRetrieveResult,
 	AiTriggerNodeIndexResult,
 } from "./types";
 
 export { AI_EMBEDDING_COLUMN_DIMENSIONS } from "@cloudstorage/db";
+export {
+	MAX_CHAT_HISTORY_CHARS,
+	MAX_CHAT_HISTORY_TURNS,
+	QUERY_REWRITE_MAX_TOKENS,
+	QUERY_REWRITE_TIMEOUT_MS,
+	REFUSED_PREFIX,
+	REFUSED_PREFIX_BUFFER_CHARS,
+	RefusedPrefixBuffer,
+	reconcileCitations,
+	selectConversationHistory,
+} from "./chat";
 export {
 	createOpenAiCompatibleClient,
 	normalizeBaseUrl,
@@ -77,14 +103,22 @@ export {
 	registerDocumentExtractor,
 } from "./extractors";
 export { AI_STALE_INDEXING_TIMEOUT_MS } from "./indexer";
+export { segmentQueryKeywords } from "./retriever";
 export type {
+	AiChatAvailability,
 	AiChatCompletionRequest,
 	AiChatCompletionResponse,
 	AiChatMessage,
+	AiChatMessageItem,
 	AiChatModelConfigPublic,
 	AiChatModelConfigResolved,
 	AiChatModelConfigStored,
+	AiChatSessionDetail,
+	AiChatSessionSummary,
+	AiChatSseEvent,
 	AiChatStreamEvent,
+	AiChatStreamInput,
+	AiChatStreamStage,
 	AiConfigPublic,
 	AiConfigResolved,
 	AiConfigStored,
@@ -108,6 +142,10 @@ export type {
 	AiRebuildWorkspaceResult,
 	AiRecoverStaleIndexingResult,
 	AiRetrievalConfig,
+	AiRetrievalHit,
+	AiRetrievalScope,
+	AiRetrieveInput,
+	AiRetrieveResult,
 	AiTokenUsage,
 	AiTriggerNodeIndexResult,
 	FetchLike,
@@ -148,6 +186,25 @@ export type AiModule = {
 	rebuildWorkspace(input?: {
 		force?: boolean;
 	}): Promise<AiRebuildWorkspaceResult>;
+	retrieve(input: AiRetrieveInput): Promise<AiRetrieveResult>;
+	getChatAvailability(): Promise<AiChatAvailability>;
+	listChatSessions(input: {
+		userId: string;
+		limit?: number;
+	}): Promise<AiChatSessionSummary[]>;
+	getChatSession(input: {
+		userId: string;
+		sessionId: string;
+	}): Promise<AiChatSessionDetail>;
+	deleteChatSession(input: {
+		userId: string;
+		sessionId: string;
+	}): Promise<{ deleted: true; sessionId: string }>;
+	streamChat(input: AiChatStreamInput): Promise<{
+		session: AiChatSessionSummary;
+		created: boolean;
+		events: AsyncGenerator<AiChatSseEvent, void, unknown>;
+	}>;
 };
 
 /**
@@ -381,6 +438,50 @@ export function createAiModule(deps: AiModuleDeps): AiModule {
 					client,
 					storage: deps.storage,
 					queue: deps.queue,
+					now,
+				},
+				input,
+			),
+		retrieve: (input) =>
+			retrieveRelevantChunks(
+				{
+					db: deps.db,
+					encryptionKey: deps.encryptionKey,
+					client,
+				},
+				input,
+			),
+		getChatAvailability: () =>
+			getAiChatAvailability({
+				db: deps.db,
+			}),
+		listChatSessions: (input) =>
+			listUserChatSessions(
+				{
+					db: deps.db,
+				},
+				input,
+			),
+		getChatSession: (input) =>
+			getUserChatSessionDetail(
+				{
+					db: deps.db,
+				},
+				input,
+			),
+		deleteChatSession: (input) =>
+			deleteUserChatSession(
+				{
+					db: deps.db,
+				},
+				input,
+			),
+		streamChat: (input) =>
+			startAiChatStream(
+				{
+					db: deps.db,
+					encryptionKey: deps.encryptionKey,
+					client,
 					now,
 				},
 				input,
