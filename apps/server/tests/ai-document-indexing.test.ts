@@ -1314,4 +1314,70 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 			await db.delete(user).where(inArray(user.id, [founderId, adminId]));
 		}
 	});
+
+	it("队列入队失败时，手动单文件索引与全空间重建如实返回 enqueued: false / queuedCount: 0", async () => {
+		await enableAiConfig("embed-v1");
+		const fileSpace = createFileSpace({
+			db,
+			storage,
+			queue,
+			now: () => currentNow,
+		});
+		const doc = await fileSpace.commitFile({
+			parentId: testRootId,
+			name: "queue-fail.txt",
+			source: { kind: "bytes", content: Buffer.from("queue unavailable test") },
+		});
+		if (!doc.node) throw new Error("expected node");
+
+		const failingQueue = {
+			async enqueue() {
+				throw new Error("Redis connection refused");
+			},
+			async health() {
+				return false;
+			},
+		};
+		const aiWithFailingQueue = createAiModule({
+			db,
+			encryptionKey: TEST_ENCRYPTION_KEY,
+			storage,
+			queue: failingQueue,
+			now: () => currentNow,
+		});
+
+		const singleRes = await aiWithFailingQueue.triggerNodeIndex({
+			nodeId: doc.node.id,
+			force: true,
+		});
+		expect(singleRes).toEqual({
+			nodeId: doc.node.id,
+			status: "pending",
+			enqueued: false,
+		});
+
+		const existingIndexesSnapshot = await db.select().from(aiDocumentIndexes);
+		try {
+			const rebuildRes = await aiWithFailingQueue.rebuildWorkspace({
+				force: true,
+			});
+			expect(rebuildRes.totalEligible).toBeGreaterThanOrEqual(1);
+			expect(rebuildRes.queuedCount).toBe(0);
+		} finally {
+			const existingMap = new Map(
+				existingIndexesSnapshot.map((row) => [row.nodeId, row]),
+			);
+			const currentRows = await db.select().from(aiDocumentIndexes);
+			const addedNodeIds = currentRows
+				.filter(
+					(row) => !existingMap.has(row.nodeId) && row.nodeId !== doc.node?.id,
+				)
+				.map((row) => row.nodeId);
+			if (addedNodeIds.length > 0) {
+				await db
+					.delete(aiDocumentIndexes)
+					.where(inArray(aiDocumentIndexes.nodeId, addedNodeIds));
+			}
+		}
+	});
 });

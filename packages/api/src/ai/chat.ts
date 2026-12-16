@@ -836,7 +836,7 @@ export async function startAiChatStream(
 				yield {
 					type: "status",
 					stage: "rewriting",
-					message: "正在结合上下文改写检索词...",
+					message: "正在结合上下文改写检索词",
 				};
 				effectiveQuery = await rewriteFollowUpQuery(
 					deps.client,
@@ -854,7 +854,7 @@ export async function startAiChatStream(
 			yield {
 				type: "status",
 				stage: "retrieving",
-				message: "正在检索相关文档片段...",
+				message: "正在检索相关文档片段",
 			};
 
 			const retrieval = await retrieveRelevantChunks(
@@ -886,7 +886,7 @@ export async function startAiChatStream(
 				yield {
 					type: "status",
 					stage: "generating",
-					message: "正在整理答复...",
+					message: "正在整理答复",
 				};
 				emittedText = SHORT_CIRCUIT_REFUSAL_TEXT;
 				yield { type: "delta", text: emittedText };
@@ -922,7 +922,7 @@ export async function startAiChatStream(
 			yield {
 				type: "status",
 				stage: "generating",
-				message: "正在生成回答...",
+				message: "正在生成回答",
 			};
 
 			const messages: AiChatMessage[] = [
@@ -1008,13 +1008,17 @@ export async function startAiChatStream(
 				return;
 			}
 
-			const code = isAiError(error)
+			const isKnownAiError = isAiError(error);
+			const code = isKnownAiError
 				? error.code
 				: AI_ERROR_CODES.AI_UPSTREAM_ERROR;
+			if (!isKnownAiError) {
+				console.error("[ai-chat] 问答流式生成发生未知异常", error);
+			}
 			const message =
-				error instanceof Error && error.message
+				isKnownAiError && error.message
 					? error.message
-					: "AI 问答生成失败，请稍后重试";
+					: "问答服务暂时不可用，请稍后重试";
 			const persistedContent =
 				emittedText.trim().length > 0 ? emittedText : message;
 			const reconciled = reconcileCitations(persistedContent, citations);

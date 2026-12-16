@@ -176,7 +176,7 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 				sessionId: targetSessionId,
 				userQuestion: question,
 				stage: null,
-				stageMessage: "正在准备问答…",
+				stageMessage: "正在准备问答",
 				content: "",
 				citations: [],
 				aborted: false,

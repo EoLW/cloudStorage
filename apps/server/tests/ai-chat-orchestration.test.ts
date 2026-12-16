@@ -977,4 +977,79 @@ describe("多轮问答编排、查询改写、抗注入与流式校验（真实 
 		);
 		expect(done?.status).toBe("completed");
 	}, 15_000);
+
+	it("非 AiError 未知异常不向客户端透传原始错误信息，且阶段状态文案不含末尾省略号", async () => {
+		let armNowFailure = false;
+		let nowCalls = 0;
+		const mockFetch: FetchLike = async (input) => {
+			const url = typeof input === "string" ? input : input.toString();
+			if (url.endsWith("/embeddings")) {
+				return new Response(
+					JSON.stringify({
+						model: "bge-m3",
+						data: [{ index: 0, embedding: makeSparseVector({ 0: 1 }) }],
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			if (url.endsWith("/chat/completions")) {
+				return sseResponse(["正常回答 [1]。"]);
+			}
+			throw new Error(`unexpected fetch: ${url}`);
+		};
+
+		const ai = createAiModule({
+			db,
+			encryptionKey: TEST_ENCRYPTION_KEY,
+			storage,
+			queue: createMemoryQueuePort(),
+			fetch: mockFetch,
+			now: () => {
+				if (armNowFailure) {
+					nowCalls += 1;
+					// 在流式生成完成准备落库时注入非 AiError 未知异常，验证不会泄露底层错误详情
+					if (nowCalls === 1) {
+						throw new Error(
+							"postgres: connection failed for internal_driver_secret",
+						);
+					}
+				}
+				return new Date("2026-12-16T10:00:00.000Z");
+			},
+		});
+		await setupConfig(ai, 0.5);
+		await addIndexedFile(
+			ai,
+			"sanitized-err.md",
+			"用于验证未知错误脱敏的文档。",
+		);
+
+		const run = await ai.streamChat({
+			userId: adminId,
+			scopeType: "folder",
+			scopeNodeId: rootFolderId,
+			question: "这份文档用于验证什么？",
+		});
+		armNowFailure = true;
+
+		const events: AiChatSseEvent[] = [];
+		for await (const ev of run.events) events.push(ev);
+
+		const statusEvents = events.filter(
+			(e): e is Extract<AiChatSseEvent, { type: "status" }> =>
+				e.type === "status",
+		);
+		expect(statusEvents.length).toBeGreaterThan(0);
+		for (const ev of statusEvents) {
+			expect(ev.message).not.toMatch(/(\.\.\.|…)$/);
+		}
+
+		const errEvent = events.find(
+			(e): e is Extract<AiChatSseEvent, { type: "error" }> =>
+				e.type === "error",
+		);
+		expect(errEvent).toBeDefined();
+		expect(errEvent?.message).toBe("问答服务暂时不可用，请稍后重试");
+		expect(errEvent?.message).not.toContain("internal_driver_secret");
+	});
 });

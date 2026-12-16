@@ -509,26 +509,35 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 					try {
 						for await (const event of chatTurn.events) {
 							if (streamClosed || streamAbort.signal.aborted) {
-								continue;
+								break;
 							}
 							try {
 								controller.enqueue(encoder.encode(formatSseEventFrame(event)));
 							} catch {
 								streamClosed = true;
+								streamAbort.abort(new Error("stream_closed"));
+								break;
 							}
 						}
 					} catch (error) {
 						if (!streamClosed && !streamAbort.signal.aborted) {
+							const isKnownAiError = isAiError(error);
+							if (!isKnownAiError) {
+								console.error("[ai-chat-sse] 流式响应推送发生未知异常", error);
+							}
+							const code = isKnownAiError
+								? error.code
+								: "INTERNAL_SERVER_ERROR";
 							const message =
-								error instanceof Error && error.message
+								isKnownAiError && error.message
 									? error.message
-									: "AI 问答流式生成失败";
+									: "问答服务暂时不可用，请稍后重试";
 							try {
 								controller.enqueue(
 									encoder.encode(
 										formatSseEventFrame({
 											type: "error",
-											code: "INTERNAL_SERVER_ERROR",
+											code,
 											message,
 										}),
 									),

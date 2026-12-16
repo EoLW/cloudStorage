@@ -146,6 +146,7 @@ export function AiConfigView() {
 			await Promise.all([
 				queryClient.invalidateQueries({ queryKey: ["ai", "config"] }),
 				queryClient.invalidateQueries({ queryKey: ["ai", "index-status"] }),
+				queryClient.invalidateQueries({ queryKey: ["ai", "availability"] }),
 			]);
 		} catch (error) {
 			setSaveError(errorMessage(error));

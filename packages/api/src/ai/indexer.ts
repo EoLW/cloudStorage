@@ -913,12 +913,12 @@ export async function triggerSingleNodeIndex(
 	}
 
 	await markNodesPendingIndex(deps.db, [node.id], deps.now());
-	await enqueueNodeIndexJobs(queue, [node.id], {
+	const queuedCount = await enqueueNodeIndexJobs(queue, [node.id], {
 		force: Boolean(input.force),
 		logPrefix: "[ai-trigger]",
 	});
 
-	return { nodeId: node.id, status: "pending", enqueued: true };
+	return { nodeId: node.id, status: "pending", enqueued: queuedCount > 0 };
 }
 
 export async function rebuildWorkspaceIndexes(
@@ -984,16 +984,17 @@ export async function rebuildWorkspaceIndexes(
 		targetNodeIds.push(row.id);
 	}
 
+	let queuedCount = 0;
 	if (targetNodeIds.length > 0) {
 		await markNodesPendingIndex(deps.db, targetNodeIds, deps.now());
-		await enqueueNodeIndexJobs(queue, targetNodeIds, {
+		queuedCount = await enqueueNodeIndexJobs(queue, targetNodeIds, {
 			force,
 			logPrefix: "[ai-rebuild]",
 		});
 	}
 
 	return {
-		queuedCount: targetNodeIds.length,
+		queuedCount,
 		skippedAlreadyReadyCount,
 		skippedInProgressCount,
 		totalEligible: eligible.length,
