@@ -22,6 +22,7 @@ export const E2E_SEGMENTS = [
 	"08-domain-free-proxy",
 	"09-otp-flows",
 	"10-upload-recovery",
+	"11-ai-rag",
 ] as const;
 
 export type E2eSegment = (typeof E2E_SEGMENTS)[number];
@@ -142,6 +143,24 @@ export const E2E_SCOPE_RULES: readonly E2eScopeRule[] = [
 			"apps/web/src/components/settings/webdav-view.tsx",
 		],
 		scope: ["06-webdav"],
+	},
+	{
+		id: "ai-rag",
+		description:
+			"AI 私有文档问答（RAG）：模型配置与探活、文档索引、混合检索、全局问答抽屉与引用定位。",
+		patterns: [
+			"packages/api/src/ai.ts",
+			"packages/api/src/ai/**",
+			"packages/api/src/routers/ai.ts",
+			"packages/db/src/schema/ai.ts",
+			"apps/web/src/components/ai/**",
+			"apps/web/src/components/admin/ai-config-view*",
+			"apps/web/src/app/(drive)/admin/ai/**",
+			"apps/web/src/components/drive/ai-index-badge.tsx",
+			"apps/web/src/lib/ai-*.ts",
+			"apps/web/src/lib/preview-citation.ts",
+		],
+		scope: ["11-ai-rag"],
 	},
 	{
 		id: "admin",

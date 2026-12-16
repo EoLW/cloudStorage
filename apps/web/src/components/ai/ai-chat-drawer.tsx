@@ -304,7 +304,7 @@ export function AiChatDrawer() {
 										</Tooltip>
 									</>
 								) : null}
-								<Drawer.CloseTrigger />
+								<Drawer.CloseTrigger className={styles.closeTrigger} />
 							</div>
 						</header>
 
