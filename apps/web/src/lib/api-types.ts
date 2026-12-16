@@ -41,3 +41,15 @@ export type WebdavCredential =
 	RouterOutputs["webdav"]["listCredentials"]["items"][number];
 export type AiIndexStatusOverview = RouterOutputs["ai"]["getIndexStatus"];
 export type AiNodeIndexStatus = AiIndexStatusOverview["items"][string];
+export type AiChatAvailability = RouterOutputs["ai"]["getChatAvailability"];
+export type AiChatSessionSummary =
+	RouterOutputs["ai"]["listSessions"]["items"][number];
+export type AiChatSessionDetail = RouterOutputs["ai"]["getSession"];
+export type AiChatMessageItem = AiChatSessionDetail["messages"][number];
+export type AiChatCitation = AiChatMessageItem["citations"][number];
+export type AiChunkLocator = AiChatCitation["locator"];
+export type AiChatScopeType = AiChatSessionSummary["scopeType"];
+export type {
+	AiChatSseEvent,
+	AiChatStreamStage,
+} from "@cloudstorage/api/ai/types";

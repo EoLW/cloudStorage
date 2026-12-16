@@ -2,10 +2,17 @@
 
 import { Button, Chip, Drawer, Separator, Skeleton } from "@heroui/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, RotateCw, Star, StarOff } from "lucide-react";
+import {
+	Download,
+	MessageSquareText,
+	RotateCw,
+	Star,
+	StarOff,
+} from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { useAiChat } from "@/components/ai/ai-chat-provider";
 import { AiIndexBadge } from "@/components/drive/ai-index-badge";
 import { FileGlyph } from "@/components/drive/file-icon";
 import { api, downloadUrl, errorMessage, folderZipUrl } from "@/lib/api";
@@ -33,6 +40,7 @@ export function DetailsDrawer({
 	onOpenChange: (open: boolean) => void;
 }) {
 	const queryClient = useQueryClient();
+	const { askInScope } = useAiChat();
 	const [triggeringIndex, setTriggeringIndex] = useState(false);
 	const detailQuery = useQuery({
 		queryKey: ["files", "detail", nodeId],
@@ -256,6 +264,23 @@ export function DetailsDrawer({
 										))
 									)}
 								</div>
+
+								<Button
+									fullWidth
+									onPress={() => {
+										askInScope({
+											scopeType:
+												detail.node.type === "folder" ? "folder" : "file",
+											scopeNodeId: detail.node.id,
+											scopeNodeName: detail.node.name,
+										});
+									}}
+									size="sm"
+									variant="tertiary"
+								>
+									<MessageSquareText className="size-4" />
+									在此范围提问
+								</Button>
 
 								<Button
 									fullWidth
