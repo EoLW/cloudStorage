@@ -18,8 +18,10 @@
 		"@orpc/server": "catalog:",
 		"@orpc/zod": "catalog:",
 		"archiver": "^8.0.0",
+		"mammoth": "catalog:",
 		"mime-types": "^3.0.2",
 		"sharp": "^0.35.6",
+		"unpdf": "catalog:",
 		"unzipper": "^0.12.5",
 		"zod": "catalog:"
 	},

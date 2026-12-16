@@ -24,9 +24,12 @@ import nodemailer from "nodemailer";
 
 import { ENV } from "./env.server";
 import {
-	enqueueWithTerminalCleanup,
+	AI_QUEUE_DEFAULT_JOB_OPTIONS,
+	AI_QUEUE_NAME,
+	createRoutedQueuePort,
+	MAIN_QUEUE_DEFAULT_JOB_OPTIONS,
+	MAIN_QUEUE_NAME,
 	type QueueClientForEnqueue,
-	withTimeout,
 } from "./queue-enqueue";
 import { resolveStorageRoot as resolveStorageRootFromEnv } from "./storage-root";
 
@@ -131,17 +134,22 @@ class RedisAdapter implements RedisPort {
 }
 
 class BullQueueAdapter implements QueuePort {
-	private readonly queue: Queue;
+	private readonly mainQueue: Queue;
+	private readonly aiQueue: Queue;
+	private readonly port: QueuePort;
 
 	constructor(connection: Redis) {
-		this.queue = new Queue("cloudstorage", {
+		this.mainQueue = new Queue(MAIN_QUEUE_NAME, {
 			connection,
-			defaultJobOptions: {
-				attempts: 3,
-				backoff: { type: "exponential", delay: 5000 },
-				removeOnComplete: 200,
-				removeOnFail: 500,
-			},
+			defaultJobOptions: MAIN_QUEUE_DEFAULT_JOB_OPTIONS,
+		});
+		this.aiQueue = new Queue(AI_QUEUE_NAME, {
+			connection,
+			defaultJobOptions: AI_QUEUE_DEFAULT_JOB_OPTIONS,
+		});
+		this.port = createRoutedQueuePort({
+			mainQueue: this.mainQueue as unknown as QueueClientForEnqueue,
+			aiQueue: this.aiQueue as unknown as QueueClientForEnqueue,
 		});
 	}
 
@@ -150,22 +158,18 @@ class BullQueueAdapter implements QueuePort {
 		payload: Record<string, unknown>,
 		options?: { jobId?: string; delayMs?: number },
 	): Promise<void> {
-		await enqueueWithTerminalCleanup(
-			this.queue as unknown as QueueClientForEnqueue,
-			name,
-			payload,
-			options,
-		);
+		await this.port.enqueue(name, payload, options);
 	}
 
 	async health(): Promise<boolean> {
-		try {
-			await withTimeout(this.queue.waitUntilReady(), 3000, "队列连接");
-			await withTimeout(this.queue.getJobCounts(), 3000, "队列状态查询");
-			return true;
-		} catch {
-			return false;
-		}
+		return this.port.health();
+	}
+
+	async close(): Promise<void> {
+		await Promise.all([
+			this.mainQueue.close().catch(() => undefined),
+			this.aiQueue.close().catch(() => undefined),
+		]);
 	}
 }
 
@@ -313,6 +317,7 @@ export function createServices(env: ServerEnv = ENV): Services {
 		mailer,
 		storage,
 		async close() {
+			await queue.close().catch(() => undefined);
 			await queueConnection.quit().catch(() => undefined);
 			if (redisClient) await redisClient.quit().catch(() => undefined);
 			await (db.$client as { end?: () => Promise<void> })

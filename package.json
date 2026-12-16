@@ -25,7 +25,9 @@
 			"@types/react": "^19.3.0",
 			"@types/react-dom": "^19.3.0",
 			"tailwindcss": "^4.3.5",
-			"drizzle-orm": "1.0.0-rc.6"
+			"drizzle-orm": "1.0.0-rc.6",
+			"mammoth": "^1.13.0",
+			"unpdf": "^3.1.0"
 		}
 	},
 	"type": "module",

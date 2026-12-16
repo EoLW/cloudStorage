@@ -8,8 +8,12 @@ import { hashAuthPassword } from "@cloudstorage/auth";
 import {
 	account,
 	auditLogs,
+	checkPostgresExtensions,
 	createDb,
 	eq,
+	evaluatePostgresExtensions,
+	type PostgresExtensionRow,
+	type PostgresExtensionsCheck,
 	probePostgres,
 	runMigrations,
 	session,
@@ -63,6 +67,7 @@ export type DoctorDbInspection = {
 	connectionCount: number;
 	hasDefaultConnection: boolean;
 	tableCount: number;
+	extensions?: PostgresExtensionsCheck;
 };
 
 export type InstallLockMeta = {
@@ -378,6 +383,12 @@ export async function defaultCheckPostgres(databaseUrl: string): Promise<void> {
 			`无法连接 PostgreSQL，请检查连接参数。原始错误：${sanitizeConnectionError(error)}`,
 		);
 	}
+	const extensions = await checkPostgresExtensions(databaseUrl, 5000);
+	if (!extensions.ok) {
+		throw new Error(
+			`PostgreSQL 扩展检查未通过：${extensions.detail}。修复指引：${extensions.fix ?? "安装 pgvector >= 0.7.0 与 pg_trgm 扩展"}`,
+		);
+	}
 }
 
 export async function defaultCheckRedis(redisUrl: string): Promise<void> {
@@ -562,11 +573,15 @@ async function defaultInspectDoctor(
 		const tables = (await db.execute(
 			sql`select count(*)::int as total from information_schema.tables where table_schema = 'public'`,
 		)) as unknown as { rows: { total?: number }[] };
+		const extRows = (await db.execute(
+			sql`select name, default_version, installed_version from pg_available_extensions where name in ('vector', 'pg_trgm') order by name`,
+		)) as unknown as { rows: PostgresExtensionRow[] };
 		return {
 			founderCount: founders.length,
 			connectionCount: connections.length,
 			hasDefaultConnection: connections.some((row) => row.isDefault),
 			tableCount: Number(tables.rows[0]?.total ?? 0),
+			extensions: evaluatePostgresExtensions(extRows.rows ?? []),
 		};
 	} finally {
 		await (db.$client as { end?: () => Promise<void> })
@@ -1121,6 +1136,15 @@ export async function runDoctor(
 		try {
 			const inspection = await deps.db.inspectDoctor(databaseUrl);
 			results.push({ name: "PostgreSQL", ok: true, detail: "连接正常" });
+			if (inspection.extensions) {
+				results.push({
+					name: "数据库扩展",
+					ok: inspection.extensions.ok,
+					detail: inspection.extensions.ok
+						? inspection.extensions.detail
+						: `${inspection.extensions.detail}（修复：${inspection.extensions.fix ?? "安装 pgvector >= 0.7.0 与 pg_trgm"}）`,
+				});
+			}
 			results.push({
 				name: "创始人",
 				ok: inspection.founderCount === 1,
