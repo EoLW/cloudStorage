@@ -9,6 +9,13 @@ import {
 	toPublicAiConfig,
 } from "./config";
 import { AI_ERROR_CODES, AiError, isAiError } from "./errors";
+import {
+	getAiIndexStatusOverview,
+	indexDocumentNode,
+	rebuildWorkspaceIndexes,
+	recoverStaleAiIndexingRecords,
+	triggerSingleNodeIndex,
+} from "./indexer";
 import type {
 	AiChatCompletionRequest,
 	AiChatCompletionResponse,
@@ -19,11 +26,17 @@ import type {
 	AiConfigUpdateResult,
 	AiEmbeddingsRequest,
 	AiEmbeddingsResponse,
+	AiIndexNodeResult,
+	AiIndexStatusOverview,
 	AiModuleDeps,
 	AiProbeInput,
 	AiProbeResult,
+	AiRebuildWorkspaceResult,
+	AiRecoverStaleIndexingResult,
+	AiTriggerNodeIndexResult,
 } from "./types";
 
+export { AI_EMBEDDING_COLUMN_DIMENSIONS } from "@cloudstorage/db";
 export {
 	createOpenAiCompatibleClient,
 	normalizeBaseUrl,
@@ -36,11 +49,34 @@ export {
 	MASKED_API_KEY,
 } from "./config";
 export {
+	type AiIndexableNodeCandidate,
+	enqueueAiIndexForNodes,
+	enqueueAiIndexForRestoredNodes,
+} from "./enqueue";
+export {
 	AI_ERROR_CODES,
 	AiError,
 	type AiErrorCode,
 	isAiError,
 } from "./errors";
+export {
+	AI_DEFAULT_CHUNK_OVERLAP,
+	AI_DEFAULT_CHUNK_SIZE,
+	AI_DEFAULT_MAX_FILE_SIZE_MB,
+	type AiDocumentKind,
+	buildExcerpt,
+	classifyAiDocumentKind,
+	type DocumentExtractionResult,
+	type DocumentExtractor,
+	type DocumentExtractorContext,
+	type ExtractedChunk,
+	estimateTokenCount,
+	extractDocument,
+	hasDocumentExtractor,
+	isAiIndexEligibleNode,
+	registerDocumentExtractor,
+} from "./extractors";
+export { AI_STALE_INDEXING_TIMEOUT_MS } from "./indexer";
 export type {
 	AiChatCompletionRequest,
 	AiChatCompletionResponse,
@@ -59,13 +95,21 @@ export type {
 	AiEmbeddingModelConfigStored,
 	AiEmbeddingsRequest,
 	AiEmbeddingsResponse,
+	AiIndexNodeResult,
+	AiIndexRecentIssue,
+	AiIndexStatusOverview,
+	AiIndexStatusSummary,
 	AiModuleDeps,
+	AiNodeIndexStatusItem,
 	AiProbeInput,
 	AiProbeOverride,
 	AiProbeResult,
 	AiProbeTarget,
+	AiRebuildWorkspaceResult,
+	AiRecoverStaleIndexingResult,
 	AiRetrievalConfig,
 	AiTokenUsage,
+	AiTriggerNodeIndexResult,
 	FetchLike,
 	SleepFn,
 } from "./types";
@@ -86,6 +130,24 @@ export type AiModule = {
 		request: AiChatCompletionRequest,
 	): AsyncGenerator<AiChatStreamEvent, void, unknown>;
 	createEmbeddings(request: AiEmbeddingsRequest): Promise<AiEmbeddingsResponse>;
+	indexNode(input: {
+		nodeId: string;
+		force?: boolean;
+	}): Promise<AiIndexNodeResult>;
+	recoverStaleIndexing(options?: {
+		requeue?: boolean;
+		nodeId?: string;
+	}): Promise<AiRecoverStaleIndexingResult>;
+	getIndexStatus(input?: {
+		nodeIds?: string[];
+	}): Promise<AiIndexStatusOverview>;
+	triggerNodeIndex(input: {
+		nodeId: string;
+		force?: boolean;
+	}): Promise<AiTriggerNodeIndexResult>;
+	rebuildWorkspace(input?: {
+		force?: boolean;
+	}): Promise<AiRebuildWorkspaceResult>;
 };
 
 /**
@@ -270,6 +332,59 @@ export function createAiModule(deps: AiModuleDeps): AiModule {
 		chatCompletion: (request) => client.chatCompletion(request),
 		chatCompletionStream: (request) => client.chatCompletionStream(request),
 		createEmbeddings: (request) => client.createEmbeddings(request),
+		indexNode: (input) =>
+			indexDocumentNode(
+				{
+					db: deps.db,
+					encryptionKey: deps.encryptionKey,
+					client,
+					storage: deps.storage,
+					queue: deps.queue,
+					now,
+				},
+				input,
+			),
+		recoverStaleIndexing: (options) =>
+			recoverStaleAiIndexingRecords(
+				{
+					db: deps.db,
+					queue: deps.queue,
+					now,
+				},
+				options,
+			),
+		getIndexStatus: (input) =>
+			getAiIndexStatusOverview(
+				{
+					db: deps.db,
+					encryptionKey: deps.encryptionKey,
+				},
+				input,
+			),
+		triggerNodeIndex: (input) =>
+			triggerSingleNodeIndex(
+				{
+					db: deps.db,
+					encryptionKey: deps.encryptionKey,
+					client,
+					storage: deps.storage,
+					queue: deps.queue,
+					now,
+				},
+				input,
+			),
+		rebuildWorkspace: (input) =>
+			rebuildWorkspaceIndexes(
+				{
+					db: deps.db,
+					encryptionKey: deps.encryptionKey,
+					client,
+					storage: deps.storage,
+					queue: deps.queue,
+					now,
+				},
+				input,
+			),
 	};
 }
 

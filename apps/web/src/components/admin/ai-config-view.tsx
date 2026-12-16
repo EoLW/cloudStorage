@@ -11,13 +11,15 @@ import {
 	TextField,
 } from "@heroui/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { PlugZap, Save, Sparkles } from "lucide-react";
+import { PlugZap, RefreshCw, RotateCcw, Save, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { api, errorMessage } from "@/lib/api";
 
 import styles from "./ai-config-view.module.css";
+
+const LOCKED_EMBEDDING_DIMENSION = 1536;
 
 type ProbeResultState = {
 	ok: boolean;
@@ -68,10 +70,25 @@ export function AiConfigView() {
 	const [probingEmbedding, setProbingEmbedding] = useState(false);
 	const [embeddingProbeResult, setEmbeddingProbeResult] =
 		useState<ProbeResultState | null>(null);
+	const [rebuildingMode, setRebuildingMode] = useState<
+		"incremental" | "force" | null
+	>(null);
+	const [retryingNodeId, setRetryingNodeId] = useState<string | null>(null);
 
 	const configQuery = useQuery({
 		queryKey: ["ai", "config"],
 		queryFn: () => api.ai.getConfig(),
+	});
+
+	const indexStatusQuery = useQuery({
+		queryKey: ["ai", "index-status"],
+		queryFn: () => api.ai.getIndexStatus(),
+		refetchInterval: (query) => {
+			const summary = query.state.data?.summary;
+			return summary && (summary.pending > 0 || summary.indexing > 0)
+				? 4000
+				: false;
+		},
 	});
 
 	useEffect(() => {
@@ -122,13 +139,14 @@ export function AiConfigView() {
 			});
 			setChatApiKey("");
 			setEmbeddingApiKey("");
-			if (result.embeddingModelChanged) {
-				setRebuildHint(
-					"向量化模型已变更，现有文档索引将不再参与检索，请触发全空间重建索引。",
-				);
+			if (result.needsRebuild || result.embeddingModelChanged) {
+				setRebuildHint("向量化模型已变更，现有文档索引将不再参与检索。");
 			}
 			toast.success("AI 模型配置已保存");
-			await queryClient.invalidateQueries({ queryKey: ["ai", "config"] });
+			await Promise.all([
+				queryClient.invalidateQueries({ queryKey: ["ai", "config"] }),
+				queryClient.invalidateQueries({ queryKey: ["ai", "index-status"] }),
+			]);
 		} catch (error) {
 			setSaveError(errorMessage(error));
 		} finally {
@@ -197,11 +215,51 @@ export function AiConfigView() {
 		}
 	}
 
+	async function handleRebuild(force: boolean) {
+		setRebuildingMode(force ? "force" : "incremental");
+		try {
+			const result = await api.ai.rebuildWorkspace({ force });
+			setRebuildHint(null);
+			toast.success(
+				result.queuedCount > 0
+					? `已入队 ${result.queuedCount} 份文档索引任务`
+					: "所有支持文档均已是当前模型最新索引",
+			);
+			await queryClient.invalidateQueries({ queryKey: ["ai", "index-status"] });
+		} catch (error) {
+			toast.error(errorMessage(error));
+		} finally {
+			setRebuildingMode(null);
+		}
+	}
+
+	async function handleRetryNode(nodeId: string) {
+		setRetryingNodeId(nodeId);
+		try {
+			const result = await api.ai.indexNode({ nodeId });
+			toast.success(result.enqueued ? "已重新加入索引队列" : "索引已就绪");
+			await queryClient.invalidateQueries({ queryKey: ["ai", "index-status"] });
+		} catch (error) {
+			toast.error(errorMessage(error));
+		} finally {
+			setRetryingNodeId(null);
+		}
+	}
+
+	const parsedEmbeddingDimensions = Math.round(
+		parseNumberInput(embeddingDimensions, LOCKED_EMBEDDING_DIMENSION),
+	);
+	const columnDimMismatch =
+		parsedEmbeddingDimensions !== LOCKED_EMBEDDING_DIMENSION;
+
 	const detectedDimMismatch =
 		embeddingProbeResult?.ok &&
 		typeof embeddingProbeResult.detectedDim === "number" &&
-		embeddingProbeResult.detectedDim !==
-			Math.round(parseNumberInput(embeddingDimensions, 1536));
+		embeddingProbeResult.detectedDim !== parsedEmbeddingDimensions;
+
+	const indexSummary = indexStatusQuery.data?.summary;
+	const recentIssues = indexStatusQuery.data?.recentIssues ?? [];
+	const showRebuildBanner = Boolean(rebuildHint || indexSummary?.needsRebuild);
 
 	return (
 		<section className={styles.page}>
@@ -233,12 +291,27 @@ export function AiConfigView() {
 						</Alert>
 					) : null}
 
-					{rebuildHint ? (
+					{showRebuildBanner ? (
 						<Alert status="warning">
 							<Alert.Indicator />
 							<Alert.Content>
 								<Alert.Title>需要全空间重建索引</Alert.Title>
-								<Alert.Description>{rebuildHint}</Alert.Description>
+								<div className={styles.bannerRow}>
+									<Alert.Description>
+										{rebuildHint ??
+											`当前存在 ${indexSummary?.staleModel ?? 0} 份旧模型索引，更换向量化模型后仅新模型索引参与检索。`}
+									</Alert.Description>
+									<Button
+										isDisabled={!savedConfig?.enabled}
+										isPending={rebuildingMode === "incremental"}
+										onPress={() => void handleRebuild(false)}
+										size="sm"
+										variant="primary"
+									>
+										<RotateCcw className="size-3.5" />
+										立即全空间重建
+									</Button>
+								</div>
 							</Alert.Content>
 						</Alert>
 					) : null}
@@ -473,7 +546,16 @@ export function AiConfigView() {
 
 						<div className={styles.probeRow}>
 							<div className={styles.probeMeta}>
-								<span>支持本机与内网地址，探活返回实测维度 detectedDim</span>
+								<span>
+									支持本机与内网地址，数据库向量列已锁定{" "}
+									{LOCKED_EMBEDDING_DIMENSION} 维
+								</span>
+								{columnDimMismatch ? (
+									<Chip color="warning" size="sm" variant="soft">
+										当前维度（{parsedEmbeddingDimensions}
+										）与列维度不一致，保存将被拦截
+									</Chip>
+								) : null}
 								{detectedDimMismatch && embeddingProbeResult?.detectedDim ? (
 									<Button
 										onPress={() =>
@@ -542,6 +624,142 @@ export function AiConfigView() {
 							<Save className="size-4" />
 							保存设置
 						</Button>
+					</div>
+
+					<div className={styles.panel}>
+						<div className={styles.panelHeader}>
+							<h2>文档索引状态</h2>
+							<div className={styles.headerMeta}>
+								{indexSummary ? (
+									<Chip size="sm" variant="soft">
+										可索引 {indexSummary.totalEligibleFiles} 份 · 分块{" "}
+										{indexSummary.totalChunks}
+									</Chip>
+								) : null}
+								<Button
+									isPending={indexStatusQuery.isFetching}
+									onPress={() => void indexStatusQuery.refetch()}
+									size="sm"
+									variant="tertiary"
+								>
+									<RefreshCw className="size-3.5" />
+									刷新
+								</Button>
+							</div>
+						</div>
+
+						{indexStatusQuery.isLoading ? (
+							<Skeleton className="h-24 rounded-xl" />
+						) : indexSummary ? (
+							<>
+								<div className={styles.statusGrid}>
+									<div className={styles.statusCard}>
+										<span className={styles.statusLabel}>就绪</span>
+										<span
+											className={`${styles.statusValue} ${styles.statusReady}`}
+										>
+											{indexSummary.ready}
+										</span>
+									</div>
+									<div className={styles.statusCard}>
+										<span className={styles.statusLabel}>排队中</span>
+										<span className={styles.statusValue}>
+											{indexSummary.pending}
+										</span>
+									</div>
+									<div className={styles.statusCard}>
+										<span className={styles.statusLabel}>索引中</span>
+										<span className={styles.statusValue}>
+											{indexSummary.indexing}
+										</span>
+									</div>
+									<div className={styles.statusCard}>
+										<span className={styles.statusLabel}>失败</span>
+										<span
+											className={`${styles.statusValue} ${
+												indexSummary.failed > 0 ? styles.statusFailed : ""
+											}`}
+										>
+											{indexSummary.failed}
+										</span>
+									</div>
+									<div className={styles.statusCard}>
+										<span className={styles.statusLabel}>已跳过</span>
+										<span
+											className={`${styles.statusValue} ${
+												indexSummary.skipped > 0 ? styles.statusSkipped : ""
+											}`}
+										>
+											{indexSummary.skipped}
+										</span>
+									</div>
+								</div>
+
+								{recentIssues.length > 0 ? (
+									<div className={styles.issueList}>
+										{recentIssues.map((issue) => (
+											<div className={styles.issueItem} key={issue.nodeId}>
+												<div className={styles.issueInfo}>
+													<Chip
+														color={
+															issue.status === "failed" ? "danger" : "warning"
+														}
+														size="sm"
+														variant="soft"
+													>
+														{issue.status === "failed" ? "失败" : "已跳过"}
+													</Chip>
+													<span>{issue.fileName}</span>
+													{issue.error ? (
+														<span className={styles.issueReason}>
+															{issue.error}
+														</span>
+													) : null}
+												</div>
+												{issue.status === "failed" ? (
+													<Button
+														isDisabled={!savedConfig?.enabled}
+														isPending={retryingNodeId === issue.nodeId}
+														onPress={() => void handleRetryNode(issue.nodeId)}
+														size="sm"
+														variant="tertiary"
+													>
+														重试
+													</Button>
+												) : null}
+											</div>
+										))}
+									</div>
+								) : null}
+
+								<div className={styles.probeRow}>
+									<span className={styles.probeMeta}>
+										{!savedConfig?.enabled
+											? "启用 AI 后可执行全空间索引重建"
+											: `未建索引 ${indexSummary.unindexed} 份 · 旧模型 ${indexSummary.staleModel} 份`}
+									</span>
+									<div className={styles.headerMeta}>
+										<Button
+											isDisabled={!savedConfig?.enabled}
+											isPending={rebuildingMode === "incremental"}
+											onPress={() => void handleRebuild(false)}
+											variant="secondary"
+										>
+											<RotateCcw className="size-4" />
+											全空间重建
+										</Button>
+										<Button
+											isDisabled={!savedConfig?.enabled}
+											isPending={rebuildingMode === "force"}
+											onPress={() => void handleRebuild(true)}
+											variant="tertiary"
+										>
+											强制重建
+										</Button>
+									</div>
+								</div>
+							</>
+						) : null}
 					</div>
 				</>
 			)}

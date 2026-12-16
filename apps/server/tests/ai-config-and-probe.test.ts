@@ -498,7 +498,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 				baseUrl: "http://127.0.0.1:11434/v1",
 				apiKey: "sk-embed-secret-654321",
 				model: "bge-m3",
-				dimensions: 1024,
+				dimensions: 1536,
 				timeoutMs: 20_000,
 			},
 			retrieval: {
@@ -544,7 +544,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 			embedding: {
 				baseUrl: "http://127.0.0.1:11434/v1",
 				model: "text-embedding-v3",
-				dimensions: 1024,
+				dimensions: 1536,
 				timeoutMs: 25_000,
 			},
 			retrieval: {
@@ -556,6 +556,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 
 		expect(updated.embeddingModelChanged).toBe(true);
 		expect(updated.embeddingDimensionsChanged).toBe(false);
+		expect(updated.needsRebuild).toBe(true);
 		expect(updated.config.chat.apiKeyConfigured).toBe(true);
 		expect(updated.config.embedding.apiKeyConfigured).toBe(true);
 
@@ -581,7 +582,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 					embedding: {
 						baseUrl: "http://127.0.0.1:11434/v1",
 						model: "bge-m3",
-						dimensions: 1024,
+						dimensions: 1536,
 						timeoutMs: 30_000,
 					},
 					retrieval: { topK: 8, minSimilarity: 0.25, maxFileSizeMb: 20 },
@@ -751,7 +752,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 				baseUrl: "http://127.0.0.1:11434/v1",
 				apiKey: "sk-super-secret-embed-key",
 				model: "bge-m3",
-				dimensions: 1024,
+				dimensions: 1536,
 				timeoutMs: 30_000,
 			},
 			retrieval: {
@@ -797,7 +798,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 		const mockFetch: FetchLike = async () =>
 			jsonResponse({
 				model: "bge-m3",
-				data: [{ index: 0, embedding: Array(1024).fill(0.25) }],
+				data: [{ index: 0, embedding: Array(1536).fill(0.25) }],
 			});
 		const founder = createRouterContext("founder", mockFetch);
 
@@ -826,6 +827,66 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 			{ context: founder.context },
 		);
 		expect(probeRes.ok).toBe(true);
-		expect(probeRes.detectedDim).toBe(1024);
+		expect(probeRes.detectedDim).toBe(1536);
+	});
+
+	it("配置更新拦截与数据库向量列维度（1536）不一致的提交并给出明确提示", async () => {
+		const ai = createAiModule({
+			db,
+			encryptionKey: TEST_ENCRYPTION_KEY,
+		});
+
+		await expect(
+			ai.updateConfig({
+				enabled: true,
+				chat: {
+					baseUrl: "https://api.deepseek.com/v1",
+					apiKey: "sk-chat",
+					model: "deepseek-chat",
+					timeoutMs: 30_000,
+				},
+				embedding: {
+					baseUrl: "http://127.0.0.1:11434/v1",
+					apiKey: "sk-embed",
+					model: "bge-m3",
+					dimensions: 1024,
+					timeoutMs: 30_000,
+				},
+				retrieval: { topK: 8, minSimilarity: 0.25, maxFileSizeMb: 20 },
+			}),
+		).rejects.toSatisfy(
+			(err: unknown) =>
+				isAiError(err) &&
+				err.code === AI_ERROR_CODES.AI_DIMENSION_MISMATCH &&
+				err.message.includes("1536"),
+		);
+
+		const founder = createRouterContext("founder");
+		await expect(
+			call(
+				aiRouter.updateConfig,
+				{
+					enabled: false,
+					chat: {
+						baseUrl: "",
+						model: "",
+						timeoutMs: 30_000,
+					},
+					embedding: {
+						baseUrl: "",
+						model: "",
+						dimensions: 768,
+						timeoutMs: 30_000,
+					},
+					retrieval: { topK: 8, minSimilarity: 0.25, maxFileSizeMb: 20 },
+				},
+				{ context: founder.context },
+			),
+		).rejects.toSatisfy(
+			(err: unknown) =>
+				err instanceof ORPCError &&
+				err.code === "BAD_REQUEST" &&
+				err.message.includes("1536"),
+		);
 	});
 });

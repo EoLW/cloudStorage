@@ -20,6 +20,11 @@ import {
 } from "@cloudstorage/db";
 import { generateObjectKey, sha256Hex } from "@cloudstorage/storage";
 
+import {
+	type AiIndexableNodeCandidate,
+	enqueueAiIndexForNodes,
+	enqueueAiIndexForRestoredNodes,
+} from "./ai";
 import type { QueuePort, StorageService } from "./context";
 import { badRequest, conflict, forbidden, notFound } from "./lib/errors";
 import {
@@ -689,6 +694,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 		}
 
 		await enqueueThumbnailIfEligible(result.node.id, result.node.mimeType);
+		await enqueueAiIndexForNodes(db, queue, [result.node], now);
 		return result;
 	}
 
@@ -817,6 +823,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 			copied: DriveNodeRow[];
 			overwrittenNodeIds: string[];
 			thumbnailNodes: Array<{ id: string; mimeType: string | null }>;
+			copiedFileNodes: AiIndexableNodeCandidate[];
 		};
 
 		try {
@@ -853,6 +860,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 				const overwrittenNodeIds: string[] = [];
 				const thumbnailNodes: Array<{ id: string; mimeType: string | null }> =
 					[];
+				const copiedFileNodes: AiIndexableNodeCandidate[] = [];
 
 				const existingSiblings = await getActiveChildren(tx, targetParentId);
 				const siblingSet = new Set(
@@ -946,11 +954,23 @@ export function createFileSpace(deps: FileSpaceDeps) {
 								id: item.newId,
 								mimeType: item.source.mimeType,
 							});
+							copiedFileNodes.push({
+								id: item.newId,
+								type: item.source.type,
+								name: nodeName,
+								extension: extensionOf(nodeName),
+								mimeType: item.source.mimeType,
+							});
 						}
 					}
 				}
 
-				return { copied, overwrittenNodeIds, thumbnailNodes };
+				return {
+					copied,
+					overwrittenNodeIds,
+					thumbnailNodes,
+					copiedFileNodes,
+				};
 			});
 		} catch (error) {
 			await compensateObjects();
@@ -960,6 +980,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 		for (const item of result.thumbnailNodes) {
 			await enqueueThumbnailIfEligible(item.id, item.mimeType);
 		}
+		await enqueueAiIndexForNodes(db, queue, result.copiedFileNodes, now);
 
 		return {
 			copied: result.copied,
@@ -1004,6 +1025,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 			name: string;
 			parentId: string | null;
 		}> = [];
+		const restoredSubtreeIds: string[] = [];
 		const failed: Array<{ id: string; reason: string }> = [];
 
 		for (const id of input.nodeIds) {
@@ -1015,7 +1037,13 @@ export function createFileSpace(deps: FileSpaceDeps) {
 			try {
 				const restoredItem = await db.transaction<
 					| { ok: false; reason: string }
-					| { ok: true; id: string; name: string; parentId: string | null }
+					| {
+							ok: true;
+							id: string;
+							name: string;
+							parentId: string | null;
+							subtreeIds: string[];
+					  }
 				>(async (tx) => {
 					let parentId = node.originalParentId ?? node.parentId ?? null;
 					if (parentId) {
@@ -1073,7 +1101,13 @@ export function createFileSpace(deps: FileSpaceDeps) {
 							.where(inArray(driveNodes.id, descendants));
 					}
 
-					return { ok: true, id, name: finalName, parentId };
+					return {
+						ok: true,
+						id,
+						name: finalName,
+						parentId,
+						subtreeIds: subtree,
+					};
 				});
 
 				if (!restoredItem.ok) {
@@ -1084,6 +1118,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 						name: restoredItem.name,
 						parentId: restoredItem.parentId,
 					});
+					restoredSubtreeIds.push(...restoredItem.subtreeIds);
 				}
 			} catch (error) {
 				failed.push({
@@ -1093,6 +1128,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 			}
 		}
 
+		await enqueueAiIndexForRestoredNodes(db, queue, restoredSubtreeIds, now);
 		return { restored, failed };
 	}
 

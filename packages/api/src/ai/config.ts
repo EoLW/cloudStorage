@@ -1,4 +1,9 @@
-import { appSettings, type Database, eq } from "@cloudstorage/db";
+import {
+	AI_EMBEDDING_COLUMN_DIMENSIONS,
+	appSettings,
+	type Database,
+	eq,
+} from "@cloudstorage/db";
 import { decryptSecret, encryptSecret } from "@cloudstorage/storage";
 
 import { normalizeBaseUrl } from "./client";
@@ -26,7 +31,7 @@ export const DEFAULT_AI_CONFIG_STORED: AiConfigStored = {
 		baseUrl: "",
 		apiKeyEncrypted: null,
 		model: "",
-		dimensions: 1536,
+		dimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
 		timeoutMs: 30_000,
 	},
 	retrieval: {
@@ -212,6 +217,18 @@ export async function saveAiConfig(
 		"向量化模型超时时间",
 	);
 	validatePositiveInt(input.embedding.dimensions, 64, 4096, "向量维度");
+	if (input.embedding.dimensions !== AI_EMBEDDING_COLUMN_DIMENSIONS) {
+		throw new AiError(
+			AI_ERROR_CODES.AI_DIMENSION_MISMATCH,
+			`向量维度已锁定为 ${AI_EMBEDDING_COLUMN_DIMENSIONS}（与数据库 halfvec(${AI_EMBEDDING_COLUMN_DIMENSIONS}) 列一致），不支持保存 ${input.embedding.dimensions} 维`,
+			{
+				details: {
+					expected: AI_EMBEDDING_COLUMN_DIMENSIONS,
+					actual: input.embedding.dimensions,
+				},
+			},
+		);
+	}
 	validatePositiveInt(input.retrieval.topK, 1, 30, "检索召回数量");
 	validatePositiveInt(input.retrieval.maxFileSizeMb, 1, 100, "单文件大小上限");
 
@@ -303,5 +320,6 @@ export async function saveAiConfig(
 		config: toPublicAiConfig(next),
 		embeddingModelChanged,
 		embeddingDimensionsChanged,
+		needsRebuild: embeddingModelChanged,
 	};
 }
