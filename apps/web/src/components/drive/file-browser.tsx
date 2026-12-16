@@ -36,6 +36,7 @@ import {
 	Pencil,
 	RefreshCw,
 	Search,
+	Sparkles,
 	Star,
 	Trash2,
 	Upload,
@@ -48,7 +49,7 @@ import { toast } from "sonner";
 import { useUploads } from "@/components/upload/upload-provider";
 import { api, dataUrl, errorMessage } from "@/lib/api";
 import type { FileNode } from "@/lib/api-types";
-import { isPreviewable } from "@/lib/file-kinds";
+import { isAiIndexableFile, isPreviewable } from "@/lib/file-kinds";
 import {
 	collectDroppedItems,
 	containsDirectoryItems,
@@ -274,6 +275,9 @@ export function FileBrowser({
 		mode: "move" | "copy";
 		ids: string[];
 	} | null>(null);
+	const [aiIndexingNodeIds, setAiIndexingNodeIds] = useState<Set<string>>(
+		new Set(),
+	);
 
 	const cursor = cursorStack[pageIndex];
 
@@ -344,6 +348,29 @@ export function FileBrowser({
 		}
 		return sortItems(rawItems, sort, direction, type);
 	}, [rawItems, sort, direction, type, preserveOrder]);
+
+	const indexableNodeIds = useMemo(
+		() => items.filter(isAiIndexableFile).map((item) => item.id),
+		[items],
+	);
+
+	const aiIndexStatusQuery = useQuery({
+		queryKey: ["ai", "index-status", "nodes", indexableNodeIds],
+		queryFn: () => api.ai.getIndexStatus({ nodeIds: indexableNodeIds }),
+		enabled: indexableNodeIds.length > 0,
+		refetchInterval: (query) => {
+			const nodeItems = query.state.data?.items;
+			if (!nodeItems) return false;
+			return Object.values(nodeItems).some(
+				(item) => item.status === "pending" || item.status === "indexing",
+			)
+				? 4000
+				: false;
+		},
+		retry: false,
+	});
+	const aiIndexEnabled = aiIndexStatusQuery.data?.summary.enabled ?? false;
+	const aiIndexItems = aiIndexStatusQuery.data?.items;
 	const total =
 		mode === "files"
 			? (filesQuery.data?.total ?? items.length)
@@ -488,6 +515,34 @@ export function FileBrowser({
 		void queryClient.invalidateQueries({ queryKey: ["recent"] });
 		void queryClient.invalidateQueries({ queryKey: ["favorites"] });
 		void queryClient.invalidateQueries({ queryKey: ["search"] });
+		void queryClient.invalidateQueries({ queryKey: ["ai", "index-status"] });
+	}
+
+	async function triggerAiIndex(node: FileNode) {
+		setAiIndexingNodeIds((previous) => {
+			const next = new Set(previous);
+			next.add(node.id);
+			return next;
+		});
+		try {
+			const result = await api.ai.indexNode({ nodeId: node.id });
+			if (result.enqueued) {
+				toast.success(`「${node.name}」已加入文档索引队列`);
+			} else if (result.status === "ready") {
+				toast.success(`「${node.name}」文档索引已就绪`);
+			} else {
+				toast.info(`「${node.name}」正在后台建立索引`);
+			}
+			await queryClient.invalidateQueries({ queryKey: ["ai", "index-status"] });
+		} catch (indexError) {
+			toast.error(errorMessage(indexError));
+		} finally {
+			setAiIndexingNodeIds((previous) => {
+				const next = new Set(previous);
+				next.delete(node.id);
+				return next;
+			});
+		}
 	}
 
 	async function downloadNodes(ids: string[]) {
@@ -676,6 +731,35 @@ export function FileBrowser({
 				icon: Info,
 				onSelect: () => setDetailsId(node.id),
 			},
+			...(!multi && aiIndexEnabled && isAiIndexableFile(node)
+				? (() => {
+						const indexItem = aiIndexItems?.[node.id];
+						const status = indexItem?.status ?? "unindexed";
+						const inProgress =
+							status === "pending" ||
+							status === "indexing" ||
+							aiIndexingNodeIds.has(node.id);
+						if (status === "ready" && indexItem?.currentModelMatched) {
+							return [];
+						}
+						const label = inProgress
+							? "文档索引中"
+							: status === "failed"
+								? "重试文档索引"
+								: status === "ready"
+									? "重新建立文档索引"
+									: "建立文档索引";
+						return [
+							{
+								id: "ai-index",
+								label,
+								icon: Sparkles,
+								disabled: inProgress,
+								onSelect: () => void triggerAiIndex(node),
+							} satisfies ContextMenuAction,
+						];
+					})()
+				: []),
 			{
 				id: "archive",
 				label: "压缩为 ZIP",
@@ -770,6 +854,9 @@ export function FileBrowser({
 								aria-label="刷新列表"
 								onPress={() => {
 									void sourceQuery.refetch();
+									if (indexableNodeIds.length > 0) {
+										void aiIndexStatusQuery.refetch();
+									}
 								}}
 								size="sm"
 								variant="ghost"
@@ -996,6 +1083,9 @@ export function FileBrowser({
 						}}
 					>
 						<FileList
+							aiIndexEnabled={aiIndexEnabled}
+							aiIndexItems={aiIndexItems}
+							aiIndexingNodeIds={aiIndexingNodeIds}
 							dragIdsFor={idsFor}
 							emptyState={
 								<DriveEmpty
@@ -1055,6 +1145,7 @@ export function FileBrowser({
 							onMoveDrop={(folder, ids) => void moveNodes(ids, folder.id)}
 							onOpen={openNode}
 							onToggleSelect={toggleSelect}
+							onTriggerAiIndex={(node) => void triggerAiIndex(node)}
 							onUploadDrop={(folder, event) =>
 								void handleUploadFiles(folder.id, event)
 							}

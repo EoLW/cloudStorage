@@ -115,6 +115,50 @@
 	white-space: nowrap;
 }
 
+.colIndex {
+	width: 8.5rem;
+	color: var(--muted);
+	font-size: 0.72rem;
+	white-space: nowrap;
+}
+
+.indexBadgeWrap {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.25rem;
+	max-width: 100%;
+}
+
+.indexChipTrigger {
+	display: inline-flex;
+	align-items: center;
+}
+
+.indexActionButton {
+	display: inline-grid;
+	place-items: center;
+	width: 1.5rem;
+	height: 1.5rem;
+	border: 0;
+	border-radius: 0.4rem;
+	background: transparent;
+	color: var(--muted);
+	cursor: pointer;
+	transition:
+		background-color 120ms var(--ease-out-soft),
+		color 120ms var(--ease-out-soft);
+}
+
+.indexActionButton:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.indexActionButton:hover:not(:disabled) {
+	background: var(--default);
+	color: var(--foreground);
+}
+
 .colUser {
 	width: 7.5rem;
 	color: var(--muted);
@@ -262,7 +306,8 @@
 
 @media (max-width: 640px) {
 	.colSize,
-	.colTime {
+	.colTime,
+	.colIndex {
 		display: none;
 	}
 

@@ -1,5 +1,7 @@
 import { rm } from "node:fs/promises";
 import type { AiChunkLocator } from "@cloudstorage/db";
+import mammoth from "mammoth";
+import { extractText } from "unpdf";
 
 import { extensionOf } from "../lib/names";
 
@@ -676,20 +678,276 @@ function extractMarkdownDocument(
 	};
 }
 
+type IndexedTextUnit = {
+	unit: number;
+	start: number;
+	end: number;
+};
+
+function sanitizeExtractedText(raw: string): string {
+	// PostgreSQL text 列不允许 NUL 字节，统一清除并规范化换行符
+	return raw.replaceAll("\0", "").replace(/\r\n?/g, "\n");
+}
+
+function joinIndexedUnits(items: Array<{ unit: number; text: string }>): {
+	fullText: string;
+	units: IndexedTextUnit[];
+} {
+	const units: IndexedTextUnit[] = [];
+	const parts: string[] = [];
+	let cursor = 0;
+
+	for (const item of items) {
+		if (parts.length > 0) {
+			cursor += 2; // "\n\n"
+		}
+		const start = cursor;
+		const end = start + item.text.length;
+		parts.push(item.text);
+		units.push({ unit: item.unit, start, end });
+		cursor = end;
+	}
+
+	return { fullText: parts.join("\n\n"), units };
+}
+
+function resolveUnitRange(
+	units: IndexedTextUnit[],
+	spanStart: number,
+	spanEnd: number,
+): { startUnit: number; endUnit: number } {
+	const firstUnit = units[0]?.unit ?? 1;
+	const lastUnit = units[units.length - 1]?.unit ?? firstUnit;
+
+	let startUnit = firstUnit;
+	for (const item of units) {
+		if (item.end > spanStart) {
+			startUnit = item.unit;
+			break;
+		}
+	}
+
+	let endUnit = startUnit;
+	for (const item of units) {
+		if (item.start < spanEnd) {
+			endUnit = item.unit;
+		} else {
+			break;
+		}
+	}
+
+	return {
+		startUnit,
+		endUnit: Math.max(startUnit, Math.min(endUnit, lastUnit)),
+	};
+}
+
+function isEncryptedPdfError(error: unknown): boolean {
+	if (!error || typeof error !== "object") return false;
+	const name = "name" in error ? String(error.name) : "";
+	const message = "message" in error ? String(error.message) : "";
+	return (
+		/password/i.test(name) ||
+		/password|encrypted|no password given/i.test(message)
+	);
+}
+
+async function extractPdfDocument(
+	ctx: DocumentExtractorContext,
+): Promise<DocumentExtractionResult> {
+	if (ctx.buffer.length === 0) {
+		return {
+			status: "failed",
+			kind: "pdf",
+			reason: "PDF 文件为空或已损坏，无法解析",
+		};
+	}
+
+	let pageTexts: string[];
+	try {
+		// 使用独立副本传入 PDF.js，避免底层 ArrayBuffer 被转移或污染原 Buffer
+		const extracted = await extractText(new Uint8Array(ctx.buffer), {
+			mergePages: false,
+		});
+		pageTexts = Array.isArray(extracted.text) ? extracted.text : [];
+	} catch (error) {
+		if (isEncryptedPdfError(error)) {
+			return {
+				status: "failed",
+				kind: "pdf",
+				reason: "PDF 文件已加密，无法提取正文",
+			};
+		}
+		return {
+			status: "failed",
+			kind: "pdf",
+			reason: "PDF 文件损坏或格式无效，无法解析",
+		};
+	}
+
+	const nonEmptyPages: Array<{ unit: number; text: string }> = [];
+	for (let i = 0; i < pageTexts.length; i += 1) {
+		const cleaned = sanitizeExtractedText(pageTexts[i] ?? "").trim();
+		if (cleaned.length > 0) {
+			nonEmptyPages.push({ unit: i + 1, text: cleaned });
+		}
+	}
+
+	if (nonEmptyPages.length === 0) {
+		return {
+			status: "skipped",
+			kind: "pdf",
+			reason: "PDF 未检测到可提取文本层（可能为扫描版），已跳过索引",
+		};
+	}
+
+	const { fullText, units } = joinIndexedUnits(nonEmptyPages);
+	const spans = splitSpanStructured(
+		fullText,
+		0,
+		fullText.length,
+		ctx.chunkSize,
+		ctx.chunkOverlap,
+	);
+
+	if (spans.length === 0) {
+		return {
+			status: "skipped",
+			kind: "pdf",
+			reason: "PDF 未检测到可提取文本层（可能为扫描版），已跳过索引",
+		};
+	}
+
+	const chunks: ExtractedChunk[] = spans.map((span, chunkIndex) => {
+		const content = fullText.slice(span.start, span.end).trim();
+		const { startUnit: pageStart, endUnit: pageEnd } = resolveUnitRange(
+			units,
+			span.start,
+			span.end,
+		);
+		return {
+			chunkIndex,
+			content,
+			tokenCount: estimateTokenCount(content),
+			locator: {
+				kind: "pdf",
+				pageStart,
+				pageEnd,
+				excerpt: buildExcerpt(content),
+			},
+		};
+	});
+
+	return {
+		status: "ok",
+		kind: "pdf",
+		chunks,
+	};
+}
+
+async function extractDocxDocument(
+	ctx: DocumentExtractorContext,
+): Promise<DocumentExtractionResult> {
+	if (ctx.buffer.length === 0) {
+		return {
+			status: "failed",
+			kind: "docx",
+			reason: "DOCX 文件为空或已损坏，无法解析",
+		};
+	}
+
+	let rawText: string;
+	try {
+		const result = await mammoth.extractRawText({ buffer: ctx.buffer });
+		rawText = sanitizeExtractedText(result.value ?? "");
+	} catch {
+		return {
+			status: "failed",
+			kind: "docx",
+			reason: "DOCX 文件损坏或格式无效，无法解析",
+		};
+	}
+
+	const paragraphs = rawText
+		.split(/\n{2,}/)
+		.map((part) => part.trim())
+		.filter((part) => part.length > 0);
+
+	if (paragraphs.length === 0) {
+		return {
+			status: "skipped",
+			kind: "docx",
+			reason: "DOCX 文档正文为空，已跳过索引",
+		};
+	}
+
+	const { fullText, units } = joinIndexedUnits(
+		paragraphs.map((text, index) => ({ unit: index + 1, text })),
+	);
+	const spans = splitSpanStructured(
+		fullText,
+		0,
+		fullText.length,
+		ctx.chunkSize,
+		ctx.chunkOverlap,
+	);
+
+	if (spans.length === 0) {
+		return {
+			status: "skipped",
+			kind: "docx",
+			reason: "DOCX 文档正文为空，已跳过索引",
+		};
+	}
+
+	const chunks: ExtractedChunk[] = spans.map((span, chunkIndex) => {
+		const content = fullText.slice(span.start, span.end).trim();
+		const { startUnit: paragraphStart, endUnit: paragraphEnd } =
+			resolveUnitRange(units, span.start, span.end);
+		return {
+			chunkIndex,
+			content,
+			tokenCount: estimateTokenCount(content),
+			locator: {
+				kind: "docx",
+				paragraphStart,
+				paragraphEnd,
+				excerpt: buildExcerpt(content),
+			},
+		};
+	});
+
+	return {
+		status: "ok",
+		kind: "docx",
+		chunks,
+	};
+}
+
 /**
- * 格式提取器注册表：工单 03 提供 markdown/text，工单 04 直接在此挂载 pdf/docx 实现。
+ * 格式提取器注册表：覆盖 markdown、text、pdf 与 docx 四类核心文档。
  */
 const DOCUMENT_EXTRACTORS: Partial<Record<AiDocumentKind, DocumentExtractor>> =
 	{
 		markdown: extractMarkdownDocument,
 		text: extractTextDocument,
+		pdf: extractPdfDocument,
+		docx: extractDocxDocument,
 	};
 
 export function registerDocumentExtractor(
 	kind: AiDocumentKind,
 	extractor: DocumentExtractor,
-): void {
+): () => void {
+	const previous = DOCUMENT_EXTRACTORS[kind];
 	DOCUMENT_EXTRACTORS[kind] = extractor;
+	return () => {
+		if (previous) {
+			DOCUMENT_EXTRACTORS[kind] = previous;
+		} else {
+			delete DOCUMENT_EXTRACTORS[kind];
+		}
+	};
 }
 
 export function hasDocumentExtractor(kind: AiDocumentKind | null): boolean {
@@ -767,7 +1025,9 @@ export async function extractDocument(input: {
 		});
 	} finally {
 		for (const filePath of tempFiles) {
-			await rm(filePath, { force: true }).catch(() => undefined);
+			await rm(filePath, { force: true, recursive: true }).catch(
+				() => undefined,
+			);
 		}
 	}
 }
