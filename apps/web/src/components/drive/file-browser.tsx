@@ -33,6 +33,7 @@ import {
 	LayoutGrid,
 	LayoutList,
 	Link2,
+	MessageSquareText,
 	Pencil,
 	RefreshCw,
 	Search,
@@ -46,6 +47,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
+import { useAiChat } from "@/components/ai/ai-chat-provider";
 import { useUploads } from "@/components/upload/upload-provider";
 import { api, dataUrl, errorMessage } from "@/lib/api";
 import type { FileNode } from "@/lib/api-types";
@@ -241,6 +243,8 @@ export function FileBrowser({
 	const router = useRouter();
 	const queryClient = useQueryClient();
 	const { openDialog, setDefaultTarget, enqueueSelection } = useUploads();
+	const { detailsNodeId, openDetailsDrawer, closeDetailsDrawer, askInScope } =
+		useAiChat();
 
 	const [view, setView] = useState<FileListView>("list");
 	const [sort, setSort] = useState<SortKey>(
@@ -267,7 +271,6 @@ export function FileBrowser({
 	>(null);
 	const [previewNode, setPreviewNode] = useState<FileNode | null>(null);
 	const [shareNode, setShareNode] = useState<FileNode | null>(null);
-	const [detailsId, setDetailsId] = useState<string | null>(null);
 	const [renameNode, setRenameNode] = useState<FileNode | null>(null);
 	const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
 	const [newFolderOpen, setNewFolderOpen] = useState(false);
@@ -729,8 +732,23 @@ export function FileBrowser({
 				id: "details",
 				label: "详情",
 				icon: Info,
-				onSelect: () => setDetailsId(node.id),
+				onSelect: () => openDetailsDrawer(node.id),
 			},
+			...(!multi
+				? [
+						{
+							id: "ai-ask-scope",
+							label: "在此范围提问",
+							icon: MessageSquareText,
+							onSelect: () =>
+								askInScope({
+									scopeType: node.type === "folder" ? "folder" : "file",
+									scopeNodeId: node.id,
+									scopeNodeName: node.name,
+								}),
+						} satisfies ContextMenuAction,
+					]
+				: []),
 			...(!multi && aiIndexEnabled && isAiIndexableFile(node)
 				? (() => {
 						const indexItem = aiIndexItems?.[node.id];
@@ -1221,13 +1239,13 @@ export function FileBrowser({
 				open={Boolean(shareNode)}
 			/>
 			<DetailsDrawer
-				nodeId={detailsId}
+				nodeId={detailsNodeId}
 				onOpenChange={(open) => {
 					if (!open) {
-						setDetailsId(null);
+						closeDetailsDrawer();
 					}
 				}}
-				open={Boolean(detailsId)}
+				open={Boolean(detailsNodeId)}
 			/>
 			<TextInputDialog
 				description="重命名只改变展示名，不会移动物理对象。"

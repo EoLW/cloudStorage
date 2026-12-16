@@ -11,7 +11,7 @@ import {
 	shareContentUrl,
 	shareDownloadUrl,
 } from "@/lib/api";
-import type { FileNode } from "@/lib/api-types";
+import type { AiChatCitation, AiChunkLocator, FileNode } from "@/lib/api-types";
 import { type FileKind, getFileKind, isTextLike } from "@/lib/file-kinds";
 
 import styles from "./preview-dialog.module.css";
@@ -57,14 +57,19 @@ export function PreviewDialog({
 	open,
 	onOpenChange,
 	source = { kind: "admin" },
+	citation = null,
+	locator = null,
 }: {
 	node: FileNode | null;
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	source?: PreviewSource;
+	citation?: AiChatCitation | null;
+	locator?: AiChunkLocator | null;
 }) {
 	const [state, setState] = useState<LoadState>({ status: "idle" });
 	const [imageError, setImageError] = useState(false);
+	const activeLocator = locator ?? citation?.locator ?? null;
 
 	const kind = node ? getFileKind(node) : "other";
 	const contentSrc = useMemo(() => {
@@ -180,7 +185,11 @@ export function PreviewDialog({
 	return (
 		<Modal.Backdrop isOpen={open} onOpenChange={onOpenChange}>
 			<Modal.Container size="cover">
-				<Modal.Dialog className={styles.dialog}>
+				<Modal.Dialog
+					className={styles.dialog}
+					data-citation-index={citation?.index}
+					data-locator-kind={activeLocator?.kind}
+				>
 					<header className={styles.header}>
 						<div className={styles.title}>
 							{node ? <FileKindIcon className="size-5" node={node} /> : null}

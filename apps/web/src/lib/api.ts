@@ -28,6 +28,10 @@ export function folderZipUrl(nodeId: string) {
 	return dataUrl(`/data/folders/${encodeURIComponent(nodeId)}/zip`);
 }
 
+export function aiChatStreamUrl() {
+	return dataUrl("/data/ai/chat/stream");
+}
+
 export function shareContentUrl(token: string, nodeId: string) {
 	return dataUrl(
 		`/data/shares/${encodeURIComponent(token)}/nodes/${encodeURIComponent(nodeId)}/content`,
