@@ -11,6 +11,7 @@ import {
 	CANCELLABLE_SYNC_STATUSES,
 	computeSyncCounts,
 	readSyncTask,
+	syncJobId,
 } from "./state";
 
 const QUEUE_UNAVAILABLE_ERROR = "后台任务队列不可用，请检查 Redis";
@@ -133,7 +134,7 @@ export async function start(
 		await deps.queue.enqueue(
 			"sync.run",
 			{ taskId },
-			{ jobId: `sync_${taskId}` },
+			{ jobId: syncJobId(taskId) },
 		);
 	} catch {
 		await markQueueUnavailable(deps, taskId);
@@ -196,7 +197,7 @@ export async function resume(
 		await deps.queue.enqueue(
 			"sync.run",
 			{ taskId: updated.id },
-			{ jobId: `sync_${updated.id}` },
+			{ jobId: syncJobId(updated.id) },
 		);
 	} catch {
 		await markQueueUnavailable(deps, updated.id);
@@ -290,7 +291,7 @@ export async function retryFailed(
 		await deps.queue.enqueue(
 			"sync.run",
 			{ taskId: updated.id },
-			{ jobId: `sync_${updated.id}` },
+			{ jobId: syncJobId(updated.id) },
 		);
 	} catch {
 		await markQueueUnavailable(deps, updated.id);

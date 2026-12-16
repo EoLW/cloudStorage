@@ -17,6 +17,11 @@ export function isActiveSyncStatus(status: string): boolean {
 	return status === "queued" || status === "running";
 }
 
+/** 同步任务队列 jobId 规则：创建、恢复与失败重试统一为 sync_<taskId>。 */
+export function syncJobId(taskId: string): string {
+	return `sync_${taskId}`;
+}
+
 export async function readSyncTask(
 	db: Pick<Database, "select">,
 	taskId: string,

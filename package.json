@@ -74,6 +74,7 @@
 		"@types/pg": "^8.23.1",
 		"@types/unzipper": "^0.10.11",
 		"archiver": "^8.0.0",
+		"fast-check": "^4.11.0",
 		"pg": "^8.23.1",
 		"sharp": "^0.35.6",
 		"turbo": "^2.11.11",
