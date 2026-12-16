@@ -89,7 +89,7 @@
         "clsx": "^2.1.1",
         "idb-keyval": "^6.3.0",
         "lucide-react": "catalog:",
-        "mammoth": "^1.13.0",
+        "mammoth": "catalog:",
         "next": "^16.4.6",
         "next-themes": "catalog:",
         "react": "catalog:",
@@ -127,8 +127,10 @@
         "@orpc/server": "catalog:",
         "@orpc/zod": "catalog:",
         "archiver": "^8.0.0",
+        "mammoth": "catalog:",
         "mime-types": "^3.0.2",
         "sharp": "^0.35.6",
+        "unpdf": "catalog:",
         "unzipper": "^0.12.5",
         "zod": "catalog:",
       },
@@ -225,12 +227,14 @@
     "better-auth": "1.7.29",
     "drizzle-orm": "1.0.0-rc.6",
     "lucide-react": "^1.72.0",
+    "mammoth": "^1.13.0",
     "next-themes": "^0.4.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "sonner": "^2.0.8",
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3",
+    "unpdf": "^3.1.0",
     "varlock": "1.25.0",
     "zod": "^4.6.7",
   },
@@ -1488,6 +1492,8 @@
     "unist-util-visit-parents": ["unist-util-visit-parents@6.1.0", "https://registry.npmmirror.com/unist-util-visit-parents/-/unist-util-visit-parents-6.1.0.tgz", { "dependencies": { "@types/unist": "^3.0.0", "unist-util-is": "^6.0.0" } }, "sha512-vKXxz6O38sKDj1mtx/k2cWvkkFBuYGx6uGrlzBkVeWCRF/F8sdI0j3Wbkz/5rVNRRuVc8UrgRdbCxNhmYXgP3w=="],
 
     "universalify": ["universalify@2.0.1", "https://registry.npmmirror.com/universalify/-/universalify-2.0.1.tgz", {}, "sha512-gptHNQghINnc/vTGIk0SOFGFNXw7JVrlRUtConJRlvaw6DuX0wO5Jeko9sWrMBhh+PsYAZ7oXAiOnf/UKogyiw=="],
+
+    "unpdf": ["unpdf@3.1.0", "https://registry.npmmirror.com/unpdf/-/unpdf-3.1.0.tgz", { "peerDependencies": { "@napi-rs/canvas": "^0.1.69 || ^1.0.0", "pdfjs-dist": "*" }, "optionalPeers": ["@napi-rs/canvas", "pdfjs-dist"] }, "sha512-QR8UEfSvfKoj6dJ94p9Ao91ozcyGQlUHwYs3/ev0fYXW++WMBo7KFQYQ9VAvnDzbx+WHeaf/ZsacUaUqnWfhYg=="],
 
     "unzipper": ["unzipper@0.12.5", "https://registry.npmmirror.com/unzipper/-/unzipper-0.12.5.tgz", { "dependencies": { "bluebird": "~3.7.2", "duplexer2": "~0.1.4", "fs-extra": "11.3.1", "graceful-fs": "^4.2.2", "node-int64": "^0.4.0" } }, "sha512-tXYOi9R57Uj/2Z25SOs5RRSzq886MBQj2gY8dPL+xl/kv6s6SvByoKfAtvfVeEuhntWDgjd2o9p2lb4TVPAz0A=="],
 

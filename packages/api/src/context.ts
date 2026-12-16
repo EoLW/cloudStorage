@@ -22,6 +22,8 @@ export type StorageService = {
 	removeThumbnail(nodeId: string): Promise<void>;
 };
 
+export type AiQueueJobName = "ai.index" | "ai.reindex" | `ai.${string}`;
+
 export type QueueJobName =
 	| "mail.send"
 	| "archive.zip"
@@ -30,7 +32,8 @@ export type QueueJobName =
 	| "thumbnail.generate"
 	| "cleanup.trash"
 	| "cleanup.audit"
-	| "cleanup.uploads";
+	| "cleanup.uploads"
+	| AiQueueJobName;
 
 export type QueuePort = {
 	enqueue(

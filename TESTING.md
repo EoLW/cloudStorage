@@ -10,13 +10,13 @@
 
 ## 测试栈
 
-| 组件       | 要求                                                                                             |
-| ---------- | ------------------------------------------------------------------------------------------------ |
-| Bun        | `1.4.5`（见 `packageManager` 与 `bun.lock`），依赖统一用 `bun install`                           |
-| Node       | 本机验收基线为 `26`；[README.md](./README.md) 写明生产推荐 `>= 22 LTS`，`doctor` 检查下限        |
-| PostgreSQL | 默认 `127.0.0.1:5432`，数据库 `cloudstorage`，本机由 Docker 容器 `pg-dev` 提供                   |
-| Redis      | 默认 `127.0.0.1:6379`，本机由 Docker 容器 `redis-dev` 提供                                       |
-| 根 `.env`  | 由安装流程生成，包含 `DATABASE_URL`、`REDIS_URL`、`BETTER_AUTH_SECRET`、`STORAGE_ENCRYPTION_KEY` |
+| 组件       | 要求                                                                                                                                                                         |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bun        | `1.4.5`（见 `packageManager` 与 `bun.lock`），依赖统一用 `bun install`                                                                                                       |
+| Node       | 本机验收基线为 `26`；[README.md](./README.md) 写明生产推荐 `>= 22 LTS`，`doctor` 检查下限                                                                                    |
+| PostgreSQL | 默认 `127.0.0.1:5432`，数据库 `cloudstorage`，须具备 `pgvector >= 0.7.0`（`vector`）与 `pg_trgm` 扩展；本机 Docker 建议使用 `pgvector/pgvector:pg17` 镜像（容器名 `pg-dev`） |
+| Redis      | 默认 `127.0.0.1:6379`，本机由 Docker 容器 `redis-dev` 提供                                                                                                                   |
+| 根 `.env`  | 由安装流程生成，包含 `DATABASE_URL`、`REDIS_URL`、`BETTER_AUTH_SECRET`、`STORAGE_ENCRYPTION_KEY`                                                                             |
 
 「产品不使用 Docker」是既有架构决策（ADR-0007、ADR-0012）；上面的 `pg-dev` / `redis-dev` 只用于本机开发与测试基建，
 不属于交付物。产品本身始终是 Web、API、Worker 三个 Node.js 进程。

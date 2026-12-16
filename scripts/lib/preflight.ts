@@ -33,10 +33,23 @@ export interface MigrationState {
 	detail: string;
 }
 
+export interface PostgresExtensionRow {
+	name: string;
+	default_version: string | null;
+	installed_version: string | null;
+}
+
+export interface PostgresExtensionsState {
+	ok: boolean;
+	detail: string;
+	problems: PreflightProblem[];
+}
+
 export interface DatabaseInspection {
 	ok: boolean;
 	detail: string;
 	problems: PreflightProblem[];
+	extensions: PostgresExtensionsState;
 	migrations: MigrationState;
 }
 
@@ -197,6 +210,136 @@ function emptyMigrationState(problems: PreflightProblem[]): MigrationState {
 	};
 }
 
+function emptyExtensionsState(fix: string): PostgresExtensionsState {
+	return {
+		ok: false,
+		detail: "数据库不可用，无法检查 PostgreSQL 扩展",
+		problems: [
+			{
+				code: "PG_EXTENSIONS_UNKNOWN",
+				message: "数据库不可用，无法检查 PostgreSQL 扩展（vector / pg_trgm）",
+				fix,
+			},
+		],
+	};
+}
+
+const MIN_PGVECTOR_VERSION = [0, 7, 0] as const;
+const PGVECTOR_INSTALL_FIX =
+	"安装 pgvector >= 0.7.0 与 pg_trgm（Ubuntu/Debian：sudo apt install postgresql-16-pgvector postgresql-contrib；本机 Docker 改用镜像 pgvector/pgvector:pg17）";
+
+function parseExtVersion(raw: string): number[] {
+	return raw
+		.trim()
+		.replace(/^v/i, "")
+		.split(/[.+-]/)
+		.map((part) => Number.parseInt(part, 10))
+		.filter((value) => Number.isFinite(value));
+}
+
+function extVersionAtLeast(
+	version: string,
+	minimum: readonly number[],
+): boolean {
+	const parts = parseExtVersion(version);
+	if (parts.length === 0) return false;
+	for (let index = 0; index < minimum.length; index += 1) {
+		const current = parts[index] ?? 0;
+		const expected = minimum[index] ?? 0;
+		if (current > expected) return true;
+		if (current < expected) return false;
+	}
+	return true;
+}
+
+/** 评估 PostgreSQL pg_available_extensions 查询结果是否满足 vector >= 0.7.0 与 pg_trgm。 */
+export function evaluatePostgresExtensions(
+	rows: readonly PostgresExtensionRow[],
+): PostgresExtensionsState {
+	const byName = new Map(rows.map((row) => [row.name, row]));
+	const problems: PreflightProblem[] = [];
+	const parts: string[] = [];
+
+	const vectorRow = byName.get("vector");
+	if (!vectorRow) {
+		problems.push({
+			code: "PG_EXTENSION_VECTOR_MISSING",
+			message: "PostgreSQL 缺少必需扩展 vector（pgvector >= 0.7.0）",
+			fix: PGVECTOR_INSTALL_FIX,
+		});
+		parts.push("缺少 vector");
+	} else {
+		const effectiveVersion =
+			vectorRow.installed_version ?? vectorRow.default_version ?? "";
+		if (
+			!effectiveVersion ||
+			!extVersionAtLeast(effectiveVersion, MIN_PGVECTOR_VERSION)
+		) {
+			const canUpgradeInDb =
+				Boolean(vectorRow.installed_version) &&
+				Boolean(vectorRow.default_version) &&
+				extVersionAtLeast(
+					vectorRow.default_version ?? "",
+					MIN_PGVECTOR_VERSION,
+				);
+			problems.push({
+				code: "PG_EXTENSION_VECTOR_OUTDATED",
+				message: `PostgreSQL vector 扩展版本过低（当前 ${effectiveVersion || "未知"}，要求 >= 0.7.0）`,
+				fix: canUpgradeInDb
+					? "在目标数据库执行：ALTER EXTENSION vector UPDATE;（升级至 >= 0.7.0）"
+					: `升级 pgvector 至 >= 0.7.0：${PGVECTOR_INSTALL_FIX}`,
+			});
+			parts.push(`vector ${effectiveVersion || "未知"}（需 >= 0.7.0）`);
+		} else {
+			const statusLabel = vectorRow.installed_version ? "已启用" : "可用";
+			parts.push(`vector ${effectiveVersion}（${statusLabel}）`);
+		}
+	}
+
+	const trgmRow = byName.get("pg_trgm");
+	if (!trgmRow) {
+		problems.push({
+			code: "PG_EXTENSION_TRGM_MISSING",
+			message: "PostgreSQL 缺少必需扩展 pg_trgm",
+			fix: "安装 PostgreSQL contrib 扩展包（如 sudo apt install postgresql-contrib），以提供 pg_trgm 扩展",
+		});
+		parts.push("缺少 pg_trgm");
+	} else {
+		const version = trgmRow.installed_version ?? trgmRow.default_version ?? "";
+		const statusLabel = trgmRow.installed_version ? "已启用" : "可用";
+		parts.push(`pg_trgm ${version || "未知"}（${statusLabel}）`);
+	}
+
+	return {
+		ok: problems.length === 0,
+		detail: parts.join("；"),
+		problems,
+	};
+}
+
+async function inspectPostgresExtensions(
+	client: Client,
+): Promise<PostgresExtensionsState> {
+	try {
+		const result = await client.query<PostgresExtensionRow>(
+			"select name, default_version, installed_version from pg_available_extensions where name in ('vector', 'pg_trgm') order by name",
+		);
+		return evaluatePostgresExtensions(result.rows);
+	} catch (error) {
+		return {
+			ok: false,
+			detail: `无法查询 PostgreSQL 扩展：${firstLine(error)}`,
+			problems: [
+				{
+					code: "PG_EXTENSIONS_CHECK_FAILED",
+					message: `无法查询 PostgreSQL 扩展：${firstLine(error)}`,
+					fix: PGVECTOR_INSTALL_FIX,
+				},
+			],
+		};
+	}
+}
+
 interface LocalMigration {
 	name: string;
 	hash: string;
@@ -350,6 +493,7 @@ export async function inspectDatabase(
 			ok: false,
 			detail: problem.message,
 			problems: [problem],
+			extensions: emptyExtensionsState(problem.fix),
 			migrations: emptyMigrationState(migrationBlockedProblems(problem.fix)),
 		};
 	}
@@ -368,6 +512,7 @@ export async function inspectDatabase(
 			ok: false,
 			detail: problem.message,
 			problems: [problem],
+			extensions: emptyExtensionsState(problem.fix),
 			migrations: emptyMigrationState(migrationBlockedProblems(problem.fix)),
 		};
 	}
@@ -378,11 +523,15 @@ export async function inspectDatabase(
 			.slice(0, 2)
 			.join(" ");
 		const endpoint = databaseEndpoint(connectionString);
-		const migrations = await inspectMigrations(client, root);
+		const [extensions, migrations] = await Promise.all([
+			inspectPostgresExtensions(client),
+			inspectMigrations(client, root),
+		]);
 		return {
 			ok: true,
 			detail: `${version || "PostgreSQL"}，数据库 ${endpoint.database}`,
 			problems: [],
+			extensions,
 			migrations,
 		};
 	} catch (error) {
@@ -395,6 +544,7 @@ export async function inspectDatabase(
 			ok: false,
 			detail: problem.message,
 			problems: [problem],
+			extensions: emptyExtensionsState(problem.fix),
 			migrations: emptyMigrationState(migrationBlockedProblems(problem.fix)),
 		};
 	} finally {

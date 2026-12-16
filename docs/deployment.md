@@ -4,11 +4,11 @@
 
 ## 架构概览
 
-| PM2 进程名            | 入口文件                              | 默认端口                  | 职责                                                                          |
-| --------------------- | ------------------------------------- | ------------------------- | ----------------------------------------------------------------------------- |
-| `cloudstorage-web`    | `apps/web/scripts/run-next.mjs start` | `WEB_PORT`（默认 `3001`） | Next.js 管理中心、公开分享页、内置 `/api/*` 兜底转发                          |
-| `cloudstorage-server` | `apps/server/dist/index.mjs`          | `PORT`（默认 `3000`）     | Hono HTTP 服务：`/rpc/*`、`/data/*`、`/webdav/*`、`/health`、`/api-reference` |
-| `cloudstorage-worker` | `apps/server/dist/worker.mjs`         | 无监听端口                | BullMQ 后台队列：邮件验证码、缩略图、ZIP 打包/解压、同步任务、清理            |
+| PM2 进程名            | 入口文件                              | 默认端口                  | 职责                                                                                                                     |
+| --------------------- | ------------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `cloudstorage-web`    | `apps/web/scripts/run-next.mjs start` | `WEB_PORT`（默认 `3001`） | Next.js 管理中心、公开分享页、内置 `/api/*` 兜底转发                                                                     |
+| `cloudstorage-server` | `apps/server/dist/index.mjs`          | `PORT`（默认 `3000`）     | Hono HTTP 服务：`/rpc/*`、`/data/*`、`/webdav/*`、`/health`、`/api-reference`                                            |
+| `cloudstorage-worker` | `apps/server/dist/worker.mjs`         | 无监听端口                | BullMQ 双队列后台任务：主队列（邮件验证码、缩略图、ZIP 打包/解压、同步任务、清理）与独立低并发 AI 队列 `cloudstorage-ai` |
 
 > 三个进程均为单实例 `fork` 模式（`instances: 1`）。本地 **存储连接** 读写的是**服务端所在主机**的磁盘（默认 `<项目根目录>/storage` 或服务端 `.env` 中的 `STORAGE_ROOT`，而非访问云盘的客户端电脑本地磁盘），因此不进行多节点横向扩展或 PM2 `cluster` 多实例部署。
 
@@ -17,7 +17,10 @@
 - **Bun**：`1.4.5`（最低 `>= 1.3`，用于依赖安装、构建与运维命令）
 - **Node.js**：推荐 `>= 22 LTS`（`>= 22.18`）
   - 说明：`bun run setup -- install` 环境检查下限为 Node.js `>= 20`，但生产运行依赖 `varlock`（要求 `>= 22.3.0`）以及 `worker.mjs` 中的 `import.meta.main`（需 Node.js `>= 22.18`），因此生产节点请使用 Node.js `22 LTS` 及以上版本。
-- **PostgreSQL**：已启动且具备可连接的数据库（默认库名 `cloudstorage`）
+- **PostgreSQL**：已启动且具备可连接的数据库（默认库名 `cloudstorage`），且数据库主机必须已安装 **`pgvector >= 0.7.0`**（`vector` 扩展）与 **`pg_trgm`** 扩展（对齐 [ADR-0012](./adr/0012-single-node-deployment-for-v1.md) 补充要求与 [ADR-0019](./adr/0019-ai-rag-in-postgres-and-isolated-queue.md)）。
+  - Ubuntu / Debian（以 PostgreSQL 16 为例）：`sudo apt install postgresql-16-pgvector postgresql-contrib`
+  - 升级既有库内旧版扩展：`ALTER EXTENSION vector UPDATE;`
+  - 未启用 AI 功能时保持零外发请求与零常驻向量索引内存。
 - **Redis**：已启动（用于后台队列、上传租约、限流与 WebDAV 锁）
 - **PM2**：需运维人员预先全局安装（`install` 命令不会自动安装 PM2）
 
