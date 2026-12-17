@@ -1,5 +1,3 @@
-import { once } from "node:events";
-import { resolve } from "node:path";
 import {
 	AI_CONFIG_SETTING_KEY,
 	AI_EMBEDDING_COLUMN_DIMENSIONS,
@@ -7,13 +5,11 @@ import {
 	DEFAULT_AI_CONFIG_STORED,
 } from "@cloudstorage/api/ai";
 import { getDefaultConnection } from "@cloudstorage/api/lib/nodes";
-import { createAuth } from "@cloudstorage/auth";
 import {
 	aiDocumentChunks,
 	aiDocumentIndexes,
 	appSettings,
 	auditLogs,
-	createDb,
 	driveNodes,
 	eq,
 	mcpCredentials,
@@ -21,29 +17,15 @@ import {
 	user,
 } from "@cloudstorage/db";
 import { sha256Hex } from "@cloudstorage/storage";
-import { serve } from "@hono/node-server";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
-import { resolveEnv } from "../../../scripts/lib/env";
 import { createApp } from "../src/app";
-import type { Services } from "../src/services";
 import {
-	createMemoryQueuePort,
-	createMemoryStorageService,
-} from "./helpers/memory-ports";
+	createMcpTestServices,
+	type McpTestServer,
+	startMcpTestServer,
+} from "./helpers/mcp-harness";
 
-const env = {
-	DATABASE_URL:
-		resolveEnv(resolve(import.meta.dirname, "../../..")).DATABASE_URL ?? "",
-	NODE_ENV: "test",
-	CORS_ORIGIN: "https://client.example",
-	COOKIE_SECURE: "auto",
-	BETTER_AUTH_SECRET: "mcp-test-auth-secret-example-0123456789abcdef",
-	STORAGE_ENCRYPTION_KEY: "mcp-test-storage-key-0123456789abcdef",
-} as Services["env"];
-const db = createDb(env);
-const ai = createAiModule({ db, encryptionKey: env.STORAGE_ENCRYPTION_KEY });
 const owner = `search_${crypto.randomUUID().slice(0, 8)}`;
 const model = `model-${owner}`;
 const config = {
@@ -57,13 +39,25 @@ const config = {
 };
 const requests: string[] = [];
 let duringEmbedding: (() => Promise<Response | undefined>) | undefined;
-let deps: Services;
 const vector = (axis: number) =>
 	Array.from({ length: AI_EMBEDDING_COLUMN_DIMENSIONS }, (_, i) =>
 		Number(i === axis),
 	);
-let server: ReturnType<typeof serve>;
-let endpoint: URL;
+const deps = createMcpTestServices({
+	async aiFetch(input, init) {
+		requests.push(String(input));
+		const response = await duringEmbedding?.();
+		if (response) return response;
+		const body = JSON.parse(String(init?.body));
+		return Response.json({
+			model: body.model,
+			data: [{ index: 0, embedding: vector(0) }],
+		});
+	},
+});
+const { db, env } = deps;
+const ai = createAiModule({ db, encryptionKey: env.STORAGE_ENCRYPTION_KEY });
+let server: McpTestServer;
 let previous: typeof appSettings.$inferSelect | undefined;
 let root: string;
 let client: Client;
@@ -87,35 +81,7 @@ beforeAll(async () => {
 			type: "local",
 			isDefault: true,
 		});
-	deps = {
-		env,
-		db,
-		auth: createAuth(env, db),
-		storage: createMemoryStorageService(),
-		queue: createMemoryQueuePort(),
-		redis: null,
-		redisClient: null,
-		queueConnection: null as unknown as Services["queueConnection"],
-		mailer: {} as Services["mailer"],
-		async close() {},
-		async aiFetch(input, init) {
-			requests.push(String(input));
-			const response = await duringEmbedding?.();
-			if (response) return response;
-			const body = JSON.parse(String(init?.body));
-			return Response.json({
-				model: body.model,
-				data: [{ index: 0, embedding: vector(0) }],
-			});
-		},
-	};
-	const app = createApp(deps);
-	server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
-	await once(server, "listening");
-	const address = server.address();
-	if (!address || typeof address === "string")
-		throw new Error("无法启动 MCP 测试服务");
-	endpoint = new URL(`http://127.0.0.1:${address.port}/mcp`);
+	server = await startMcpTestServer(createApp(deps).fetch);
 });
 
 async function node(
@@ -180,34 +146,25 @@ beforeEach(async () => {
 		scopedToRoot: true,
 		rootNodeId: root,
 	});
-	await connect();
+	client = await server.connect(token);
 });
 
-async function connect() {
-	client = new Client({ name: "search-test", version: "1.0" });
-	await client.connect(
-		new StreamableHTTPClientTransport(endpoint, {
-			requestInit: { headers: { Authorization: `Bearer ${token}` } },
-		}),
-	);
-}
-
 afterEach(async () => {
-	await client.close();
+	await client?.close();
 	await db.delete(mcpCredentials).where(eq(mcpCredentials.userId, owner));
 	await db.delete(auditLogs).where(eq(auditLogs.actorId, owner));
 	await db.delete(driveNodes).where(eq(driveNodes.createdById, owner));
 });
 
 afterAll(async () => {
-	server?.close();
+	await server?.close();
 	await db
 		.delete(appSettings)
 		.where(eq(appSettings.key, AI_CONFIG_SETTING_KEY));
 	if (previous) await db.insert(appSettings).values(previous);
 	await db.delete(storageConnections).where(eq(storageConnections.id, owner));
 	await db.delete(user).where(eq(user.id, owner));
-	await db.$client.end();
+	await deps.close();
 });
 
 function search(args: Record<string, unknown> = {}) {
@@ -343,7 +300,7 @@ it.each([
 		await db.insert(appSettings).values({ key: AI_CONFIG_SETTING_KEY, value });
 		await document(root, "文档.txt", "quartz 内容");
 		await client.close();
-		await connect();
+		client = await server.connect(token);
 		await client.ping();
 		expect((await client.listTools()).tools.map((tool) => tool.name)).toContain(
 			"semantic_search",
