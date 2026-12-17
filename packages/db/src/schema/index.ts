@@ -1,6 +1,7 @@
 export {
 	and,
 	asc,
+	cosineDistance,
 	count,
 	desc,
 	eq,
@@ -17,5 +18,6 @@ export {
 	or,
 	sql,
 } from "drizzle-orm";
+export * from "./ai";
 export * from "./auth";
 export * from "./drive";

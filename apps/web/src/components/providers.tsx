@@ -39,7 +39,7 @@ export default function Providers({
 			>
 				<QueryClientProvider client={queryClient}>
 					<SessionProvider>{children}</SessionProvider>
-					<ReactQueryDevtools />
+					<ReactQueryDevtools buttonPosition="bottom-left" />
 				</QueryClientProvider>
 				<Toaster richColors position="top-center" />
 			</ThemeProvider>

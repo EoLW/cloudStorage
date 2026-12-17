@@ -27,7 +27,7 @@
 
 - **Bun**：`1.4.5`（最低 `>= 1.3`）
 - **Node.js**：推荐 `>= 22 LTS`（`>= 22.18`，生产运行依赖 `varlock` 与 Worker `import.meta.main`；安装器检查下限为 `>= 20`）
-- **PostgreSQL**（默认数据库 `cloudstorage`）
+- **PostgreSQL**（默认数据库 `cloudstorage`；须已安装 `pgvector >= 0.7.0` 与 `pg_trgm` 扩展，参见 [ADR-0019](./docs/adr/0019-ai-rag-in-postgres-and-isolated-queue.md)）
 - **Redis**
 - **PM2**（生产环境后台进程守护：`npm install -g pm2`）
 

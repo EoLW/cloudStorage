@@ -69,6 +69,7 @@ const SEGMENTS = [
 	"08-domain-free-proxy",
 	"09-otp-flows",
 	"10-upload-recovery",
+	"11-ai-rag",
 ];
 
 function actualSpecSegments(): string[] {
@@ -264,6 +265,21 @@ describe("映射分支", () => {
 			segments: ["07-admin-storage"],
 		},
 		{
+			name: "AI 私有文档问答（RAG）",
+			paths: [
+				"packages/api/src/ai/chat.ts",
+				"packages/api/src/routers/ai.ts",
+				"packages/db/src/schema/ai.ts",
+				"apps/web/src/components/ai/ai-chat-drawer.tsx",
+				"apps/web/src/components/admin/ai-config-view.tsx",
+				"apps/web/src/app/(drive)/admin/ai/page.tsx",
+				"apps/web/src/components/drive/ai-index-badge.tsx",
+				"apps/web/src/lib/ai-chat-sse.ts",
+				"apps/web/src/lib/preview-citation.ts",
+			],
+			segments: ["11-ai-rag"],
+		},
+		{
 			name: "管理页、SMTP、审计与邀请",
 			paths: [
 				"packages/api/src/routers/admin.ts",
@@ -365,6 +381,7 @@ describe("映射分支", () => {
 			"packages/storage/src/s3.ts",
 			"packages/api/src/routers/files.ts",
 			"apps/server/src/data-plane.ts",
+			"packages/api/src/routers/ai.ts",
 		]);
 		expect(json.mode).toBe("all");
 		expect(json.segments).toHaveLength(SEGMENTS.length);

@@ -224,12 +224,56 @@ function collectRequiredExternals(): string[] {
 }
 
 const requiredExternals = collectRequiredExternals();
+const REQUIRED_SERVER_RUNTIME_EXTERNALS = [
+	"sharp",
+	"archiver",
+	"unzipper",
+	"unpdf",
+	"mammoth",
+] as const;
+const SERVER_MANIFEST_DECLARED_EXTERNALS = ["unpdf", "mammoth"] as const;
 const segmentArbitrary = fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 const subpathArbitrary = fc.array(segmentArbitrary, { maxLength: 4 });
 
 describe("服务端构建依赖外部化属性", () => {
 	it("依赖图中包含平台相关依赖，避免属性空转", () => {
 		expect(requiredExternals).toContain("sharp");
+	});
+
+	it("服务端运行时原生与动态解析依赖（含 unpdf/mammoth/sharp/archiver/unzipper）及其任意子路径均在 neverBundle 且不被打包", () => {
+		fc.assert(
+			fc.property(
+				fc.constantFrom(...REQUIRED_SERVER_RUNTIME_EXTERNALS),
+				subpathArbitrary,
+				(packageName, subpath) => {
+					const specifier = [packageName, ...subpath].join("/");
+					expect(
+						matchesNeverBundle(specifier),
+						`${specifier} 必须命中 tsdown.config.ts 的 neverBundle`,
+					).toBe(true);
+					expect(
+						isBundled(specifier),
+						`${specifier} 不应被打包进服务端产物`,
+					).toBe(false);
+				},
+			),
+			{ numRuns: 200 },
+		);
+	});
+
+	it("PDF/DOCX 动态解析依赖（unpdf/mammoth）必须在 apps/server/package.json 显式声明（兼容 Bun isolated linker）", () => {
+		fc.assert(
+			fc.property(
+				fc.constantFrom(...SERVER_MANIFEST_DECLARED_EXTERNALS),
+				(packageName) => {
+					expect(
+						serverDependencies.has(packageName),
+						`${packageName} 必须在 apps/server/package.json 显式声明`,
+					).toBe(true);
+				},
+			),
+			{ numRuns: 100 },
+		);
 	});
 
 	it("平台相关依赖及其任意子路径都不会被打进服务端产物", () => {

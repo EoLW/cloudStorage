@@ -1,0 +1,599 @@
+{
+	"type": "diff",
+	"version": "10",
+	"dialect": "postgres",
+	"id": "e6789085-4c17-4a47-ae6f-fdbed3eac4ac",
+	"prevIds": ["a6dcdbbe-d3ac-43e7-b1b8-ad3dcd4a0140"],
+	"footprints": [
+		{
+			"statementType": "create_table",
+			"statementTarget": ["table", "public", "ai_chat_messages"],
+			"writes": [
+				"s|tbl|public.ai_chat_messages",
+				"n|tbl|public.ai_chat_messages",
+				"e|tbl|public.ai_chat_messages",
+				"n|rel|public.ai_chat_messages",
+				"n|type|public.ai_chat_messages",
+				"n|rel|public.ai_chat_messages_pkey"
+			],
+			"reads": ["n|sch|public"]
+		},
+		{
+			"statementType": "create_table",
+			"statementTarget": ["table", "public", "ai_chat_sessions"],
+			"writes": [
+				"s|tbl|public.ai_chat_sessions",
+				"n|tbl|public.ai_chat_sessions",
+				"e|tbl|public.ai_chat_sessions",
+				"n|rel|public.ai_chat_sessions",
+				"n|type|public.ai_chat_sessions",
+				"n|rel|public.ai_chat_sessions_pkey"
+			],
+			"reads": ["n|sch|public"]
+		},
+		{
+			"statementType": "create_index",
+			"statementTarget": [
+				"index",
+				"public",
+				"ai_chat_messages",
+				"ai_chat_messages_session_created_idx"
+			],
+			"writes": [
+				"s|idx|public.ai_chat_messages_session_created_idx",
+				"n|idx|public.ai_chat_messages_session_created_idx",
+				"e|idx|public.ai_chat_messages_session_created_idx",
+				"n|rel|public.ai_chat_messages_session_created_idx"
+			],
+			"reads": [
+				"n|tbl|public.ai_chat_messages",
+				"n|sch|public",
+				"n|col|public.ai_chat_messages.session_id",
+				"n|col|public.ai_chat_messages.created_at"
+			]
+		},
+		{
+			"statementType": "create_index",
+			"statementTarget": [
+				"index",
+				"public",
+				"ai_chat_sessions",
+				"ai_chat_sessions_user_updated_idx"
+			],
+			"writes": [
+				"s|idx|public.ai_chat_sessions_user_updated_idx",
+				"n|idx|public.ai_chat_sessions_user_updated_idx",
+				"e|idx|public.ai_chat_sessions_user_updated_idx",
+				"n|rel|public.ai_chat_sessions_user_updated_idx"
+			],
+			"reads": [
+				"n|tbl|public.ai_chat_sessions",
+				"n|sch|public",
+				"n|col|public.ai_chat_sessions.user_id",
+				"n|col|public.ai_chat_sessions.updated_at"
+			]
+		},
+		{
+			"statementType": "create_index",
+			"statementTarget": [
+				"index",
+				"public",
+				"ai_chat_sessions",
+				"ai_chat_sessions_scope_node_idx"
+			],
+			"writes": [
+				"s|idx|public.ai_chat_sessions_scope_node_idx",
+				"n|idx|public.ai_chat_sessions_scope_node_idx",
+				"e|idx|public.ai_chat_sessions_scope_node_idx",
+				"n|rel|public.ai_chat_sessions_scope_node_idx"
+			],
+			"reads": [
+				"n|tbl|public.ai_chat_sessions",
+				"n|sch|public",
+				"n|col|public.ai_chat_sessions.scope_node_id"
+			]
+		},
+		{
+			"statementType": "create_fk",
+			"statementTarget": ["table", "public", "ai_chat_messages"],
+			"writes": [
+				"s|fk|public.ai_chat_messages.ai_chat_messages_session_id_ai_chat_sessions_id_fkey",
+				"n|fk|public.ai_chat_messages.ai_chat_messages_session_id_ai_chat_sessions_id_fkey",
+				"e|fk|public.ai_chat_messages.ai_chat_messages_session_id_ai_chat_sessions_id_fkey",
+				"n|con|public.ai_chat_messages.ai_chat_messages_session_id_ai_chat_sessions_id_fkey"
+			],
+			"reads": [
+				"n|tbl|public.ai_chat_messages",
+				"n|sch|public",
+				"n|tbl|public.ai_chat_sessions",
+				"n|sch|public",
+				"n|col|public.ai_chat_messages.session_id",
+				"n|col|public.ai_chat_sessions.id",
+				"e|uniqueness|public.ai_chat_sessions.id"
+			]
+		},
+		{
+			"statementType": "create_fk",
+			"statementTarget": ["table", "public", "ai_chat_sessions"],
+			"writes": [
+				"s|fk|public.ai_chat_sessions.ai_chat_sessions_user_id_user_id_fkey",
+				"n|fk|public.ai_chat_sessions.ai_chat_sessions_user_id_user_id_fkey",
+				"e|fk|public.ai_chat_sessions.ai_chat_sessions_user_id_user_id_fkey",
+				"n|con|public.ai_chat_sessions.ai_chat_sessions_user_id_user_id_fkey"
+			],
+			"reads": [
+				"n|tbl|public.ai_chat_sessions",
+				"n|sch|public",
+				"n|tbl|public.user",
+				"n|sch|public",
+				"n|col|public.ai_chat_sessions.user_id",
+				"n|col|public.user.id",
+				"e|uniqueness|public.user.id"
+			]
+		},
+		{
+			"statementType": "create_fk",
+			"statementTarget": ["table", "public", "ai_chat_sessions"],
+			"writes": [
+				"s|fk|public.ai_chat_sessions.ai_chat_sessions_scope_node_id_drive_nodes_id_fkey",
+				"n|fk|public.ai_chat_sessions.ai_chat_sessions_scope_node_id_drive_nodes_id_fkey",
+				"e|fk|public.ai_chat_sessions.ai_chat_sessions_scope_node_id_drive_nodes_id_fkey",
+				"n|con|public.ai_chat_sessions.ai_chat_sessions_scope_node_id_drive_nodes_id_fkey"
+			],
+			"reads": [
+				"n|tbl|public.ai_chat_sessions",
+				"n|sch|public",
+				"n|tbl|public.drive_nodes",
+				"n|sch|public",
+				"n|col|public.ai_chat_sessions.scope_node_id",
+				"n|col|public.drive_nodes.id",
+				"e|uniqueness|public.drive_nodes.id"
+			]
+		}
+	],
+	"deltas": [
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"name": "ai_chat_messages",
+				"isRlsEnabled": false,
+				"entityType": "tables"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"name": "ai_chat_sessions",
+				"isRlsEnabled": false,
+				"entityType": "tables"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_messages",
+				"name": "id",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_messages",
+				"name": "session_id",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_messages",
+				"name": "role",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_messages",
+				"name": "status",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": "'completed'",
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_messages",
+				"name": "content",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_messages",
+				"name": "citations",
+				"type": "jsonb",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": "'[]'",
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_messages",
+				"name": "model",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": false,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_messages",
+				"name": "usage",
+				"type": "jsonb",
+				"typeSchema": null,
+				"notNull": false,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_messages",
+				"name": "created_at",
+				"type": "timestamp with time zone",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": "now()",
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_sessions",
+				"name": "id",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_sessions",
+				"name": "user_id",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_sessions",
+				"name": "title",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_sessions",
+				"name": "scope_type",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_sessions",
+				"name": "scope_node_id",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": false,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_sessions",
+				"name": "scope_node_name",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": false,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_sessions",
+				"name": "created_at",
+				"type": "timestamp with time zone",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": "now()",
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_sessions",
+				"name": "updated_at",
+				"type": "timestamp with time zone",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": "now()",
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_messages",
+				"name": "ai_chat_messages_session_created_idx",
+				"nameExplicit": true,
+				"columns": [
+					{
+						"value": "session_id",
+						"isExpression": false,
+						"asc": true,
+						"nullsFirst": false,
+						"opclass": null
+					},
+					{
+						"value": "created_at",
+						"isExpression": false,
+						"asc": true,
+						"nullsFirst": false,
+						"opclass": null
+					}
+				],
+				"isUnique": false,
+				"where": null,
+				"with": "",
+				"method": "btree",
+				"entityType": "indexes"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_sessions",
+				"name": "ai_chat_sessions_user_updated_idx",
+				"nameExplicit": true,
+				"columns": [
+					{
+						"value": "user_id",
+						"isExpression": false,
+						"asc": true,
+						"nullsFirst": false,
+						"opclass": null
+					},
+					{
+						"value": "updated_at",
+						"isExpression": false,
+						"asc": true,
+						"nullsFirst": false,
+						"opclass": null
+					}
+				],
+				"isUnique": false,
+				"where": null,
+				"with": "",
+				"method": "btree",
+				"entityType": "indexes"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_sessions",
+				"name": "ai_chat_sessions_scope_node_idx",
+				"nameExplicit": true,
+				"columns": [
+					{
+						"value": "scope_node_id",
+						"isExpression": false,
+						"asc": true,
+						"nullsFirst": false,
+						"opclass": null
+					}
+				],
+				"isUnique": false,
+				"where": null,
+				"with": "",
+				"method": "btree",
+				"entityType": "indexes"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_messages",
+				"name": "ai_chat_messages_session_id_ai_chat_sessions_id_fkey",
+				"nameExplicit": false,
+				"columns": ["session_id"],
+				"schemaTo": "public",
+				"tableTo": "ai_chat_sessions",
+				"columnsTo": ["id"],
+				"onUpdate": "NO ACTION",
+				"onDelete": "CASCADE",
+				"entityType": "fks"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_sessions",
+				"name": "ai_chat_sessions_user_id_user_id_fkey",
+				"nameExplicit": false,
+				"columns": ["user_id"],
+				"schemaTo": "public",
+				"tableTo": "user",
+				"columnsTo": ["id"],
+				"onUpdate": "NO ACTION",
+				"onDelete": "CASCADE",
+				"entityType": "fks"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_sessions",
+				"name": "ai_chat_sessions_scope_node_id_drive_nodes_id_fkey",
+				"nameExplicit": false,
+				"columns": ["scope_node_id"],
+				"schemaTo": "public",
+				"tableTo": "drive_nodes",
+				"columnsTo": ["id"],
+				"onUpdate": "NO ACTION",
+				"onDelete": "SET NULL",
+				"entityType": "fks"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_messages",
+				"name": "ai_chat_messages_pkey",
+				"columns": ["id"],
+				"nameExplicit": false,
+				"entityType": "pks"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_chat_sessions",
+				"name": "ai_chat_sessions_pkey",
+				"columns": ["id"],
+				"nameExplicit": false,
+				"entityType": "pks"
+			}
+		}
+	]
+}

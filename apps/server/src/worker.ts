@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { createAiModule } from "@cloudstorage/api/ai";
 import { createArchiveTaskModule } from "@cloudstorage/api/archives";
 import type { Context as ApiContext } from "@cloudstorage/api/context";
 import { createFileSpace } from "@cloudstorage/api/file-space";
@@ -34,6 +35,27 @@ function archiveTaskModule(context: ApiContext) {
 		queue: context.queue,
 		now: context.now,
 	});
+}
+
+function aiModule(context: ApiContext) {
+	return createAiModule({
+		db: context.db,
+		encryptionKey: context.env.STORAGE_ENCRYPTION_KEY,
+		storage: context.storage,
+		queue: context.queue,
+		fetch: context.aiFetch,
+		now: context.now,
+	});
+}
+
+export async function recoverStaleAiIndexes(deps: Services): Promise<string[]> {
+	const result = await aiModule(systemContext(deps)).recoverStaleIndexing();
+	if (result.recoveredNodeIds.length > 0) {
+		console.info(
+			`[worker:ai] 已回收 ${result.recoveredNodeIds.length} 条超时 indexing 记录`,
+		);
+	}
+	return result.recoveredNodeIds;
 }
 
 export async function runTrashCleanup(deps: Services): Promise<void> {
@@ -116,6 +138,19 @@ export async function handleWorkerJob(
 			await objectModule(context).generateThumbnail(String(data?.nodeId));
 			return;
 		}
+		case "ai.index":
+		case "ai.reindex": {
+			const context = systemContext(deps);
+			const force = Boolean(
+				job.name === "ai.reindex" &&
+					(job.data as { force?: unknown } | undefined)?.force,
+			);
+			await aiModule(context).indexNode({
+				nodeId: String(data?.nodeId ?? ""),
+				force,
+			});
+			return;
+		}
 		case "cleanup.trash":
 			await runTrashCleanup(deps);
 			return;
@@ -130,6 +165,9 @@ export async function handleWorkerJob(
 	}
 }
 
+export const MAIN_WORKER_CONCURRENCY = 4;
+export const AI_WORKER_CONCURRENCY = 1;
+
 export function startWorker(deps: Services): Worker {
 	const worker = new Worker(
 		"cloudstorage",
@@ -138,7 +176,7 @@ export function startWorker(deps: Services): Worker {
 		},
 		{
 			connection: new Redis(deps.env.REDIS_URL, { maxRetriesPerRequest: null }),
-			concurrency: 4,
+			concurrency: MAIN_WORKER_CONCURRENCY,
 		},
 	);
 	worker.on("failed", (job, error) => {
@@ -151,6 +189,59 @@ export function startWorker(deps: Services): Worker {
 		console.error("[worker] 错误", error.message);
 	});
 	return worker;
+}
+
+export function startAiWorker(deps: Services): Worker {
+	const worker = new Worker(
+		"cloudstorage-ai",
+		async (job: Job) => {
+			await handleWorkerJob(deps, { name: job.name, data: job.data });
+		},
+		{
+			connection: new Redis(deps.env.REDIS_URL, { maxRetriesPerRequest: null }),
+			concurrency: AI_WORKER_CONCURRENCY,
+		},
+	);
+	worker.on("failed", (job, error) => {
+		console.error(
+			`[worker:ai] 任务失败 ${job?.name ?? "-"} jobId=${job?.id ?? "-"}`,
+			error.message,
+		);
+	});
+	worker.on("error", (error) => {
+		console.error("[worker:ai] 错误", error.message);
+	});
+	return worker;
+}
+
+export function startWorkers(deps: Services): {
+	mainWorker: Worker;
+	aiWorker: Worker;
+} {
+	return {
+		mainWorker: startWorker(deps),
+		aiWorker: startAiWorker(deps),
+	};
+}
+
+export function shutdownWorkers(targets: {
+	mainWorker: { close(): Promise<void> };
+	aiWorker: { close(): Promise<void> };
+	closeServices: () => Promise<void>;
+}): () => Promise<void> {
+	let shuttingDown: Promise<void> | null = null;
+	return () => {
+		if (!shuttingDown) {
+			shuttingDown = (async () => {
+				await Promise.all([
+					targets.mainWorker.close(),
+					targets.aiWorker.close(),
+				]);
+				await targets.closeServices();
+			})();
+		}
+		return shuttingDown;
+	};
 }
 
 export async function scheduleCleanups(deps: Services): Promise<void> {
@@ -177,15 +268,22 @@ export async function scheduleCleanups(deps: Services): Promise<void> {
 
 async function main(): Promise<void> {
 	const deps = createServices();
-	const worker = startWorker(deps);
+	const { mainWorker, aiWorker } = startWorkers(deps);
 	await scheduleCleanups(deps).catch((error) => {
 		console.error("[worker] 无法注册定时清理任务", (error as Error).message);
 	});
-	console.log("BullMQ Worker 已启动，等待后台任务");
+	await recoverStaleAiIndexes(deps).catch((error) => {
+		console.error("[worker:ai] 无法回收超时索引记录", (error as Error).message);
+	});
+	console.log("BullMQ Worker 已启动（主队列 + cloudstorage-ai），等待后台任务");
 
+	const closeAll = shutdownWorkers({
+		mainWorker,
+		aiWorker,
+		closeServices: () => deps.close(),
+	});
 	const shutdown = async () => {
-		await worker.close();
-		await deps.close();
+		await closeAll();
 		process.exit(0);
 	};
 	process.on("SIGINT", shutdown);

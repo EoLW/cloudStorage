@@ -17,12 +17,15 @@ import {
 	Menu,
 	Search,
 	ShieldCheck,
+	Sparkles,
 	UserRound,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
+import { AiChatDrawer } from "@/components/ai/ai-chat-drawer";
+import { useAiControls } from "@/components/ai/ai-chat-provider";
 import { useSession } from "@/components/session-provider";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { useUploads } from "@/components/upload/upload-provider";
@@ -146,6 +149,9 @@ function Topbar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
 	const router = useRouter();
 	const [query, setQuery] = useState("");
 	const { openDialog } = useUploads();
+	const { aiDrawerOpen, isStreaming, toggleAiDrawer, stopStreaming } =
+		useAiControls();
+	const isFilesPage = pathname === "/files";
 
 	const section = useMemo(() => {
 		const entry = Object.entries(SECTION_LABELS).find(
@@ -216,6 +222,35 @@ function Topbar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
 					<Search className="size-4" />
 				</Button>
 
+				{isFilesPage ? (
+					<Button
+						aria-label={aiDrawerOpen ? "关闭 AI 问答" : "打开 AI 问答"}
+						aria-pressed={aiDrawerOpen}
+						className="relative"
+						onPress={toggleAiDrawer}
+						size="sm"
+						variant={aiDrawerOpen ? "primary" : "secondary"}
+					>
+						<Sparkles className="size-4" />
+						<span className="hidden sm:inline">AI 问答</span>
+						{isStreaming && !aiDrawerOpen ? (
+							<span
+								aria-hidden="true"
+								className="bg-accent absolute -top-0.5 -right-0.5 size-2 rounded-full"
+							/>
+						) : null}
+					</Button>
+				) : isStreaming ? (
+					<Button
+						aria-label="停止生成"
+						size="sm"
+						variant="danger-soft"
+						onPress={stopStreaming}
+					>
+						停止生成
+					</Button>
+				) : null}
+
 				<Tooltip>
 					<Tooltip.Trigger>
 						<Button
@@ -267,6 +302,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
 	const readOnly = statusQuery.data?.readOnly ?? false;
 	const usage = usageQuery.data?.usage;
+	const isFilesPage = pathname === "/files";
 
 	return (
 		<div className={styles.shell}>
@@ -333,6 +369,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 					</div>
 				) : null}
 				<main className={styles.content}>{children}</main>
+				{isFilesPage ? <AiChatDrawer /> : null}
 			</div>
 
 			<Drawer.Backdrop isOpen={mobileNavOpen} onOpenChange={setMobileNavOpen}>

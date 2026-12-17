@@ -33,9 +33,11 @@ import {
 	LayoutGrid,
 	LayoutList,
 	Link2,
+	MessageSquareText,
 	Pencil,
 	RefreshCw,
 	Search,
+	Sparkles,
 	Star,
 	Trash2,
 	Upload,
@@ -44,11 +46,13 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-
+import { useAiControls } from "@/components/ai/ai-chat-provider";
 import { useUploads } from "@/components/upload/upload-provider";
+import { resolveAiIndexBadgePresentation } from "@/lib/ai-index-badge-presentation";
+import { showIndexReceipt } from "@/lib/ai-index-feedback";
 import { api, dataUrl, errorMessage } from "@/lib/api";
 import type { FileNode } from "@/lib/api-types";
-import { isPreviewable } from "@/lib/file-kinds";
+import { isAiIndexableFile, isPreviewable } from "@/lib/file-kinds";
 import {
 	collectDroppedItems,
 	containsDirectoryItems,
@@ -240,6 +244,8 @@ export function FileBrowser({
 	const router = useRouter();
 	const queryClient = useQueryClient();
 	const { openDialog, setDefaultTarget, enqueueSelection } = useUploads();
+	const { detailsNodeId, openDetailsDrawer, closeDetailsDrawer, askInScope } =
+		useAiControls();
 
 	const [view, setView] = useState<FileListView>("list");
 	const [sort, setSort] = useState<SortKey>(
@@ -266,7 +272,6 @@ export function FileBrowser({
 	>(null);
 	const [previewNode, setPreviewNode] = useState<FileNode | null>(null);
 	const [shareNode, setShareNode] = useState<FileNode | null>(null);
-	const [detailsId, setDetailsId] = useState<string | null>(null);
 	const [renameNode, setRenameNode] = useState<FileNode | null>(null);
 	const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
 	const [newFolderOpen, setNewFolderOpen] = useState(false);
@@ -274,6 +279,9 @@ export function FileBrowser({
 		mode: "move" | "copy";
 		ids: string[];
 	} | null>(null);
+	const [aiIndexingNodeIds, setAiIndexingNodeIds] = useState<Set<string>>(
+		new Set(),
+	);
 
 	const cursor = cursorStack[pageIndex];
 
@@ -344,6 +352,29 @@ export function FileBrowser({
 		}
 		return sortItems(rawItems, sort, direction, type);
 	}, [rawItems, sort, direction, type, preserveOrder]);
+
+	const indexableNodeIds = useMemo(
+		() => items.filter(isAiIndexableFile).map((item) => item.id),
+		[items],
+	);
+
+	const aiIndexStatusQuery = useQuery({
+		queryKey: ["ai", "index-status", "nodes", indexableNodeIds],
+		queryFn: () => api.ai.getIndexStatus({ nodeIds: indexableNodeIds }),
+		enabled: indexableNodeIds.length > 0,
+		refetchInterval: (query) => {
+			const nodeItems = query.state.data?.items;
+			if (!nodeItems) return false;
+			return Object.values(nodeItems).some(
+				(item) => item.status === "pending" || item.status === "indexing",
+			)
+				? 4000
+				: false;
+		},
+		retry: false,
+	});
+	const aiIndexEnabled = aiIndexStatusQuery.data?.summary.enabled ?? false;
+	const aiIndexItems = aiIndexStatusQuery.data?.items;
 	const total =
 		mode === "files"
 			? (filesQuery.data?.total ?? items.length)
@@ -485,9 +516,33 @@ export function FileBrowser({
 
 	function invalidateAll() {
 		void queryClient.invalidateQueries({ queryKey: ["files"] });
+		void queryClient.invalidateQueries({ queryKey: ["ai", "sessions"] });
+		void queryClient.invalidateQueries({ queryKey: ["ai", "session"] });
 		void queryClient.invalidateQueries({ queryKey: ["recent"] });
 		void queryClient.invalidateQueries({ queryKey: ["favorites"] });
 		void queryClient.invalidateQueries({ queryKey: ["search"] });
+		void queryClient.invalidateQueries({ queryKey: ["ai", "index-status"] });
+	}
+
+	async function triggerAiIndex(node: FileNode) {
+		setAiIndexingNodeIds((previous) => {
+			const next = new Set(previous);
+			next.add(node.id);
+			return next;
+		});
+		try {
+			const result = await api.ai.indexNode({ nodeId: node.id });
+			showIndexReceipt(result);
+			await queryClient.invalidateQueries({ queryKey: ["ai", "index-status"] });
+		} catch (indexError) {
+			toast.error(errorMessage(indexError));
+		} finally {
+			setAiIndexingNodeIds((previous) => {
+				const next = new Set(previous);
+				next.delete(node.id);
+				return next;
+			});
+		}
 	}
 
 	async function downloadNodes(ids: string[]) {
@@ -674,8 +729,48 @@ export function FileBrowser({
 				id: "details",
 				label: "详情",
 				icon: Info,
-				onSelect: () => setDetailsId(node.id),
+				onSelect: () => openDetailsDrawer(node.id),
 			},
+			...(!multi && mode === "files"
+				? [
+						{
+							id: "ai-ask-scope",
+							label: "在此范围提问",
+							icon: MessageSquareText,
+							onSelect: () =>
+								askInScope({
+									scopeType: node.type === "folder" ? "folder" : "file",
+									scopeNodeId: node.id,
+									scopeNodeName: node.name,
+								}),
+						} satisfies ContextMenuAction,
+					]
+				: []),
+			...(!multi && aiIndexEnabled && isAiIndexableFile(node)
+				? (() => {
+						const indexItem = aiIndexItems?.[node.id];
+						const presentation = resolveAiIndexBadgePresentation({
+							item: indexItem,
+							aiEnabled: aiIndexEnabled,
+							hasTrigger: true,
+						});
+						const inProgress =
+							indexItem?.status === "pending" ||
+							indexItem?.status === "indexing" ||
+							aiIndexingNodeIds.has(node.id);
+						if (!presentation.canTrigger && !inProgress) return [];
+						const label = inProgress ? "文档索引中" : presentation.actionLabel;
+						return [
+							{
+								id: "ai-index",
+								label,
+								icon: Sparkles,
+								disabled: inProgress,
+								onSelect: () => void triggerAiIndex(node),
+							} satisfies ContextMenuAction,
+						];
+					})()
+				: []),
 			{
 				id: "archive",
 				label: "压缩为 ZIP",
@@ -770,6 +865,9 @@ export function FileBrowser({
 								aria-label="刷新列表"
 								onPress={() => {
 									void sourceQuery.refetch();
+									if (indexableNodeIds.length > 0) {
+										void aiIndexStatusQuery.refetch();
+									}
 								}}
 								size="sm"
 								variant="ghost"
@@ -996,6 +1094,9 @@ export function FileBrowser({
 						}}
 					>
 						<FileList
+							aiIndexEnabled={aiIndexEnabled}
+							aiIndexItems={aiIndexItems}
+							aiIndexingNodeIds={aiIndexingNodeIds}
 							dragIdsFor={idsFor}
 							emptyState={
 								<DriveEmpty
@@ -1055,6 +1156,7 @@ export function FileBrowser({
 							onMoveDrop={(folder, ids) => void moveNodes(ids, folder.id)}
 							onOpen={openNode}
 							onToggleSelect={toggleSelect}
+							onTriggerAiIndex={(node) => void triggerAiIndex(node)}
 							onUploadDrop={(folder, event) =>
 								void handleUploadFiles(folder.id, event)
 							}
@@ -1130,13 +1232,13 @@ export function FileBrowser({
 				open={Boolean(shareNode)}
 			/>
 			<DetailsDrawer
-				nodeId={detailsId}
+				nodeId={detailsNodeId}
 				onOpenChange={(open) => {
 					if (!open) {
-						setDetailsId(null);
+						closeDetailsDrawer();
 					}
 				}}
-				open={Boolean(detailsId)}
+				open={Boolean(detailsNodeId)}
 			/>
 			<TextInputDialog
 				description="重命名只改变展示名，不会移动物理对象。"

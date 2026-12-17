@@ -7,6 +7,7 @@ import {
 	ScrollText,
 	Settings2,
 	ShieldCheck,
+	Sparkles,
 	Star,
 	Trash2,
 	UserRound,
@@ -66,6 +67,12 @@ export const NAV_GROUPS: NavGroup[] = [
 				founderOnly: true,
 			},
 			{
+				href: "/admin/ai",
+				label: "AI 模型",
+				icon: Sparkles,
+				founderOnly: true,
+			},
+			{
 				href: "/admin/audit",
 				label: "审计日志",
 				icon: ScrollText,
@@ -87,6 +94,7 @@ export const SECTION_LABELS: Record<string, string> = {
 	"/settings/webdav": "WebDAV",
 	"/admin/users": "成员管理",
 	"/admin/smtp": "SMTP 设置",
+	"/admin/ai": "AI 模型",
 	"/admin/audit": "审计日志",
 };
 

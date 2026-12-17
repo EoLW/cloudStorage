@@ -22,6 +22,8 @@ export type StorageService = {
 	removeThumbnail(nodeId: string): Promise<void>;
 };
 
+export type AiQueueJobName = "ai.index" | "ai.reindex" | `ai.${string}`;
+
 export type QueueJobName =
 	| "mail.send"
 	| "archive.zip"
@@ -30,14 +32,15 @@ export type QueueJobName =
 	| "thumbnail.generate"
 	| "cleanup.trash"
 	| "cleanup.audit"
-	| "cleanup.uploads";
+	| "cleanup.uploads"
+	| AiQueueJobName;
 
 export type QueuePort = {
 	enqueue(
 		name: QueueJobName,
 		payload: Record<string, unknown>,
 		options?: { jobId?: string; delayMs?: number },
-	): Promise<void>;
+	): Promise<void | "existing">;
 	health(): Promise<boolean>;
 };
 
@@ -97,6 +100,10 @@ export type Context = {
 	mailer: MailerPort;
 	redis: RedisPort | null;
 	now: () => Date;
+	aiFetch?: (
+		input: string | URL | Request,
+		init?: RequestInit,
+	) => Promise<Response>;
 };
 
 export type ProtectedContext = Context & { user: ApiUser; session: Session };

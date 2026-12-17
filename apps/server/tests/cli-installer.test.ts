@@ -13,7 +13,11 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { createDb, probePostgres } from "@cloudstorage/db";
+import {
+	createDb,
+	evaluatePostgresExtensions,
+	probePostgres,
+} from "@cloudstorage/db";
 import { Redis } from "ioredis";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -881,6 +885,52 @@ describe("cli installer & install.lock gate", () => {
 			expect(
 				missingReport.results.find((r) => r.name === "本地存储目录")?.detail,
 			).toBe(resolveStorageRoot({}, missingEnvRoot));
+		});
+
+		it("blocks doctor when required PostgreSQL extensions (vector >= 0.7.0, pg_trgm) are missing or outdated", async () => {
+			const tempRoot = await makeTempRoot();
+			await writeFile(
+				join(tempRoot, ".env"),
+				[
+					"DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/cloudstorage",
+					"REDIS_URL=redis://127.0.0.1:6379",
+				].join("\n"),
+				"utf8",
+			);
+
+			const missingEval = evaluatePostgresExtensions([
+				{ name: "pg_trgm", default_version: "1.6", installed_version: "1.6" },
+			]);
+			expect(missingEval.ok).toBe(false);
+			expect(missingEval.fix).toContain("pgvector");
+
+			const { deps, outputs } = createIsolatedDeps(tempRoot, {
+				db: {
+					applyMigrations: async () => undefined,
+					seedInstance: async () => ({
+						founderCreated: true,
+						founderUsername: FOUNDER_DEFAULTS.username,
+						founderEmail: FOUNDER_DEFAULTS.email,
+						connectionCreated: true,
+					}),
+					inspectDoctor: async () => ({
+						founderCount: 1,
+						connectionCount: 1,
+						hasDefaultConnection: true,
+						tableCount: 21,
+						extensions: missingEval,
+					}),
+					resetAdminPassword: async () => ({ username: "endmyworld" }),
+				},
+			});
+
+			const report = await runDoctor(deps);
+			expect(report.ok).toBe(false);
+			const extResult = report.results.find((r) => r.name === "数据库扩展");
+			expect(extResult?.ok).toBe(false);
+			expect(extResult?.detail).toContain("vector");
+			expect(extResult?.detail).toContain("pgvector");
+			expect(outputs.some((line) => line.includes("✗ 数据库扩展"))).toBe(true);
 		});
 	});
 });

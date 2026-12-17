@@ -22,7 +22,7 @@ export function FounderGate({ children }: { children: React.ReactNode }) {
 			<div className={styles.denied}>
 				<ShieldAlert className="text-muted size-8" />
 				<h1>仅创始人管理员可访问</h1>
-				<p>普通管理员不能查看或修改管理员、SMTP 与审计设置。</p>
+				<p>普通管理员不能查看或修改成员、SMTP、AI 模型与审计设置。</p>
 				<Button
 					onPress={() => router.replace(href("/files"))}
 					variant="secondary"

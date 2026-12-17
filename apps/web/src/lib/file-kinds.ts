@@ -91,7 +91,7 @@ export function getFileKind(
 		return "folder";
 	}
 	const ext = extensionOf(node);
-	const mime = node.mimeType ?? "";
+	const mime = (node.mimeType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
 
 	if (IMAGE_EXT.has(ext) || mime.startsWith("image/")) {
 		return ext === "svg" ? "image" : "image";
@@ -105,19 +105,23 @@ export function getFileKind(
 	if (AUDIO_EXT.has(ext) || mime.startsWith("audio/")) {
 		return "audio";
 	}
-	if (ext === "md" || ext === "markdown") {
+	if (ext === "md" || ext === "markdown" || mime === "text/markdown") {
 		return "markdown";
 	}
-	if (ext === "docx") {
+	if (ext === "docx" || mime === DOCX_MIME_TYPE) {
 		return "docx";
 	}
 	if (ext === "xlsx" || ext === "xlsm") {
 		return "xlsx";
 	}
-	if (CODE_EXT.has(ext)) {
+	if (CODE_EXT.has(ext) || node.name.trim().toLowerCase() === "dockerfile") {
 		return "code";
 	}
-	if (TEXT_EXT.has(ext) || mime.startsWith("text/")) {
+	if (
+		TEXT_EXT.has(ext) ||
+		mime.startsWith("text/") ||
+		AI_EXTRA_TEXT_MIME_TYPES.has(mime)
+	) {
 		return "text";
 	}
 	if (ARCHIVE_EXT.has(ext)) {
@@ -155,6 +159,31 @@ export function isTextLike(
 ) {
 	const kind = getFileKind(node);
 	return kind === "markdown" || kind === "code" || kind === "text";
+}
+
+const AI_EXTRA_TEXT_MIME_TYPES = new Set([
+	"application/json",
+	"application/yaml",
+	"application/x-yaml",
+	"application/xml",
+	"application/javascript",
+	"text/javascript",
+]);
+
+const DOCX_MIME_TYPE =
+	"application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+/**
+ * 判断文件节点是否属于 AI 文档索引支持的格式（与服务端 classifyAiDocumentKind 保持一致）。
+ */
+export function isAiIndexableFile(
+	node: Pick<FileNode, "name" | "extension" | "type" | "mimeType">,
+): boolean {
+	if (node.type !== "file") {
+		return false;
+	}
+	const kind = getFileKind(node);
+	return isTextLike(node) || kind === "pdf" || kind === "docx";
 }
 
 export const IMAGE_MIME_BY_EXT: Record<string, string> = {

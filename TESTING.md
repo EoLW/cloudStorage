@@ -10,13 +10,13 @@
 
 ## 测试栈
 
-| 组件       | 要求                                                                                             |
-| ---------- | ------------------------------------------------------------------------------------------------ |
-| Bun        | `1.4.5`（见 `packageManager` 与 `bun.lock`），依赖统一用 `bun install`                           |
-| Node       | 本机验收基线为 `26`；[README.md](./README.md) 写明生产推荐 `>= 22 LTS`，`doctor` 检查下限        |
-| PostgreSQL | 默认 `127.0.0.1:5432`，数据库 `cloudstorage`，本机由 Docker 容器 `pg-dev` 提供                   |
-| Redis      | 默认 `127.0.0.1:6379`，本机由 Docker 容器 `redis-dev` 提供                                       |
-| 根 `.env`  | 由安装流程生成，包含 `DATABASE_URL`、`REDIS_URL`、`BETTER_AUTH_SECRET`、`STORAGE_ENCRYPTION_KEY` |
+| 组件       | 要求                                                                                                                                                                         |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bun        | `1.4.5`（见 `packageManager` 与 `bun.lock`），依赖统一用 `bun install`                                                                                                       |
+| Node       | 本机验收基线为 `26`；[README.md](./README.md) 写明生产推荐 `>= 22 LTS`，`doctor` 检查下限                                                                                    |
+| PostgreSQL | 默认 `127.0.0.1:5432`，数据库 `cloudstorage`，须具备 `pgvector >= 0.7.0`（`vector`）与 `pg_trgm` 扩展；本机 Docker 建议使用 `pgvector/pgvector:pg17` 镜像（容器名 `pg-dev`） |
+| Redis      | 默认 `127.0.0.1:6379`，本机由 Docker 容器 `redis-dev` 提供                                                                                                                   |
+| 根 `.env`  | 由安装流程生成，包含 `DATABASE_URL`、`REDIS_URL`、`BETTER_AUTH_SECRET`、`STORAGE_ENCRYPTION_KEY`                                                                             |
 
 「产品不使用 Docker」是既有架构决策（ADR-0007、ADR-0012）；上面的 `pg-dev` / `redis-dev` 只用于本机开发与测试基建，
 不属于交付物。产品本身始终是 Web、API、Worker 三个 Node.js 进程。
@@ -89,20 +89,21 @@ Playwright 由 `scripts/run-playwright.ts` 在启动子进程前设置 `TMP` / `
 
 ### 段落
 
-段落 ID 等于 `tests/e2e/<id>.spec.ts` 的文件名（去扩展名），当前共 10 段：
+段落 ID 等于 `tests/e2e/<id>.spec.ts` 的文件名（去扩展名），当前共 11 段：
 
-| 段落                   | 覆盖内容                                                           |
-| ---------------------- | ------------------------------------------------------------------ |
-| `01-auth`              | 登录、会话、密码修改、创始人保护                                   |
-| `02-files`             | 文件夹/文件 CRUD、重命名、移动、搜索、收藏、回收站                 |
-| `03-upload`            | 单文件/分片上传、暂停恢复、缩略图与预览数据面                      |
-| `04-share`             | 公开/密码分享、相对分享链接、浏览、ZIP 下载、撤销                  |
-| `05-archive`           | 批量压缩/解压后台任务与回收站管理                                  |
-| `06-webdav`            | WebDAV 凭据生命周期与协议方法（`/api/webdav` 入口）                |
-| `07-admin-storage`     | 存储连接、审计导出、SMTP、临时密码邀请回退、管理员权限             |
-| `08-domain-free-proxy` | 同源 `/api` 代理、零直连、`/api/auth/*` 404、CORS、Cookie 与 Range |
-| `09-otp-flows`         | 6 位验证码：改邮箱、重置密码、邀请、冷却、重发失效、锁定与用途隔离 |
-| `10-upload-recovery`   | 上传任务恢复、刷新续传、多标签页租约与清理                         |
+| 段落                   | 覆盖内容                                                                  |
+| ---------------------- | ------------------------------------------------------------------------- |
+| `01-auth`              | 登录、会话、密码修改、创始人保护                                          |
+| `02-files`             | 文件夹/文件 CRUD、重命名、移动、搜索、收藏、回收站                        |
+| `03-upload`            | 单文件/分片上传、暂停恢复、缩略图与预览数据面                             |
+| `04-share`             | 公开/密码分享、相对分享链接、浏览、ZIP 下载、撤销                         |
+| `05-archive`           | 批量压缩/解压后台任务与回收站管理                                         |
+| `06-webdav`            | WebDAV 凭据生命周期与协议方法（`/api/webdav` 入口）                       |
+| `07-admin-storage`     | 存储连接、审计导出、SMTP、临时密码邀请回退、管理员权限                    |
+| `08-domain-free-proxy` | 同源 `/api` 代理、零直连、`/api/auth/*` 404、CORS、Cookie 与 Range        |
+| `09-otp-flows`         | 6 位验证码：改邮箱、重置密码、邀请、冷却、重发失效、锁定与用途隔离        |
+| `10-upload-recovery`   | 上传任务恢复、刷新续传、多标签页租约与清理                                |
+| `11-ai-rag`            | AI 模型配置探活、四格式自动索引与重试、流式问答、拒答、引用定位与权限隔离 |
 
 运行示例：
 
@@ -121,7 +122,7 @@ bun run verify:e2e -- 01-auth -- --grep 登录
 - 上传数据面/分片 → `03-upload`、`08-domain-free-proxy`、`10-upload-recovery`；
   上传清理（`packages/api/src/uploads/cleanup.ts`）同时命中 `03-upload`、`05-archive`、`10-upload-recovery`；
 - 认证与一次性验证码 → `01-auth`、`09-otp-flows`；分享 → `04-share`；WebDAV → `06-webdav`；
-- 文件与回收站 → `02-files`；后台任务 → `05-archive`；存储适配器与管理页 → `07-admin-storage`；
+- 文件与回收站 → `02-files`；后台任务 → `05-archive`；存储适配器与管理页 → `07-admin-storage`；AI 私有文档问答（RAG）→ `11-ai-rag`；
 - 测试基建与配置（`tests/e2e/**`、`playwright.config.ts`、E2E 工作流等）→ 全部段落；
 - 纯文档与议题目录（`.md`、`docs/**`、`.scratch/**`）→ 不需要 E2E；
 - **任何未命中显式规则的路径一律落到全量兜底**（安全兜底，漏测必须是响亮的）；

@@ -77,6 +77,7 @@ export async function createContext({
 		mailer: deps.mailer,
 		redis: deps.redis,
 		now: () => new Date(),
+		aiFetch: deps.aiFetch,
 	};
 }
 
@@ -114,5 +115,6 @@ export function createUserContext(input: {
 		mailer: deps.mailer,
 		redis: deps.redis,
 		now: () => new Date(),
+		aiFetch: deps.aiFetch,
 	};
 }

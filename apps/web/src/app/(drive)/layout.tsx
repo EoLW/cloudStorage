@@ -1,5 +1,6 @@
 "use client";
 
+import { AiChatProvider } from "@/components/ai/ai-chat-provider";
 import { AuthGate } from "@/components/session-provider";
 import { AppShell } from "@/components/shell/app-shell";
 import { UploadDialog } from "@/components/upload/upload-dialog";
@@ -14,9 +15,11 @@ export default function DriveLayout({
 	return (
 		<AuthGate>
 			<UploadProvider>
-				<AppShell>{children}</AppShell>
-				<UploadPanel />
-				<UploadDialog />
+				<AiChatProvider>
+					<AppShell>{children}</AppShell>
+					<UploadPanel />
+					<UploadDialog />
+				</AiChatProvider>
 			</UploadProvider>
 		</AuthGate>
 	);

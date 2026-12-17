@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { evaluatePostgresExtensions } from "../../scripts/lib/preflight";
 import {
 	cleanEnv,
 	parseLastJsonLine,
@@ -33,6 +34,7 @@ const CHECK_IDS = [
 	"runtime",
 	"env",
 	"database",
+	"pg_extensions",
 	"cache",
 	"ports",
 	"migrations",
@@ -97,6 +99,7 @@ describe("doctor 环境自检命令", () => {
 			"运行时",
 			"环境变量",
 			"数据库",
+			"数据库扩展",
 			"缓存",
 			"端口",
 			"迁移",
@@ -146,5 +149,56 @@ describe("doctor 环境自检命令", () => {
 		for (const id of CHECK_IDS) {
 			expect(ids).toContain(id);
 		}
+	});
+
+	it("PostgreSQL 扩展评估：满足 vector >= 0.7.0 与 pg_trgm 时通过", () => {
+		const exact = evaluatePostgresExtensions([
+			{ name: "vector", default_version: "0.7.0", installed_version: null },
+			{ name: "pg_trgm", default_version: "1.6", installed_version: "1.6" },
+		]);
+		expect(exact.ok).toBe(true);
+		expect(exact.detail).toContain("vector");
+		expect(exact.detail).toContain("0.7.0");
+		expect(exact.detail).toContain("pg_trgm");
+
+		const newer = evaluatePostgresExtensions([
+			{ name: "vector", default_version: "0.8.0", installed_version: "0.8.0" },
+			{ name: "pg_trgm", default_version: "1.6", installed_version: "1.6" },
+		]);
+		expect(newer.ok).toBe(true);
+	});
+
+	it("PostgreSQL 扩展评估：缺少 vector 或版本低于 0.7.0 或缺少 pg_trgm 时失败并给出修复指引", () => {
+		const missingVector = evaluatePostgresExtensions([
+			{ name: "pg_trgm", default_version: "1.6", installed_version: null },
+		]);
+		expect(missingVector.ok).toBe(false);
+		expect(missingVector.detail).toContain("vector");
+		expect(missingVector.problems[0]?.fix).toContain("pgvector");
+
+		const outdatedVector = evaluatePostgresExtensions([
+			{ name: "vector", default_version: "0.6.2", installed_version: null },
+			{ name: "pg_trgm", default_version: "1.6", installed_version: "1.6" },
+		]);
+		expect(outdatedVector.ok).toBe(false);
+		expect(outdatedVector.detail).toContain("0.6.2");
+		expect(outdatedVector.detail).toContain("0.7.0");
+		expect(outdatedVector.problems[0]?.fix).toContain("0.7.0");
+
+		const installedOldVector = evaluatePostgresExtensions([
+			{ name: "vector", default_version: "0.8.0", installed_version: "0.6.0" },
+			{ name: "pg_trgm", default_version: "1.6", installed_version: "1.6" },
+		]);
+		expect(installedOldVector.ok).toBe(false);
+		expect(installedOldVector.problems[0]?.fix).toContain(
+			"ALTER EXTENSION vector UPDATE",
+		);
+
+		const missingTrgm = evaluatePostgresExtensions([
+			{ name: "vector", default_version: "0.8.0", installed_version: "0.8.0" },
+		]);
+		expect(missingTrgm.ok).toBe(false);
+		expect(missingTrgm.detail).toContain("pg_trgm");
+		expect(missingTrgm.problems[0]?.fix).toContain("pg_trgm");
 	});
 });

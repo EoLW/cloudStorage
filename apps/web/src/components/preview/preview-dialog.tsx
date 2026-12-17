@@ -1,18 +1,37 @@
 "use client";
 
 import { Alert, Button, Modal, Skeleton, Spinner } from "@heroui/react";
-import { Download, FileWarning, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Download, FileText, FileWarning, MapPin, X } from "lucide-react";
+import {
+	createElement,
+	type ReactNode,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 
 import { FileKindIcon } from "@/components/drive/file-icon";
+import { formatCitationLocator } from "@/lib/ai-chat-citations";
 import {
 	contentUrl,
 	downloadUrl,
 	shareContentUrl,
 	shareDownloadUrl,
 } from "@/lib/api";
-import type { FileNode } from "@/lib/api-types";
+import type { AiChatCitation, AiChunkLocator, FileNode } from "@/lib/api-types";
 import { type FileKind, getFileKind, isTextLike } from "@/lib/file-kinds";
+import { formatBytes } from "@/lib/format";
+import {
+	buildPdfPreviewTarget,
+	buildTextPreviewBlocks,
+	createMarkdownSanitizeSchema,
+	MAX_OFFICE_PREVIEW_BYTES,
+	rehypeMarkdownHeadingAnchors,
+	resolveTextPreviewMode,
+	type SanitizedDocxNode,
+	sanitizeDocxHtml,
+} from "@/lib/preview-citation";
 
 import styles from "./preview-dialog.module.css";
 
@@ -22,10 +41,8 @@ type LoadState =
 	| { status: "idle" }
 	| { status: "loading" }
 	| { status: "ready"; text?: string; html?: string; rows?: string[][] }
+	| { status: "oversized-citation" }
 	| { status: "error"; message: string };
-
-const MAX_TEXT_BYTES = 2 * 1024 * 1024;
-const MAX_OFFICE_BYTES = 25 * 1024 * 1024;
 
 function kindLabel(kind: FileKind) {
 	switch (kind) {
@@ -52,21 +69,40 @@ function kindLabel(kind: FileKind) {
 	}
 }
 
+function triggerDownload(href: string) {
+	const anchor = document.createElement("a");
+	anchor.href = href;
+	anchor.rel = "noopener";
+	anchor.click();
+}
+
 export function PreviewDialog({
 	node,
 	open,
 	onOpenChange,
 	source = { kind: "admin" },
+	citation = null,
+	locator = null,
 }: {
 	node: FileNode | null;
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	source?: PreviewSource;
+	citation?: AiChatCitation | null;
+	locator?: AiChunkLocator | null;
 }) {
 	const [state, setState] = useState<LoadState>({ status: "idle" });
 	const [imageError, setImageError] = useState(false);
+	const [bannerDismissed, setBannerDismissed] = useState(false);
+	const activeLocator = locator ?? citation?.locator ?? null;
 
 	const kind = node ? getFileKind(node) : "other";
+	const textPreviewMode = useMemo(
+		() =>
+			node ? resolveTextPreviewMode(node.size, kind, activeLocator) : "full",
+		[activeLocator, kind, node],
+	);
+
 	const contentSrc = useMemo(() => {
 		if (!node) {
 			return "";
@@ -84,6 +120,20 @@ export function PreviewDialog({
 			: downloadUrl(node.id);
 	}, [node, source]);
 
+	const pdfTarget = useMemo(() => {
+		if (!node || kind !== "pdf") {
+			return null;
+		}
+		return buildPdfPreviewTarget(contentSrc, node.id, activeLocator);
+	}, [activeLocator, contentSrc, kind, node]);
+
+	// 每次切换文件、定位目标或重新打开预览时恢复顶部命中摘录条
+	const citationResetKey = `${open ? "1" : "0"}:${node?.id ?? ""}:${citation?.chunkId ?? ""}:${activeLocator ? JSON.stringify(activeLocator) : ""}`;
+	useEffect(() => {
+		void citationResetKey;
+		setBannerDismissed(false);
+	}, [citationResetKey]);
+
 	useEffect(() => {
 		setImageError(false);
 		if (!open || !node) {
@@ -95,7 +145,7 @@ export function PreviewDialog({
 			return;
 		}
 		if (kind === "docx" || kind === "xlsx") {
-			if (node.size > MAX_OFFICE_BYTES) {
+			if (node.size > MAX_OFFICE_PREVIEW_BYTES) {
 				setState({
 					status: "error",
 					message: "文件超过在线预览大小限制，请下载后查看。",
@@ -103,15 +153,18 @@ export function PreviewDialog({
 				return;
 			}
 		}
-		if (
-			(kind === "text" || kind === "code" || kind === "markdown") &&
-			node.size > MAX_TEXT_BYTES
-		) {
-			setState({
-				status: "error",
-				message: "文件超过在线预览大小限制，请下载后查看。",
-			});
-			return;
+		if (kind === "text" || kind === "code" || kind === "markdown") {
+			if (textPreviewMode === "oversized-citation") {
+				setState({ status: "oversized-citation" });
+				return;
+			}
+			if (textPreviewMode === "oversized-error") {
+				setState({
+					status: "error",
+					message: "文件超过在线预览大小限制，请下载后查看。",
+				});
+				return;
+			}
 		}
 
 		const controller = new AbortController();
@@ -137,6 +190,7 @@ export function PreviewDialog({
 				if (kind === "docx") {
 					const mammoth = await import("mammoth");
 					const result = await mammoth.convertToHtml({ arrayBuffer: buffer });
+					if (controller.signal.aborted) return;
 					setState({ status: "ready", html: result.value });
 					return;
 				}
@@ -173,17 +227,26 @@ export function PreviewDialog({
 
 		void load();
 		return () => controller.abort();
-	}, [contentSrc, kind, node, open]);
+	}, [contentSrc, kind, node, open, textPreviewMode]);
 
 	const title = node?.name ?? "预览";
+	const showCitationBanner =
+		Boolean(node) &&
+		Boolean(activeLocator) &&
+		!bannerDismissed &&
+		state.status !== "oversized-citation";
 
 	return (
 		<Modal.Backdrop isOpen={open} onOpenChange={onOpenChange}>
 			<Modal.Container size="cover">
-				<Modal.Dialog className={styles.dialog}>
+				<Modal.Dialog
+					className={styles.dialog}
+					data-citation-index={citation?.index}
+					data-locator-kind={activeLocator?.kind}
+				>
 					<header className={styles.header}>
 						<div className={styles.title}>
-							{node ? <FileKindIcon className="size-5" node={node} /> : null}
+							{node ? <FileKindIcon className="size-6" node={node} /> : null}
 							<div>
 								<strong title={title}>{title}</strong>
 								<span>{node ? kindLabel(kind) : ""}</span>
@@ -192,12 +255,7 @@ export function PreviewDialog({
 						<div className={styles.actions}>
 							{node ? (
 								<Button
-									onPress={() => {
-										const anchor = document.createElement("a");
-										anchor.href = downloadSrc;
-										anchor.rel = "noopener";
-										anchor.click();
-									}}
+									onPress={() => triggerDownload(downloadSrc)}
 									size="sm"
 									variant="secondary"
 								>
@@ -217,24 +275,55 @@ export function PreviewDialog({
 						</div>
 					</header>
 
+					{showCitationBanner && activeLocator ? (
+						<section
+							aria-label="引用命中摘录"
+							className={styles.citationBanner}
+							data-testid="preview-citation-banner"
+						>
+							<div className={styles.citationBannerMain}>
+								<div className={styles.citationBannerMeta}>
+									<MapPin className="size-3.5 shrink-0" />
+									{citation?.index ? (
+										<span className={styles.citationBadge}>
+											[{citation.index}]
+										</span>
+									) : null}
+									<span className={styles.citationLocation}>
+										{formatCitationLocator(activeLocator)}
+									</span>
+								</div>
+								{activeLocator.excerpt.trim() ? (
+									<p className={styles.citationExcerpt}>
+										{activeLocator.excerpt.trim()}
+									</p>
+								) : null}
+							</div>
+							<Button
+								isIconOnly
+								aria-label="关闭摘录条"
+								onPress={() => setBannerDismissed(true)}
+								size="sm"
+								variant="ghost"
+							>
+								<X className="size-3.5" />
+							</Button>
+						</section>
+					) : null}
+
 					<div className={styles.body}>
 						{!node ? null : kind === "image" ? (
 							imageError ? (
 								<div className={styles.fallback}>
 									<div className={styles.fallbackIcon}>
-										<FileWarning className="size-7" />
+										<FileWarning className="size-6" />
 									</div>
 									<div>
 										<strong>图片加载失败</strong>
 										<p>可以下载后使用本地应用查看。</p>
 									</div>
 									<Button
-										onPress={() => {
-											const anchor = document.createElement("a");
-											anchor.href = downloadSrc;
-											anchor.rel = "noopener";
-											anchor.click();
-										}}
+										onPress={() => triggerDownload(downloadSrc)}
 										variant="secondary"
 									>
 										<Download className="size-4" />
@@ -254,8 +343,10 @@ export function PreviewDialog({
 							)
 						) : kind === "pdf" ? (
 							<iframe
+								key={pdfTarget?.frameKey ?? contentSrc}
 								className={styles.frame}
-								src={contentSrc}
+								data-target-page={pdfTarget?.page ?? undefined}
+								src={pdfTarget?.src ?? contentSrc}
 								title={node.name}
 							/>
 						) : kind === "video" ? (
@@ -271,7 +362,7 @@ export function PreviewDialog({
 							</video>
 						) : kind === "audio" ? (
 							<div className={styles.audioWrap}>
-								<FileKindIcon className="size-12" node={node} />
+								<FileKindIcon className="size-6" node={node} />
 								<audio
 									className={styles.audio}
 									controls
@@ -283,30 +374,51 @@ export function PreviewDialog({
 								</audio>
 							</div>
 						) : kind === "markdown" ? (
-							<PreviewAsync state={state}>
-								{(data) => <MarkdownBody text={data.text ?? ""} />}
-							</PreviewAsync>
-						) : kind === "text" || kind === "code" ? (
-							<PreviewAsync state={state}>
+							<PreviewAsync
+								downloadSrc={downloadSrc}
+								locator={activeLocator}
+								node={node}
+								state={state}
+							>
 								{(data) => (
-									<pre className={styles.code}>
-										<code>{data.text ?? ""}</code>
-									</pre>
-								)}
-							</PreviewAsync>
-						) : kind === "docx" ? (
-							<PreviewAsync state={state}>
-								{(data) => (
-									<iframe
-										className={styles.frame}
-										sandbox=""
-										srcDoc={wrapDocxHtml(data.html ?? "")}
-										title={`${node.name} 内容`}
+									<MarkdownBody
+										locator={activeLocator}
+										text={data.text ?? ""}
 									/>
 								)}
 							</PreviewAsync>
+						) : kind === "text" || kind === "code" ? (
+							<PreviewAsync
+								downloadSrc={downloadSrc}
+								locator={activeLocator}
+								node={node}
+								state={state}
+							>
+								{(data) => (
+									<CodeTextBody
+										locator={activeLocator}
+										text={data.text ?? ""}
+									/>
+								)}
+							</PreviewAsync>
+						) : kind === "docx" ? (
+							<PreviewAsync
+								downloadSrc={downloadSrc}
+								locator={activeLocator}
+								node={node}
+								state={state}
+							>
+								{(data) => (
+									<DocxBody html={data.html ?? ""} locator={activeLocator} />
+								)}
+							</PreviewAsync>
 						) : kind === "xlsx" ? (
-							<PreviewAsync state={state}>
+							<PreviewAsync
+								downloadSrc={downloadSrc}
+								locator={activeLocator}
+								node={node}
+								state={state}
+							>
 								{(data) => (
 									<div className={styles.sheetWrap}>
 										<table className={styles.sheet}>
@@ -326,19 +438,14 @@ export function PreviewDialog({
 						) : (
 							<div className={styles.fallback}>
 								<div className={styles.fallbackIcon}>
-									<FileWarning className="size-7" />
+									<FileWarning className="size-6" />
 								</div>
 								<div>
 									<strong>该格式暂不支持在线预览</strong>
 									<p>可以下载后使用本地应用打开。</p>
 								</div>
 								<Button
-									onPress={() => {
-										const anchor = document.createElement("a");
-										anchor.href = downloadSrc;
-										anchor.rel = "noopener";
-										anchor.click();
-									}}
+									onPress={() => triggerDownload(downloadSrc)}
 									variant="secondary"
 								>
 									<Download className="size-4" />
@@ -355,10 +462,16 @@ export function PreviewDialog({
 
 function PreviewAsync({
 	state,
+	node,
+	locator,
+	downloadSrc,
 	children,
 }: {
 	state: LoadState;
-	children: (data: Extract<LoadState, { status: "ready" }>) => React.ReactNode;
+	node: FileNode;
+	locator: AiChunkLocator | null;
+	downloadSrc: string;
+	children: (data: Extract<LoadState, { status: "ready" }>) => ReactNode;
 }) {
 	if (state.status === "loading") {
 		return (
@@ -366,6 +479,47 @@ function PreviewAsync({
 				<Spinner />
 				<span>正在解析文件…</span>
 				<Skeleton className="mt-4 h-2 w-48 rounded-full" />
+			</div>
+		);
+	}
+	if (state.status === "oversized-citation" && locator) {
+		return (
+			<div
+				className={styles.oversizedCardWrap}
+				data-testid="oversized-citation-fallback"
+			>
+				<div className={styles.oversizedCard}>
+					<div className={styles.oversizedCardHeader}>
+						<div className={styles.oversizedCardIcon}>
+							<FileText className="size-6" />
+						</div>
+						<div>
+							<strong>文件超过 2 MB 在线全文预览上限</strong>
+							<p>
+								当前文件体积 {formatBytes(node.size)}，已完成文档索引。
+								以下为命中位置与原文摘录，完整内容请下载查看。
+							</p>
+						</div>
+					</div>
+					<div className={styles.oversizedExcerptBox}>
+						<div className={styles.oversizedExcerptMeta}>
+							<MapPin className="size-3.5 shrink-0" />
+							<span>{formatCitationLocator(locator)}</span>
+						</div>
+						<blockquote className={styles.oversizedExcerptText}>
+							{locator.excerpt.trim() || "（无可用摘录）"}
+						</blockquote>
+					</div>
+					<div className={styles.oversizedActions}>
+						<Button
+							onPress={() => triggerDownload(downloadSrc)}
+							variant="secondary"
+						>
+							<Download className="size-4" />
+							下载完整文件
+						</Button>
+					</div>
+				</div>
 			</div>
 		);
 	}
@@ -388,11 +542,19 @@ function PreviewAsync({
 	return <>{children(state)}</>;
 }
 
-function MarkdownBody({ text }: { text: string }) {
+function MarkdownBody({
+	text,
+	locator,
+}: {
+	text: string;
+	locator: AiChunkLocator | null;
+}) {
+	const articleRef = useRef<HTMLElement | null>(null);
 	const [mod, setMod] = useState<null | {
 		ReactMarkdown: typeof import("react-markdown").default;
 		remarkGfm: typeof import("remark-gfm").default;
 		rehypeSanitize: typeof import("rehype-sanitize").default;
+		defaultSchema: typeof import("rehype-sanitize").defaultSchema;
 	}>(null);
 
 	useEffect(() => {
@@ -407,6 +569,7 @@ function MarkdownBody({ text }: { text: string }) {
 					ReactMarkdown: markdown.default,
 					remarkGfm: gfm.default,
 					rehypeSanitize: sanitize.default,
+					defaultSchema: sanitize.defaultSchema,
 				});
 			}
 		});
@@ -415,7 +578,44 @@ function MarkdownBody({ text }: { text: string }) {
 		};
 	}, []);
 
-	if (!mod) {
+	const sanitizeSchema = useMemo(
+		() => (mod ? createMarkdownSanitizeSchema(mod.defaultSchema) : null),
+		[mod],
+	);
+
+	const headingPlugin = useMemo(
+		() => () => rehypeMarkdownHeadingAnchors(locator),
+		[locator],
+	);
+
+	useEffect(() => {
+		const container = articleRef.current;
+		if (!mod || !container) {
+			return;
+		}
+		for (const prev of container.querySelectorAll<HTMLElement>(
+			'[data-citation-active="true"]',
+		)) {
+			prev.removeAttribute("data-citation-active");
+		}
+		const targetId =
+			locator?.kind === "markdown" ? "md-heading-citation" : null;
+		if (!targetId) {
+			return;
+		}
+		const headings = container.querySelectorAll<HTMLElement>(
+			"h1, h2, h3, h4, h5, h6",
+		);
+		for (const heading of headings) {
+			if (heading.id === targetId) {
+				heading.setAttribute("data-citation-active", "true");
+				heading.scrollIntoView({ behavior: "smooth", block: "center" });
+				break;
+			}
+		}
+	}, [locator, mod, text]);
+
+	if (!mod || !sanitizeSchema) {
 		return (
 			<div className={styles.loading}>
 				<Spinner />
@@ -426,9 +626,9 @@ function MarkdownBody({ text }: { text: string }) {
 
 	const { ReactMarkdown, remarkGfm, rehypeSanitize } = mod;
 	return (
-		<article className={styles.markdown}>
+		<article className={styles.markdown} ref={articleRef}>
 			<ReactMarkdown
-				rehypePlugins={[rehypeSanitize]}
+				rehypePlugins={[headingPlugin, [rehypeSanitize, sanitizeSchema]]}
 				remarkPlugins={[remarkGfm]}
 			>
 				{text}
@@ -437,12 +637,135 @@ function MarkdownBody({ text }: { text: string }) {
 	);
 }
 
-function wrapDocxHtml(html: string) {
-	return `<!doctype html><html><head><meta charset="utf-8"><style>
-    body{font-family:system-ui,-apple-system,"Noto Sans SC",sans-serif;color:#2b2823;background:#fff;margin:0;padding:32px;line-height:1.75;font-size:15px}
-    img{max-width:100%;height:auto}
-    table{border-collapse:collapse;width:100%}
-    td,th{border:1px solid #ddd;padding:6px 10px}
-    h1,h2,h3{line-height:1.3}
-  </style></head><body>${html}</body></html>`;
+function CodeTextBody({
+	text,
+	locator,
+}: {
+	text: string;
+	locator: AiChunkLocator | null;
+}) {
+	const containerRef = useRef<HTMLDivElement | null>(null);
+	const { before, hit, after } = useMemo(
+		() => buildTextPreviewBlocks(text, locator),
+		[text, locator],
+	);
+	useEffect(() => {
+		if (hit !== null)
+			containerRef.current
+				?.querySelector<HTMLElement>('[data-citation-first="true"]')
+				?.scrollIntoView({ behavior: "smooth", block: "center" });
+	}, [hit]);
+	return (
+		<div
+			className={styles.codeLines}
+			data-testid="code-preview-content"
+			ref={containerRef}
+		>
+			<pre className={styles.lineText}>
+				{before}
+				{hit !== null ? (
+					<mark
+						className={styles.codeLineHit}
+						data-citation-first="true"
+						data-citation-hit="true"
+					>
+						{hit}
+					</mark>
+				) : null}
+				{after}
+			</pre>
+		</div>
+	);
+}
+
+function renderSanitizedDocxNode(
+	node: SanitizedDocxNode,
+	key: string,
+): ReactNode {
+	if (node.type === "text") {
+		return node.value;
+	}
+
+	const reactProps: Record<string, unknown> = { key };
+	if (node.props.href) {
+		reactProps.href = node.props.href;
+	}
+	if (node.props.target) {
+		reactProps.target = node.props.target;
+	}
+	if (node.props.rel) {
+		reactProps.rel = node.props.rel;
+	}
+	if (node.props.src) {
+		reactProps.src = node.props.src;
+	}
+	if (node.props.alt !== undefined) {
+		reactProps.alt = node.props.alt;
+	}
+	if (node.props.colSpan !== undefined) {
+		reactProps.colSpan = node.props.colSpan;
+	}
+	if (node.props.rowSpan !== undefined) {
+		reactProps.rowSpan = node.props.rowSpan;
+	}
+	if (node.props.start !== undefined) {
+		reactProps.start = node.props.start;
+	}
+	if (node.paragraphIndex !== undefined) {
+		reactProps["data-paragraph-index"] = node.paragraphIndex;
+	}
+	if (node.highlighted) {
+		reactProps["data-citation-hit"] = "true";
+	}
+	if (node.isFirstMatch) {
+		reactProps["data-citation-first"] = "true";
+	}
+
+	if (node.tag === "br" || node.tag === "hr" || node.tag === "img") {
+		return createElement(node.tag, reactProps);
+	}
+
+	return createElement(
+		node.tag,
+		reactProps,
+		node.children.map((child, idx) =>
+			renderSanitizedDocxNode(child, `${key}-${idx}`),
+		),
+	);
+}
+
+function DocxBody({
+	html,
+	locator,
+}: {
+	html: string;
+	locator: AiChunkLocator | null;
+}) {
+	const containerRef = useRef<HTMLElement | null>(null);
+	const sanitized = useMemo(
+		() => sanitizeDocxHtml(html, locator),
+		[html, locator],
+	);
+
+	useEffect(() => {
+		if (sanitized.firstMatchParagraph === null) {
+			return;
+		}
+		const target = containerRef.current?.querySelector<HTMLElement>(
+			'[data-citation-first="true"]',
+		);
+		target?.scrollIntoView({ behavior: "smooth", block: "center" });
+	}, [sanitized.firstMatchParagraph]);
+
+	return (
+		<article
+			className={styles.docx}
+			data-testid="docx-preview-content"
+			ref={containerRef}
+		>
+			{sanitized.nodes.map((node, idx) =>
+				renderSanitizedDocxNode(node, `docx-${idx}`),
+			)}
+		</article>
+	);
 }

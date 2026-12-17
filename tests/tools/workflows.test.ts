@@ -149,7 +149,7 @@ describe("verify.yml 聚合检查契约", () => {
 		const services = job?.services ?? {};
 		const postgres = services.postgres;
 		expect(postgres, "缺少 postgres service").toBeTruthy();
-		expect(postgres?.image).toMatch(/^postgres:\d/);
+		expect(postgres?.image).toMatch(/^pgvector\/pgvector:pg\d+/);
 		expect(postgres?.env?.POSTGRES_DB).toBeTruthy();
 		expect(postgres?.env?.POSTGRES_PASSWORD).toBeTruthy();
 		expect(JSON.stringify(postgres?.env ?? {})).not.toContain("secrets.");

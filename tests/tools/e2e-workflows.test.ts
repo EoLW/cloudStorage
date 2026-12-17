@@ -199,12 +199,12 @@ describe("e2e.yml 真实栈契约", () => {
 		}
 	});
 
-	it("起 postgres:17 与 redis:7 服务，使用固定占位口令", () => {
+	it("起 pgvector:pg17 与 redis:7 服务，使用固定占位口令", () => {
 		const services = job?.services ?? {};
 		const postgres = services.postgres;
 		const redis = services.redis;
 		expect(postgres, "缺少 postgres service").toBeTruthy();
-		expect(postgres?.image).toBe("postgres:17-alpine");
+		expect(postgres?.image).toBe("pgvector/pgvector:pg17");
 		expect(postgres?.env?.POSTGRES_DB).toBeTruthy();
 		expect(postgres?.env?.POSTGRES_PASSWORD).toBeTruthy();
 		expect(postgres?.ports?.join(",") ?? "").toContain("5432");

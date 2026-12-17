@@ -4,9 +4,11 @@ import { Skeleton } from "@heroui/react";
 import { EllipsisVertical, Star } from "lucide-react";
 import { useState } from "react";
 
-import type { FileNode } from "@/lib/api-types";
+import type { AiNodeIndexStatus, FileNode } from "@/lib/api-types";
+import { isAiIndexableFile } from "@/lib/file-kinds";
 import { formatBytes, formatDateTime } from "@/lib/format";
 
+import { AiIndexBadge } from "./ai-index-badge";
 import { FileGlyph } from "./file-icon";
 import styles from "./file-list.module.css";
 import { SelectionCheckbox } from "./selection-checkbox";
@@ -20,6 +22,10 @@ export function FileList({
 	loading,
 	readOnly = false,
 	emptyState,
+	aiIndexEnabled = false,
+	aiIndexItems,
+	aiIndexingNodeIds,
+	onTriggerAiIndex,
 	onToggleSelect,
 	onOpen,
 	onContextMenu,
@@ -33,6 +39,10 @@ export function FileList({
 	loading?: boolean;
 	readOnly?: boolean;
 	emptyState?: React.ReactNode;
+	aiIndexEnabled?: boolean;
+	aiIndexItems?: Record<string, AiNodeIndexStatus>;
+	aiIndexingNodeIds?: Set<string>;
+	onTriggerAiIndex?: (node: FileNode) => void;
 	onToggleSelect: (id: string, selected: boolean) => void;
 	onOpen: (node: FileNode) => void;
 	onContextMenu: (node: FileNode, event: React.MouseEvent) => void;
@@ -41,6 +51,11 @@ export function FileList({
 	dragIdsFor?: (node: FileNode) => string[];
 }) {
 	const [dragOverId, setDragOverId] = useState<string | null>(null);
+	const hasAnyIndexedRecord = Boolean(
+		aiIndexItems &&
+			Object.values(aiIndexItems).some((item) => item.status !== "unindexed"),
+	);
+	const showAiIndexColumn = aiIndexEnabled || hasAnyIndexedRecord;
 
 	function handleDragStart(event: React.DragEvent, node: FileNode) {
 		if (readOnly) {
@@ -174,6 +189,21 @@ export function FileList({
 									<Star className="size-3.5 fill-amber-400 text-amber-500" />
 								) : null}
 							</div>
+							{showAiIndexColumn && isAiIndexableFile(node) ? (
+								<div className={styles.cardMeta}>
+									<AiIndexBadge
+										aiEnabled={aiIndexEnabled}
+										compact
+										item={aiIndexItems?.[node.id]}
+										onTrigger={
+											onTriggerAiIndex
+												? () => onTriggerAiIndex(node)
+												: undefined
+										}
+										triggering={aiIndexingNodeIds?.has(node.id)}
+									/>
+								</div>
+							) : null}
 						</li>
 					);
 				})}
@@ -189,6 +219,9 @@ export function FileList({
 						<th className={styles.selectCell} aria-label="选择" />
 						<th>名称</th>
 						<th className={styles.colType}>类型</th>
+						{showAiIndexColumn ? (
+							<th className={styles.colIndex}>文档索引</th>
+						) : null}
 						<th className={styles.colSize}>大小</th>
 						<th className={styles.colTime}>修改时间</th>
 						<th className={styles.colUser}>修改者</th>
@@ -253,6 +286,24 @@ export function FileList({
 										? "文件夹"
 										: node.extension?.toUpperCase() || "—"}
 								</td>
+								{showAiIndexColumn ? (
+									<td className={styles.colIndex}>
+										{isAiIndexableFile(node) ? (
+											<AiIndexBadge
+												aiEnabled={aiIndexEnabled}
+												item={aiIndexItems?.[node.id]}
+												onTrigger={
+													onTriggerAiIndex
+														? () => onTriggerAiIndex(node)
+														: undefined
+												}
+												triggering={aiIndexingNodeIds?.has(node.id)}
+											/>
+										) : (
+											"—"
+										)}
+									</td>
+								) : null}
 								<td className={styles.colSize}>
 									{node.type === "folder" ? "—" : formatBytes(node.size)}
 								</td>

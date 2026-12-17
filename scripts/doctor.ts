@@ -152,6 +152,20 @@ export async function runDoctor(root: string): Promise<DoctorCheck[]> {
 		});
 	}
 
+	const extensions = database.extensions;
+	const extensionFix = extensions.problems
+		.map((item) => item.fix)
+		.filter(Boolean)
+		.join("；");
+	checks.push({
+		id: "pg_extensions",
+		label: "数据库扩展",
+		critical: true,
+		status: extensions.ok ? "ok" : "fail",
+		detail: extensions.detail,
+		fix: extensions.ok ? undefined : extensionFix || undefined,
+	});
+
 	const migrations = database.migrations;
 	const migrationProblem = migrations.problems[0];
 	checks.push({

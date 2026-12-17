@@ -18,6 +18,7 @@ test.describe
 		});
 
 		test("创建、预览、重命名、收藏、搜索与移动复制", async ({ page }) => {
+			const renamedFile = `说明-改名-${Date.now()}.txt`;
 			const folder = `E2E 资料 ${Date.now()}`;
 			const archive = `E2E 归档 ${Date.now()}`;
 
@@ -37,69 +38,59 @@ test.describe
 			// 重命名
 			await openContextMenu(page, "说明.txt");
 			await menuAction(page, "重命名");
-			await page.getByLabel("新名称").fill("说明-改名.txt");
+			await page.getByLabel("新名称").fill(renamedFile);
 			await page.getByRole("button", { name: "确定" }).click();
-			await expect(
-				page.getByText("说明-改名.txt", { exact: true }),
-			).toBeVisible();
+			await expect(page.getByText(renamedFile, { exact: true })).toBeVisible();
 
 			// 收藏
-			await openContextMenu(page, "说明-改名.txt");
+			await openContextMenu(page, renamedFile);
 			await menuAction(page, "收藏");
+			await expect(page.getByText("已加入收藏", { exact: true })).toBeVisible();
 			await page.goto("/favorites");
-			await expect(
-				page.getByText("说明-改名.txt", { exact: true }),
-			).toBeVisible();
+			await expect(page.getByText(renamedFile, { exact: true })).toBeVisible();
 
 			// 搜索
 			await page.goto("/files");
 			await page.getByLabel("搜索文件").first().fill("改名");
 			await page.getByLabel("搜索文件").first().press("Enter");
 			await page.waitForURL(/\/search\?/);
-			await expect(
-				page.getByText("说明-改名.txt", { exact: true }),
-			).toBeVisible();
+			await expect(page.getByText(renamedFile, { exact: true })).toBeVisible();
 
 			// 移动到归档文件夹
 			await page.goto("/files");
 			await openFolder(page, folder);
-			await openContextMenu(page, "说明-改名.txt");
+			await openContextMenu(page, renamedFile);
 			await menuAction(page, "移动到");
 			const picker = page.getByRole("dialog");
 			await picker.getByRole("button", { name: new RegExp(archive) }).click();
 			await picker.getByRole("button", { name: "移到这里" }).click();
-			await expect(
-				page.getByText("说明-改名.txt", { exact: true }),
-			).toHaveCount(0);
+			await expect(page.getByText(renamedFile, { exact: true })).toHaveCount(0);
 
 			await page.goto("/files");
 			await openFolder(page, archive);
-			await expect(
-				page.getByText("说明-改名.txt", { exact: true }),
-			).toBeVisible();
+			await expect(page.getByText(renamedFile, { exact: true })).toBeVisible();
 
 			// 复制回根目录
-			await openContextMenu(page, "说明-改名.txt");
+			await openContextMenu(page, renamedFile);
 			await menuAction(page, "复制");
 			const copyPicker = page.getByRole("dialog");
 			await copyPicker.getByRole("button", { name: "复制到这里" }).click();
-			await page.goto("/files");
 			await expect(
-				page.getByText("说明-改名.txt", { exact: true }),
+				page.getByText("已复制 1 项", { exact: true }),
 			).toBeVisible();
+			await page.goto("/files");
+			await expect(page.getByText(renamedFile, { exact: true })).toBeVisible();
 
 			// 下载
 			const downloadPromise = page.waitForEvent("download");
-			await openContextMenu(page, "说明-改名.txt");
+			await openContextMenu(page, renamedFile);
 			await menuAction(page, /下载/);
 			const download = await downloadPromise;
-			expect(download.suggestedFilename()).toContain("说明-改名.txt");
+			expect(download.suggestedFilename()).toContain(renamedFile);
 
 			// 批量选择与全选
 			await page.goto("/files");
-			await expect(
-				page.getByText("说明-改名.txt", { exact: true }),
-			).toBeVisible();
+			await expect(page.getByText(renamedFile, { exact: true })).toBeVisible();
 			const selectAll = page.getByLabel("全选当前列表");
 			await expect(selectAll).toBeEnabled();
 			await selectAll.check();

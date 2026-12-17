@@ -1,4 +1,39 @@
-import type { QueueJobName } from "@cloudstorage/api/context";
+import type { QueueJobName, QueuePort } from "@cloudstorage/api/context";
+
+export const MAIN_QUEUE_NAME = "cloudstorage";
+export const AI_QUEUE_NAME = "cloudstorage-ai";
+
+export const MAIN_QUEUE_DEFAULT_JOB_OPTIONS = {
+	attempts: 3,
+	backoff: { type: "exponential" as const, delay: 5000 },
+	removeOnComplete: 200,
+	removeOnFail: 500,
+};
+
+export const AI_QUEUE_DEFAULT_JOB_OPTIONS = {
+	attempts: 3,
+	backoff: { type: "exponential" as const, delay: 10_000 },
+	removeOnComplete: 200,
+	removeOnFail: 500,
+};
+
+export function isAiQueueJob(name: QueueJobName): boolean {
+	return name.startsWith("ai.");
+}
+
+export function resolveQueueJobId(
+	name: QueueJobName,
+	payload: Record<string, unknown>,
+	explicitJobId?: string,
+): string | undefined {
+	if (explicitJobId) return explicitJobId;
+	if (!isAiQueueJob(name)) return undefined;
+	const nodeId =
+		typeof payload.nodeId === "string" ? payload.nodeId.trim() : "";
+	if (!nodeId) return undefined;
+	// BullMQ 禁止自定义 jobId 包含冒号，统一使用下划线拼接以实现按节点去重。
+	return `${name.replace(/\./g, "_")}_${nodeId}`;
+}
 
 export function withTimeout<T>(
 	promise: Promise<T>,
@@ -30,6 +65,7 @@ type ExistingQueueJobLike = {
 
 export type QueueClientForEnqueue = {
 	waitUntilReady(): Promise<unknown>;
+	getJobCounts?(): Promise<unknown>;
 	getJob(jobId: string): Promise<ExistingQueueJobLike | undefined | null>;
 	add(
 		name: QueueJobName,
@@ -49,7 +85,7 @@ export async function enqueueWithTerminalCleanup(
 	name: QueueJobName,
 	payload: Record<string, unknown>,
 	options?: { jobId?: string; delayMs?: number },
-): Promise<void> {
+): Promise<void | "existing"> {
 	try {
 		await withTimeout(
 			Promise.resolve(queue.waitUntilReady()),
@@ -61,6 +97,12 @@ export async function enqueueWithTerminalCleanup(
 			const existing = await withTimeout(queue.getJob(jobId), 5000, "任务入队");
 			if (existing) {
 				const state = await withTimeout(existing.getState(), 5000, "任务入队");
+				if (
+					isAiQueueJob(name) &&
+					!shouldRemoveExistingJob(state) &&
+					state !== "unknown"
+				)
+					return "existing";
 				if (shouldRemoveExistingJob(state)) {
 					await withTimeout(
 						Promise.resolve(existing.remove()),
@@ -84,4 +126,53 @@ export async function enqueueWithTerminalCleanup(
 		console.error("[queue] 入队失败", (error as Error).message);
 		throw error;
 	}
+}
+
+async function checkQueueHealth(
+	queue: QueueClientForEnqueue,
+): Promise<boolean> {
+	try {
+		await withTimeout(
+			Promise.resolve(queue.waitUntilReady()),
+			3000,
+			"队列连接",
+		);
+		if (queue.getJobCounts) {
+			await withTimeout(
+				Promise.resolve(queue.getJobCounts()),
+				3000,
+				"队列状态查询",
+			);
+		}
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+export function createRoutedQueuePort(queues: {
+	mainQueue: QueueClientForEnqueue;
+	aiQueue: QueueClientForEnqueue;
+}): QueuePort {
+	return {
+		async enqueue(
+			name: QueueJobName,
+			payload: Record<string, unknown>,
+			options?: { jobId?: string; delayMs?: number },
+		): Promise<void | "existing"> {
+			const target = isAiQueueJob(name) ? queues.aiQueue : queues.mainQueue;
+			const jobId = resolveQueueJobId(name, payload, options?.jobId);
+			return enqueueWithTerminalCleanup(target, name, payload, {
+				...options,
+				jobId,
+			});
+		},
+		async health(): Promise<boolean> {
+			const [mainOk, aiOk] = await Promise.all([
+				checkQueueHealth(queues.mainQueue),
+				checkQueueHealth(queues.aiQueue),
+			]);
+			return mainOk && aiOk;
+		},
+	};
 }
