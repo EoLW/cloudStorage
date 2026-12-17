@@ -333,6 +333,8 @@ export function createAiModule(deps: AiModuleDeps): AiModule {
 			).trim();
 			const timeoutMs = override?.timeoutMs ?? resolved.embedding.timeoutMs;
 			const dimensions = override?.dimensions ?? resolved.embedding.dimensions;
+			const sendDimensions =
+				override?.sendDimensions ?? resolved.embedding.sendDimensions;
 
 			if (!baseUrl || !model) {
 				return {
@@ -349,7 +351,7 @@ export function createAiModule(deps: AiModuleDeps): AiModule {
 					apiKey,
 					model,
 					input: "connection probe",
-					dimensions,
+					dimensions: sendDimensions ? dimensions : undefined,
 					timeoutMs,
 					maxRetries: 0,
 					signal: options?.signal,

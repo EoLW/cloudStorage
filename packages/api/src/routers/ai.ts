@@ -58,6 +58,7 @@ const updateConfigInputSchema = z.object({
 		apiKey: apiKeySchema,
 		model: modelNameSchema,
 		dimensions: z.number().int().min(64).max(4096),
+		sendDimensions: z.boolean().optional(),
 		timeoutMs: timeoutMsSchema,
 	}),
 	retrieval: z.object({
@@ -75,6 +76,7 @@ const probeInputSchema = z.object({
 			apiKey: apiKeySchema,
 			model: modelNameSchema.optional(),
 			dimensions: z.number().int().min(64).max(4096).optional(),
+			sendDimensions: z.boolean().optional(),
 			timeoutMs: timeoutMsSchema.optional(),
 		})
 		.optional(),
@@ -107,6 +109,7 @@ export const aiRouter = {
 							baseUrl: result.config.embedding.baseUrl,
 							model: result.config.embedding.model,
 							dimensions: result.config.embedding.dimensions,
+							sendDimensions: result.config.embedding.sendDimensions,
 							timeoutMs: result.config.embedding.timeoutMs,
 							apiKey: input.embedding.apiKey ? "[已更新]" : undefined,
 							apiKeyConfigured: result.config.embedding.apiKeyConfigured,

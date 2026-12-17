@@ -12,7 +12,7 @@ import {
 import { user } from "./auth";
 import { driveNodes } from "./drive";
 
-export const AI_EMBEDDING_COLUMN_DIMENSIONS = 1536;
+export const AI_EMBEDDING_COLUMN_DIMENSIONS = 1024;
 
 export const AI_DOCUMENT_INDEX_STATUSES = [
 	"pending",

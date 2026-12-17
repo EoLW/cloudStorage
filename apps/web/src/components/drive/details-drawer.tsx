@@ -9,6 +9,7 @@ import {
 	Star,
 	StarOff,
 } from "lucide-react";
+import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -39,8 +40,10 @@ export function DetailsDrawer({
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 }) {
+	const pathname = usePathname();
 	const queryClient = useQueryClient();
 	const { askInScope } = useAiChat();
+	const isFilesPage = pathname === "/files";
 	const [triggeringIndex, setTriggeringIndex] = useState(false);
 	const detailQuery = useQuery({
 		queryKey: ["files", "detail", nodeId],
@@ -265,22 +268,24 @@ export function DetailsDrawer({
 									)}
 								</div>
 
-								<Button
-									fullWidth
-									onPress={() => {
-										askInScope({
-											scopeType:
-												detail.node.type === "folder" ? "folder" : "file",
-											scopeNodeId: detail.node.id,
-											scopeNodeName: detail.node.name,
-										});
-									}}
-									size="sm"
-									variant="tertiary"
-								>
-									<MessageSquareText className="size-4" />
-									在此范围提问
-								</Button>
+								{isFilesPage ? (
+									<Button
+										fullWidth
+										onPress={() => {
+											askInScope({
+												scopeType:
+													detail.node.type === "folder" ? "folder" : "file",
+												scopeNodeId: detail.node.id,
+												scopeNodeName: detail.node.name,
+											});
+										}}
+										size="sm"
+										variant="tertiary"
+									>
+										<MessageSquareText className="size-4" />
+										在此范围提问
+									</Button>
+								) : null}
 
 								<Button
 									fullWidth

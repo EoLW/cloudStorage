@@ -1,6 +1,5 @@
 "use client";
 
-import { AiChatDrawer } from "@/components/ai/ai-chat-drawer";
 import { AiChatProvider } from "@/components/ai/ai-chat-provider";
 import { AuthGate } from "@/components/session-provider";
 import { AppShell } from "@/components/shell/app-shell";
@@ -18,7 +17,6 @@ export default function DriveLayout({
 			<UploadProvider>
 				<AiChatProvider>
 					<AppShell>{children}</AppShell>
-					<AiChatDrawer />
 					<UploadPanel />
 					<UploadDialog />
 				</AiChatProvider>

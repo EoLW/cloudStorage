@@ -5,7 +5,7 @@ import {
 	type ServerResponse,
 } from "node:http";
 
-const EMBEDDING_DIM = 1536;
+const EMBEDDING_DIM = 1024;
 
 /**
  * 确定性主题词映射：不同主题占用正交向量基维度，确保 E2E 中：
@@ -366,7 +366,7 @@ export class OpenAiStubServer {
 		res.end(
 			JSON.stringify({
 				object: "list",
-				model: typeof body.model === "string" ? body.model : "e2e-embed-1536",
+				model: typeof body.model === "string" ? body.model : "e2e-embed-1024",
 				data,
 				usage: {
 					prompt_tokens: inputs.length * 8,

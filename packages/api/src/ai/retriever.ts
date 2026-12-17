@@ -457,7 +457,9 @@ export async function retrieveRelevantChunks(
 		apiKey: resolved.embedding.apiKey,
 		model: embeddingModel,
 		input: query,
-		dimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
+		dimensions: resolved.embedding.sendDimensions
+			? AI_EMBEDDING_COLUMN_DIMENSIONS
+			: undefined,
 		timeoutMs: resolved.embedding.timeoutMs,
 		signal: input.signal,
 	});

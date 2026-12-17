@@ -459,7 +459,7 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 				baseUrl: "http://127.0.0.1:11434/v1",
 				apiKey: "sk-embed",
 				model,
-				dimensions: 1536,
+				dimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
 				timeoutMs: 30_000,
 			},
 			retrieval: {
@@ -534,7 +534,7 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 			.where(eq(aiDocumentIndexes.nodeId, docNode.id));
 		expect(readyRow?.status).toBe("ready");
 		expect(readyRow?.embeddingModel).toBe("text-embedding-3-small");
-		expect(readyRow?.embeddingDimensions).toBe(1536);
+		expect(readyRow?.embeddingDimensions).toBe(AI_EMBEDDING_COLUMN_DIMENSIONS);
 		expect(readyRow?.chunkCount).toBe(1);
 		expect(readyRow?.contentSha256).toBeTruthy();
 
@@ -543,7 +543,9 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 			.from(aiDocumentChunks)
 			.where(eq(aiDocumentChunks.nodeId, docNode.id));
 		expect(chunkRows).toHaveLength(1);
-		expect(chunkRows[0]?.embedding).toHaveLength(1536);
+		expect(chunkRows[0]?.embedding).toHaveLength(
+			AI_EMBEDDING_COLUMN_DIMENSIONS,
+		);
 		expect(chunkRows[0]?.locator).toMatchObject({
 			kind: "markdown",
 			headingPath: ["部署指南"],
@@ -722,7 +724,7 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 			embedding: {
 				baseUrl: "http://127.0.0.1:11434/v1",
 				model: "text-embedding-3-small",
-				dimensions: 1536,
+				dimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
 				timeoutMs: 30_000,
 			},
 			retrieval: { topK: 8, minSimilarity: 0.25, maxFileSizeMb: 20 },
@@ -1201,7 +1203,7 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 					embedding: {
 						baseUrl: "http://127.0.0.1:11434/v1",
 						model: "embed-v2",
-						dimensions: 1536,
+						dimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
 						timeoutMs: 30_000,
 					},
 					retrieval: { topK: 8, minSimilarity: 0.25, maxFileSizeMb: 20 },

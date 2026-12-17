@@ -1,0 +1,37 @@
+{
+	"type": "diff",
+	"version": "10",
+	"dialect": "postgres",
+	"id": "3a46717d-29df-46c4-a29b-694398e597a8",
+	"prevIds": ["e6789085-4c17-4a47-ae6f-fdbed3eac4ac"],
+	"footprints": [
+		{
+			"statementType": "alter_column",
+			"statementTarget": [
+				"column",
+				"public",
+				"ai_document_chunks",
+				"embedding"
+			],
+			"writes": [
+				"s|colprop|public.ai_document_chunks.embedding.type",
+				"s|colprop|public.ai_document_chunks.embedding.default"
+			],
+			"reads": [
+				"n|tbl|public.ai_document_chunks",
+				"n|sch|public",
+				"n|col|public.ai_document_chunks.embedding"
+			],
+			"sqlHash": "2122b64ef609e353"
+		}
+	],
+	"deltas": [
+		{
+			"op": "alter",
+			"key": "columns\u0000[\"public\",\"ai_document_chunks\",\"embedding\"]",
+			"set": {
+				"type": "halfvec(1024)"
+			}
+		}
+	]
+}

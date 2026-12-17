@@ -602,7 +602,9 @@ export async function indexDocumentNode(
 				apiKey: resolved.embedding.apiKey,
 				model: embeddingModel,
 				input: batch.map((chunk) => chunk.content),
-				dimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
+				dimensions: resolved.embedding.sendDimensions
+					? AI_EMBEDDING_COLUMN_DIMENSIONS
+					: undefined,
 				timeoutMs: resolved.embedding.timeoutMs,
 			});
 

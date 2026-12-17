@@ -523,4 +523,83 @@ describe("两级门控混合检索（真实 PostgreSQL + halfvec + Intl.Segmente
 			fileUnderTrashedFolder,
 		);
 	});
+
+	it("关闭 sendDimensions 后，后台索引与混合检索请求体均不附带 dimensions 字段并正常完成召回", async () => {
+		const seenBodies: Array<Record<string, unknown>> = [];
+		const strictBgeFetch: FetchLike = async (_input, init) => {
+			const body = JSON.parse(String(init?.body ?? "{}")) as Record<
+				string,
+				unknown
+			>;
+			seenBodies.push(body);
+			if ("dimensions" in body) {
+				return new Response(
+					JSON.stringify({
+						error: { message: "dimensions is not supported for BAAI/bge-m3" },
+					}),
+					{ status: 400, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			const inputs = Array.isArray(body.input)
+				? (body.input as string[])
+				: [String(body.input ?? "")];
+			return new Response(
+				JSON.stringify({
+					model: "BAAI/bge-m3",
+					data: inputs.map((text, index) => ({
+						index,
+						embedding: text.includes("原生维度")
+							? makeSparseVector({ 0: 1 })
+							: makeSparseVector({ 1: 1 }),
+					})),
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		};
+
+		const aiBge = createAiModule({
+			db,
+			encryptionKey: TEST_ENCRYPTION_KEY,
+			storage,
+			fetch: strictBgeFetch,
+		});
+
+		await aiBge.updateConfig({
+			enabled: true,
+			chat: {
+				baseUrl: "http://127.0.0.1:11434/v1",
+				apiKey: "sk-chat",
+				model: "deepseek-chat",
+				timeoutMs: 30_000,
+			},
+			embedding: {
+				baseUrl: "http://127.0.0.1:11434/v1",
+				apiKey: "sk-embed",
+				model: "BAAI/bge-m3",
+				dimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
+				sendDimensions: false,
+				timeoutMs: 30_000,
+			},
+			retrieval: { topK: 8, minSimilarity: 0.25, maxFileSizeMb: 20 },
+		});
+
+		const fileId = await createAndIndexFile(aiBge, {
+			name: "bge-m3-note.md",
+			content:
+				"BAAI/bge-m3 是原生维度为 1024 的向量化模型，不应在请求体中附带 dimensions。",
+		});
+
+		const retrievalRes = await aiBge.retrieve({
+			query: "原生维度",
+			scope: { scopeType: "file", scopeNodeId: fileId },
+		});
+		expect(retrievalRes.shortCircuited).toBe(false);
+		expect(retrievalRes.hits).toHaveLength(1);
+		expect(retrievalRes.hits[0]?.nodeId).toBe(fileId);
+
+		expect(seenBodies.length).toBeGreaterThanOrEqual(2);
+		for (const body of seenBodies) {
+			expect("dimensions" in body).toBe(false);
+		}
+	});
 });

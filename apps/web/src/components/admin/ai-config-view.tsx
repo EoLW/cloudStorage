@@ -54,6 +54,7 @@ export function AiConfigView() {
 	const [embeddingApiKey, setEmbeddingApiKey] = useState("");
 	const [embeddingModel, setEmbeddingModel] = useState("");
 	const [embeddingDimensions, setEmbeddingDimensions] = useState("1024");
+	const [embeddingSendDimensions, setEmbeddingSendDimensions] = useState(true);
 	const [embeddingTimeoutMs, setEmbeddingTimeoutMs] = useState("30000");
 
 	const [topK, setTopK] = useState("8");
@@ -104,6 +105,7 @@ export function AiConfigView() {
 		setEmbeddingApiKey("");
 		setEmbeddingModel(data.embedding.model);
 		setEmbeddingDimensions(String(data.embedding.dimensions));
+		setEmbeddingSendDimensions(data.embedding.sendDimensions);
 		setEmbeddingTimeoutMs(String(data.embedding.timeoutMs));
 		setTopK(String(data.retrieval.topK));
 		setMinSimilarity(String(data.retrieval.minSimilarity));
@@ -132,6 +134,7 @@ export function AiConfigView() {
 					dimensions: Math.round(
 						parseNumberInput(embeddingDimensions, LOCKED_EMBEDDING_DIMENSION),
 					),
+					sendDimensions: embeddingSendDimensions,
 					timeoutMs: Math.round(parseNumberInput(embeddingTimeoutMs, 30_000)),
 				},
 				retrieval: {
@@ -195,6 +198,7 @@ export function AiConfigView() {
 					dimensions: Math.round(
 						parseNumberInput(embeddingDimensions, LOCKED_EMBEDDING_DIMENSION),
 					),
+					sendDimensions: embeddingSendDimensions,
 					timeoutMs: Math.round(parseNumberInput(embeddingTimeoutMs, 30_000)),
 				},
 			});
@@ -517,6 +521,24 @@ export function AiConfigView() {
 									<Input fullWidth min={1000} max={300000} type="number" />
 								</TextField>
 							</div>
+						</div>
+
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<Switch
+								aria-label="请求体附带 dimensions 参数"
+								isSelected={embeddingSendDimensions}
+								onChange={setEmbeddingSendDimensions}
+							>
+								<Switch.Content>
+									<Switch.Control>
+										<Switch.Thumb />
+									</Switch.Control>
+									请求体附带 dimensions 参数
+								</Switch.Content>
+							</Switch>
+							<span className={styles.probeMeta}>
+								BAAI/bge-m3 等原生固定维度模型请关闭
+							</span>
 						</div>
 
 						{embeddingProbeResult ? (

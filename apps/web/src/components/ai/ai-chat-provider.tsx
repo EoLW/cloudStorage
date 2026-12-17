@@ -2,10 +2,12 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
+import { usePathname } from "next/navigation";
 import {
 	createContext,
 	useCallback,
 	useContext,
+	useEffect,
 	useMemo,
 	useReducer,
 	useRef,
@@ -83,6 +85,7 @@ type AiChatContextValue = {
 const AiChatContext = createContext<AiChatContextValue | null>(null);
 
 export function AiChatProvider({ children }: { children: React.ReactNode }) {
+	const pathname = usePathname();
 	const queryClient = useQueryClient();
 	const [coordinator, dispatch] = useReducer(
 		aiDrawerCoordinatorReducer,
@@ -132,6 +135,12 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 	const openAiDrawer = useCallback(() => dispatch({ type: "open-ai" }), []);
 	const closeAiDrawer = useCallback(() => dispatch({ type: "close-ai" }), []);
 	const toggleAiDrawer = useCallback(() => dispatch({ type: "toggle-ai" }), []);
+
+	useEffect(() => {
+		if (pathname !== "/files") {
+			dispatch({ type: "close-ai" });
+		}
+	}, [pathname]);
 	const openDetailsDrawer = useCallback(
 		(nodeId: string) => dispatch({ type: "open-details", nodeId }),
 		[],

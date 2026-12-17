@@ -32,6 +32,7 @@ export const DEFAULT_AI_CONFIG_STORED: AiConfigStored = {
 		apiKeyEncrypted: null,
 		model: "",
 		dimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
+		sendDimensions: true,
 		timeoutMs: 30_000,
 	},
 	retrieval: {
@@ -65,6 +66,10 @@ function mergeStoredConfig(
 				raw.embedding.dimensions > 0
 					? raw.embedding.dimensions
 					: DEFAULT_AI_CONFIG_STORED.embedding.dimensions,
+			sendDimensions:
+				typeof raw?.embedding?.sendDimensions === "boolean"
+					? raw.embedding.sendDimensions
+					: DEFAULT_AI_CONFIG_STORED.embedding.sendDimensions,
 			timeoutMs:
 				typeof raw?.embedding?.timeoutMs === "number" &&
 				raw.embedding.timeoutMs > 0
@@ -133,6 +138,10 @@ export function toPublicAiConfig(
 			apiKeyMasked: embeddingKeyConfigured ? MASKED_API_KEY : null,
 			model: merged.embedding.model,
 			dimensions: merged.embedding.dimensions,
+			sendDimensions:
+				merged.embedding.sendDimensions ??
+				DEFAULT_AI_CONFIG_STORED.embedding.sendDimensions ??
+				true,
 			timeoutMs: merged.embedding.timeoutMs,
 		},
 		retrieval: {
@@ -167,6 +176,10 @@ export function resolveAiConfig(
 				: "",
 			model: merged.embedding.model,
 			dimensions: merged.embedding.dimensions,
+			sendDimensions:
+				merged.embedding.sendDimensions ??
+				DEFAULT_AI_CONFIG_STORED.embedding.sendDimensions ??
+				true,
 			timeoutMs: merged.embedding.timeoutMs,
 		},
 		retrieval: {
@@ -279,6 +292,10 @@ export async function saveAiConfig(
 				: (existing?.embedding.apiKeyEncrypted ?? null),
 			model: embeddingModel,
 			dimensions: input.embedding.dimensions,
+			sendDimensions:
+				input.embedding.sendDimensions ??
+				existing?.embedding.sendDimensions ??
+				DEFAULT_AI_CONFIG_STORED.embedding.sendDimensions,
 			timeoutMs: input.embedding.timeoutMs,
 		},
 		retrieval: {

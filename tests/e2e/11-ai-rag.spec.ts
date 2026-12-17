@@ -130,10 +130,10 @@ test.describe
 			await page
 				.locator('input[name="embeddingApiKey"]')
 				.fill("e2e-embed-secret");
-			await page.locator('input[name="embeddingModel"]').fill("e2e-embed-1536");
-			await page.locator('input[name="embeddingDimensions"]').fill("1536");
+			await page.locator('input[name="embeddingModel"]').fill("e2e-embed-1024");
+			await page.locator('input[name="embeddingDimensions"]').fill("1024");
 
-			// 实时探活：对话模型与向量化模型（验证延迟与 1536 维）
+			// 实时探活：对话模型与向量化模型（验证延迟与 1024 维）
 			await page.getByRole("button", { name: "测试对话连接" }).click();
 			await expect(page.getByText(/对话连通正常（\d+ ms）/)).toBeVisible({
 				timeout: 15_000,
@@ -141,7 +141,7 @@ test.describe
 
 			await page.getByRole("button", { name: "测试向量连接" }).click();
 			await expect(
-				page.getByText(/向量化连通正常（\d+ ms · 实测维度 1536）/),
+				page.getByText(/向量化连通正常（\d+ ms · 实测维度 1024）/),
 			).toBeVisible({ timeout: 15_000 });
 
 			// 开启总开关并保存
@@ -288,14 +288,35 @@ test.describe
 				drawer.getByRole("button", { name: "停止生成" }),
 			).toBeVisible();
 
-			// 先收起抽屉，再切换侧边栏目录（从 /files 到 /favorites），然后重新打开抽屉验证未中断
-			await drawer.getByRole("button", { name: "Close" }).click();
-			await expect(drawer).toBeHidden({ timeout: 10_000 });
+			// 验证非模态停靠抽屉不覆盖顶栏 Header
+			const headerBox = await page.locator("header").first().boundingBox();
+			const drawerBox = await drawer.boundingBox();
+			expect(headerBox).toBeTruthy();
+			expect(drawerBox).toBeTruthy();
+			if (headerBox && drawerBox) {
+				expect(drawerBox.y).toBeGreaterThanOrEqual(
+					headerBox.y + headerBox.height - 1,
+				);
+			}
+
+			// 抽屉保持展开时直接操作侧边栏切到 /favorites：无遮罩拦截、切页自动关闭、非全部文件页无入口
 			await page
 				.getByRole("navigation", { name: "主导航" })
 				.getByRole("link", { name: "收藏" })
 				.click();
 			await page.waitForURL(/\/favorites/);
+			await expect(drawer).toBeHidden({ timeout: 10_000 });
+			await expect(
+				page.locator('button[aria-label="打开 AI 问答"]'),
+			).toHaveCount(0);
+
+			// 切回全部文件页：抽屉默认保持关闭，按需重新展开后流式生成仍未中断
+			await page
+				.getByRole("navigation", { name: "主导航" })
+				.getByRole("link", { name: "全部文件" })
+				.click();
+			await page.waitForURL(/\/files/);
+			await expect(drawer).toBeHidden({ timeout: 10_000 });
 			await openAiDrawer(page);
 			await expect(
 				drawer.getByRole("button", { name: "停止生成" }),

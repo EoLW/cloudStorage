@@ -33,6 +33,7 @@ export type AiEmbeddingModelConfigStored = {
 	apiKeyEncrypted: string | null;
 	model: string;
 	dimensions: number;
+	sendDimensions?: boolean;
 	timeoutMs: number;
 };
 
@@ -64,6 +65,7 @@ export type AiEmbeddingModelConfigPublic = {
 	apiKeyMasked: string | null;
 	model: string;
 	dimensions: number;
+	sendDimensions: boolean;
 	timeoutMs: number;
 };
 
@@ -88,6 +90,7 @@ export type AiEmbeddingModelConfigResolved = {
 	apiKey: string;
 	model: string;
 	dimensions: number;
+	sendDimensions: boolean;
 	timeoutMs: number;
 };
 
@@ -112,6 +115,7 @@ export type AiConfigUpdateInput = {
 		apiKey?: string;
 		model: string;
 		dimensions: number;
+		sendDimensions?: boolean;
 		timeoutMs: number;
 	};
 	retrieval: AiRetrievalConfig;
@@ -131,6 +135,7 @@ export type AiProbeOverride = {
 	apiKey?: string;
 	model?: string;
 	dimensions?: number;
+	sendDimensions?: boolean;
 	timeoutMs?: number;
 };
 

@@ -734,7 +734,7 @@ export function FileBrowser({
 				icon: Info,
 				onSelect: () => openDetailsDrawer(node.id),
 			},
-			...(!multi
+			...(!multi && mode === "files"
 				? [
 						{
 							id: "ai-ask-scope",

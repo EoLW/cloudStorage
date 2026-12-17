@@ -677,7 +677,7 @@ describe("PDF 与 DOCX 后台索引 Worker 集成（真实 PostgreSQL）", () =>
 				baseUrl,
 				apiKey: "sk-embed",
 				model: "text-embedding-3-small",
-				dimensions: 1536,
+				dimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
 				timeoutMs: 30_000,
 			},
 			retrieval: { topK: 8, minSimilarity: 0.25, maxFileSizeMb: 20 },

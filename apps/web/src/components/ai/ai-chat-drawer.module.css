@@ -1,9 +1,15 @@
-.dialog {
-	width: min(480px, 96vw);
+.panel {
+	position: fixed;
+	top: 61px;
+	right: 0;
+	bottom: 0;
+	width: min(460px, 96vw);
 	display: flex;
 	flex-direction: column;
-	height: 100%;
-	padding: 0;
+	background: var(--surface);
+	border-left: 1px solid var(--border);
+	box-shadow: -8px 0 28px -12px rgba(0, 0, 0, 0.22);
+	z-index: 25;
 }
 
 .header {

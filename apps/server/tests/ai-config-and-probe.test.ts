@@ -498,7 +498,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 				baseUrl: "http://127.0.0.1:11434/v1",
 				apiKey: "sk-embed-secret-654321",
 				model: "bge-m3",
-				dimensions: 1536,
+				dimensions: 1024,
 				timeoutMs: 20_000,
 			},
 			retrieval: {
@@ -544,7 +544,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 			embedding: {
 				baseUrl: "http://127.0.0.1:11434/v1",
 				model: "text-embedding-v3",
-				dimensions: 1536,
+				dimensions: 1024,
 				timeoutMs: 25_000,
 			},
 			retrieval: {
@@ -582,7 +582,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 					embedding: {
 						baseUrl: "http://127.0.0.1:11434/v1",
 						model: "bge-m3",
-						dimensions: 1536,
+						dimensions: 1024,
 						timeoutMs: 30_000,
 					},
 					retrieval: { topK: 8, minSimilarity: 0.25, maxFileSizeMb: 20 },
@@ -604,7 +604,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 					embedding: {
 						baseUrl: "",
 						model: "",
-						dimensions: 1536,
+						dimensions: 1024,
 						timeoutMs: 30_000,
 					},
 					retrieval: { topK: 8, minSimilarity: 0.25, maxFileSizeMb: 20 },
@@ -630,7 +630,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 			if (url.endsWith("/embeddings")) {
 				return jsonResponse({
 					model: "unsaved-embed-model",
-					data: [{ index: 0, embedding: Array(1536).fill(0.1) }],
+					data: [{ index: 0, embedding: Array(1024).fill(0.1) }],
 					usage: { prompt_tokens: 3, total_tokens: 3 },
 				});
 			}
@@ -656,7 +656,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 				baseUrl: "http://127.0.0.1:8081/v1",
 				apiKey: "sk-saved-embed",
 				model: "saved-embed",
-				dimensions: 1536,
+				dimensions: 1024,
 				timeoutMs: 10_000,
 			},
 			retrieval: { topK: 8, minSimilarity: 0.25, maxFileSizeMb: 20 },
@@ -685,11 +685,11 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 				baseUrl: "http://127.0.0.1:11434/v1",
 				apiKey: "",
 				model: "unsaved-embed-model",
-				dimensions: 1536,
+				dimensions: 1024,
 			},
 		});
 		expect(embedProbe.ok).toBe(true);
-		expect(embedProbe.detectedDim).toBe(1536);
+		expect(embedProbe.detectedDim).toBe(1024);
 		expect(embedProbe.latencyMs).toBeGreaterThanOrEqual(0);
 		expect(seenAuths[1]).toBe("Bearer sk-saved-embed");
 	});
@@ -708,7 +708,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 				baseUrl: "https://api.example.com/v1",
 				apiKey: "sk-wrong",
 				model: "text-embedding-3-small",
-				dimensions: 1536,
+				dimensions: 1024,
 			},
 		});
 		expect(authErr.ok).toBe(false);
@@ -752,7 +752,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 				baseUrl: "http://127.0.0.1:11434/v1",
 				apiKey: "sk-super-secret-embed-key",
 				model: "bge-m3",
-				dimensions: 1536,
+				dimensions: 1024,
 				timeoutMs: 30_000,
 			},
 			retrieval: {
@@ -798,7 +798,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 		const mockFetch: FetchLike = async () =>
 			jsonResponse({
 				model: "bge-m3",
-				data: [{ index: 0, embedding: Array(1536).fill(0.25) }],
+				data: [{ index: 0, embedding: Array(1024).fill(0.25) }],
 			});
 		const founder = createRouterContext("founder", mockFetch);
 
@@ -827,10 +827,10 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 			{ context: founder.context },
 		);
 		expect(probeRes.ok).toBe(true);
-		expect(probeRes.detectedDim).toBe(1536);
+		expect(probeRes.detectedDim).toBe(1024);
 	});
 
-	it("配置更新拦截与数据库向量列维度（1536）不一致的提交并给出明确提示", async () => {
+	it("配置更新拦截与数据库向量列维度（1024）不一致的提交并给出明确提示", async () => {
 		const ai = createAiModule({
 			db,
 			encryptionKey: TEST_ENCRYPTION_KEY,
@@ -849,7 +849,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 					baseUrl: "http://127.0.0.1:11434/v1",
 					apiKey: "sk-embed",
 					model: "bge-m3",
-					dimensions: 1024,
+					dimensions: 1536,
 					timeoutMs: 30_000,
 				},
 				retrieval: { topK: 8, minSimilarity: 0.25, maxFileSizeMb: 20 },
@@ -858,7 +858,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 			(err: unknown) =>
 				isAiError(err) &&
 				err.code === AI_ERROR_CODES.AI_DIMENSION_MISMATCH &&
-				err.message.includes("1536"),
+				err.message.includes("1024"),
 		);
 
 		const founder = createRouterContext("founder");
@@ -886,7 +886,85 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 			(err: unknown) =>
 				err instanceof ORPCError &&
 				err.code === "BAD_REQUEST" &&
-				err.message.includes("1536"),
+				err.message.includes("1024"),
 		);
+	});
+
+	it("embedding.sendDimensions 开关默认开启，关闭后探活与保存均兼容不接受 dimensions 参数的模型（如 BAAI/bge-m3）", async () => {
+		const capturedBodies: Array<Record<string, unknown>> = [];
+		const mockFetch: FetchLike = async (_input, init) => {
+			const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<
+				string,
+				unknown
+			>;
+			capturedBodies.push(parsed);
+			return jsonResponse({
+				model: "BAAI/bge-m3",
+				data: [{ index: 0, embedding: Array(1024).fill(0.1) }],
+			});
+		};
+
+		const ai = createAiModule({
+			db,
+			encryptionKey: TEST_ENCRYPTION_KEY,
+			fetch: mockFetch,
+		});
+
+		// 默认值应为 true
+		const initial = await ai.getConfig();
+		expect(initial.embedding.sendDimensions).toBe(true);
+
+		// 保存为 false
+		const saved = await ai.updateConfig({
+			enabled: true,
+			chat: {
+				baseUrl: "https://api.example.com/v1",
+				apiKey: "sk-chat",
+				model: "deepseek-chat",
+				timeoutMs: 30_000,
+			},
+			embedding: {
+				baseUrl: "https://api.example.com/v1",
+				apiKey: "sk-embed",
+				model: "BAAI/bge-m3",
+				dimensions: 1024,
+				sendDimensions: false,
+				timeoutMs: 30_000,
+			},
+			retrieval: { topK: 8, minSimilarity: 0.25, maxFileSizeMb: 20 },
+		});
+		expect(saved.config.embedding.sendDimensions).toBe(false);
+
+		// 未传 sendDimensions 更新其他项时保留既有 false
+		const updatedWithoutFlag = await ai.updateConfig({
+			enabled: true,
+			chat: {
+				baseUrl: "https://api.example.com/v1",
+				model: "deepseek-chat",
+				timeoutMs: 30_000,
+			},
+			embedding: {
+				baseUrl: "https://api.example.com/v1",
+				model: "BAAI/bge-m3",
+				dimensions: 1024,
+				timeoutMs: 20_000,
+			},
+			retrieval: { topK: 8, minSimilarity: 0.25, maxFileSizeMb: 20 },
+		});
+		expect(updatedWithoutFlag.config.embedding.sendDimensions).toBe(false);
+
+		// 使用已保存配置探活：请求体不含 dimensions
+		const probeSaved = await ai.probeConnection({ target: "embedding" });
+		expect(probeSaved.ok).toBe(true);
+		expect(probeSaved.detectedDim).toBe(1024);
+		expect("dimensions" in (capturedBodies[0] ?? {})).toBe(false);
+
+		// 探活通过 override 显式开启 sendDimensions: true：请求体附带 dimensions=1024
+		const probeOverrideOn = await ai.probeConnection({
+			target: "embedding",
+			override: { sendDimensions: true },
+		});
+		expect(probeOverrideOn.ok).toBe(true);
+		expect(capturedBodies[1]?.dimensions).toBe(1024);
 	});
 });
