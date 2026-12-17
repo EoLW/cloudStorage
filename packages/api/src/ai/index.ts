@@ -83,6 +83,8 @@ export {
 	type AiChunkPage,
 	type AiDocumentPage,
 	type AiDocumentPageInput,
+	LOCAL_DOCUMENT_MAX_BYTES,
+	LOCAL_DOCUMENT_MAX_MB,
 	paginateChunks,
 } from "./document-page";
 export {

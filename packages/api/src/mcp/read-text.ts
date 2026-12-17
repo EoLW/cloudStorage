@@ -6,8 +6,11 @@ import {
 	classifyAiDocumentKind,
 	createAiModule,
 	extractDocument,
+	LOCAL_DOCUMENT_MAX_BYTES,
+	LOCAL_DOCUMENT_MAX_MB,
 	paginateChunks,
 } from "../ai";
+import { readStreamWithByteLimit } from "../lib/read-stream";
 import { createObjectModule } from "../objects";
 import type { McpToolContext } from "./handler";
 import { McpToolError } from "./tool-result";
@@ -111,18 +114,17 @@ async function readDocument(
 		queue: context.queue,
 		now: context.now,
 	});
-	const input = { nodeId: node.id, offset, limit };
-	const indexIfMissing =
-		node.size > LOCAL_MB * MB
-			? {
-					size: node.size,
-					async checkAccess(tx: Pick<Database, "select">) {
-						await sandbox.lockNode(tx, node.id);
-						signal.throwIfAborted();
-					},
-				}
-			: undefined;
-	const page = await ai.readDocumentPage({ ...input, indexIfMissing });
+	const input = {
+		nodeId: node.id,
+		offset,
+		limit,
+		size: node.size,
+		async checkAccess(tx: Pick<Database, "select">) {
+			await sandbox.lockNode(tx, node.id);
+			signal.throwIfAborted();
+		},
+	};
+	const page = await ai.readDocumentPage(input);
 	if (page) {
 		if ("chunks" in page) return chunkPage("index", page);
 		if (page.status === "pending")
@@ -133,7 +135,10 @@ async function readDocument(
 		tools.signal.throwIfAborted();
 		// 排队期间文件可能已被移动、删除或完成索引。
 		const current = await sandbox.resolveId(node.id);
-		const cached = await ai.readDocumentPage(input);
+		const cached = await ai.readDocumentPage({
+			...input,
+			size: current.node.size,
+		});
 		if (cached) return "chunks" in cached ? chunkPage("index", cached) : cached;
 		return extractLocal(tools, current.node, offset, limit);
 	});
@@ -153,8 +158,6 @@ async function withExtractionPermit<T>(extract: () => Promise<T>) {
 	}
 }
 
-const MB = 1024 * 1024;
-const LOCAL_MB = 5;
 async function extractLocal(
 	tools: McpToolContext,
 	node: DriveNodeRow,
@@ -162,20 +165,18 @@ async function extractLocal(
 	limit: number,
 ) {
 	const stream = await openStream(tools, node.id);
-	const buffers: Buffer[] = [];
-	let size = 0;
-	for await (const part of stream) {
-		size += part.length;
-		if (size > LOCAL_MB * MB) throw new McpToolError("超过本地提取上限");
-		buffers.push(part);
-	}
+	const result = await readStreamWithByteLimit(
+		stream,
+		LOCAL_DOCUMENT_MAX_BYTES,
+	);
+	if (result.exceeded) throw new McpToolError("超过本地提取上限");
 	tools.signal.throwIfAborted();
 	const extraction = await extractDocument({
 		nodeName: node.name,
 		extension: node.extension,
 		mimeType: node.mimeType,
-		buffer: Buffer.concat(buffers, size),
-		maxFileSizeMb: LOCAL_MB,
+		buffer: result.buffer,
+		maxFileSizeMb: LOCAL_DOCUMENT_MAX_MB,
 	});
 	tools.signal.throwIfAborted();
 	if (extraction.status === "failed") throw new McpToolError(extraction.reason);

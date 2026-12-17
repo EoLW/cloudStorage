@@ -1,0 +1,1 @@
+ALTER TABLE "ai_document_indexes" ADD COLUMN "skip_reason" text;

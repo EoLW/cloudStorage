@@ -11,15 +11,17 @@ import {
 import type { ExtractedChunk } from "./extractors";
 import {
 	type AiIndexerDeps,
-	type IndexIfMissing,
+	type DocumentIndexRequest,
 	requestDocumentIndex,
 } from "./indexer";
 
-export type AiDocumentPageInput = {
-	nodeId: string;
+// 本地提取的资源上限独立于管理员可调的后台索引上限。
+export const LOCAL_DOCUMENT_MAX_MB = 5;
+export const LOCAL_DOCUMENT_MAX_BYTES = LOCAL_DOCUMENT_MAX_MB * 1024 * 1024;
+
+export type AiDocumentPageInput = DocumentIndexRequest & {
 	offset: number;
 	limit: number;
-	indexIfMissing?: IndexIfMissing;
 };
 
 type Chunk = Pick<ExtractedChunk, "chunkIndex" | "content" | "locator">;
@@ -53,13 +55,14 @@ export function paginateChunks(
 
 async function indexedPage(
 	db: Database,
-	{ nodeId, offset, limit }: AiDocumentPageInput,
+	{ nodeId, offset, limit, size }: AiDocumentPageInput,
 ): Promise<AiDocumentPage | null> {
 	const { chunkIndex, content, locator } = aiDocumentChunks;
 	// 在同一个快照中读取状态和正文，避免 Worker 替换分块时读到不同版本。
 	const rows = await db
 		.select({
 			status: aiDocumentIndexes.status,
+			skipReason: aiDocumentIndexes.skipReason,
 			error: aiDocumentIndexes.error,
 			chunk: { chunkIndex, content, locator },
 			// 续读到了末尾与没有任何分块的处理不同。
@@ -84,8 +87,15 @@ async function indexedPage(
 			limit,
 		);
 	}
-	if (index?.status === "skipped")
+	if (index?.status === "skipped") {
+		// 仅后台大小限制允许回退。旧记录缺少原因时保持跳过，避免重复解析扫描件。
+		if (
+			index.skipReason === "size_exceeded" &&
+			size <= LOCAL_DOCUMENT_MAX_BYTES
+		)
+			return null;
 		return { status: "skipped", reason: index.error ?? "文档已跳过索引" };
+	}
 	return null;
 }
 
@@ -94,12 +104,8 @@ export async function readDocumentPage(
 	input: AiDocumentPageInput,
 ): Promise<AiDocumentPage | null> {
 	const page = await indexedPage(deps.db, input);
-	if (page || !input.indexIfMissing) return page;
-	const claimed = await requestDocumentIndex(
-		deps,
-		input.nodeId,
-		input.indexIfMissing,
-	);
+	if (page || input.size <= LOCAL_DOCUMENT_MAX_BYTES) return page;
+	const claimed = await requestDocumentIndex(deps, input);
 	// 未取得任务时，Worker 可能刚完成索引或判定跳过。
 	if (!claimed)
 		return (await indexedPage(deps.db, input)) ?? { status: "pending" };

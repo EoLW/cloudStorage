@@ -1,0 +1,42 @@
+{
+	"type": "diff",
+	"version": "10",
+	"dialect": "postgres",
+	"id": "f27b0b75-8e3d-4658-a467-0bda40203f04",
+	"prevIds": ["c0c935ce-4500-4c2d-aee1-a5d291631d29"],
+	"footprints": [
+		{
+			"statementType": "add_column",
+			"statementTarget": [
+				"column",
+				"public",
+				"ai_document_indexes",
+				"skip_reason"
+			],
+			"writes": [
+				"s|col|public.ai_document_indexes.skip_reason",
+				"n|col|public.ai_document_indexes.skip_reason",
+				"e|col|public.ai_document_indexes.skip_reason"
+			],
+			"reads": ["n|tbl|public.ai_document_indexes", "n|sch|public"]
+		}
+	],
+	"deltas": [
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "ai_document_indexes",
+				"name": "skip_reason",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": false,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		}
+	]
+}

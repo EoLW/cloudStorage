@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { Readable } from "node:stream";
 
 import {
 	AI_EMBEDDING_COLUMN_DIMENSIONS,
@@ -19,6 +18,7 @@ import {
 import { sha256Hex } from "@cloudstorage/storage";
 
 import type { QueuePort, StorageService } from "../context";
+import { readStreamWithByteLimit } from "../lib/read-stream";
 import { createObjectModule, isObjectError } from "../objects";
 import type { OpenAiCompatibleClient } from "./client";
 import {
@@ -30,6 +30,7 @@ import { enqueueNodeIndexJobs, markNodesPendingIndex } from "./enqueue";
 import { AI_ERROR_CODES, AiError, isAiError } from "./errors";
 import {
 	classifyAiDocumentKind,
+	type DocumentExtractionIssue,
 	type ExtractedChunk,
 	extractDocument,
 	hasDocumentExtractor,
@@ -93,30 +94,6 @@ function isRetryableIndexingError(error: unknown): boolean {
 	return false;
 }
 
-async function readStreamWithByteLimit(
-	stream: Readable,
-	maxBytes: number,
-): Promise<{ exceeded: true } | { exceeded: false; buffer: Buffer }> {
-	const chunks: Buffer[] = [];
-	let totalBytes = 0;
-
-	try {
-		for await (const raw of stream) {
-			const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
-			totalBytes += buf.length;
-			if (totalBytes > maxBytes) {
-				stream.destroy();
-				return { exceeded: true };
-			}
-			chunks.push(buf);
-		}
-		return { exceeded: false, buffer: Buffer.concat(chunks, totalBytes) };
-	} catch (error) {
-		stream.destroy();
-		throw error;
-	}
-}
-
 function buildEmbeddingBatches(chunks: ExtractedChunk[]): ExtractedChunk[][] {
 	const batches: ExtractedChunk[][] = [];
 	let current: ExtractedChunk[] = [];
@@ -144,17 +121,25 @@ function buildEmbeddingBatches(chunks: ExtractedChunk[]): ExtractedChunk[][] {
 
 async function upsertIndexTerminalState(
 	db: Database,
-	input: {
+	input: DocumentExtractionIssue & {
 		nodeId: string;
-		status: "skipped" | "failed";
-		reason: string;
 		contentSha256?: string | null;
 		embeddingModel?: string | null;
 		embeddingDimensions?: number | null;
 		timestamp: Date;
 	},
 ): Promise<void> {
-	const message = truncateErrorMessage(input.reason);
+	const state = {
+		status: input.status,
+		skipReason: input.status === "skipped" ? input.skipReason : null,
+		contentSha256: input.contentSha256 ?? null,
+		embeddingModel: input.embeddingModel ?? null,
+		embeddingDimensions: input.embeddingDimensions ?? null,
+		chunkCount: 0,
+		error: truncateErrorMessage(input.reason),
+		indexedAt: null,
+		updatedAt: input.timestamp,
+	};
 	await db.transaction(async (tx) => {
 		const [node] = await tx
 			.select({ id: driveNodes.id })
@@ -168,31 +153,8 @@ async function upsertIndexTerminalState(
 			.where(eq(aiDocumentChunks.nodeId, input.nodeId));
 		await tx
 			.insert(aiDocumentIndexes)
-			.values({
-				nodeId: input.nodeId,
-				status: input.status,
-				contentSha256: input.contentSha256 ?? null,
-				embeddingModel: input.embeddingModel ?? null,
-				embeddingDimensions: input.embeddingDimensions ?? null,
-				chunkCount: 0,
-				error: message,
-				indexedAt: null,
-				createdAt: input.timestamp,
-				updatedAt: input.timestamp,
-			})
-			.onConflictDoUpdate({
-				target: aiDocumentIndexes.nodeId,
-				set: {
-					status: input.status,
-					contentSha256: input.contentSha256 ?? null,
-					embeddingModel: input.embeddingModel ?? null,
-					embeddingDimensions: input.embeddingDimensions ?? null,
-					chunkCount: 0,
-					error: message,
-					indexedAt: null,
-					updatedAt: input.timestamp,
-				},
-			});
+			.values({ nodeId: input.nodeId, createdAt: input.timestamp, ...state })
+			.onConflictDoUpdate({ target: aiDocumentIndexes.nodeId, set: state });
 	});
 }
 
@@ -276,6 +238,7 @@ async function tryReuseCrossNodeChunks(
 					target: aiDocumentIndexes.nodeId,
 					set: {
 						status: "ready",
+						skipReason: null,
 						contentSha256: input.contentSha256,
 						embeddingModel: input.embeddingModel,
 						embeddingDimensions: input.embeddingDimensions,
@@ -326,15 +289,15 @@ async function readWorkerConfig(deps: IndexQueueDeps) {
 	}
 }
 
-export type IndexIfMissing = {
+export type DocumentIndexRequest = {
+	nodeId: string;
 	size: number;
 	checkAccess: (tx: Pick<Database, "select">) => Promise<void>;
 };
 
 export async function requestDocumentIndex(
 	deps: IndexQueueDeps,
-	nodeId: string,
-	{ size, checkAccess }: IndexIfMissing,
+	{ nodeId, size, checkAccess }: DocumentIndexRequest,
 ) {
 	const { retrieval } = await readReadyRetrievalConfig(deps);
 	const queue = requireIndexQueue(deps);
@@ -356,7 +319,12 @@ export async function requestDocumentIndex(
 			.values({ nodeId, status: "pending", updatedAt: now })
 			.onConflictDoUpdate({
 				target: aiDocumentIndexes.nodeId,
-				set: { status: "pending", updatedAt: now, error: null },
+				set: {
+					status: "pending",
+					updatedAt: now,
+					error: null,
+					skipReason: null,
+				},
 				setWhere: or(
 					eq(status, "failed"),
 					and(
@@ -404,6 +372,7 @@ export async function recoverStaleAiIndexingRecords(
 		.update(aiDocumentIndexes)
 		.set({
 			status: unavailable ? "failed" : "pending",
+			skipReason: null,
 			error: unavailable
 				? "索引任务超时，待向量化模型就绪后重试"
 				: "索引任务执行超时，已自动回收等待重试",
@@ -451,6 +420,7 @@ export async function indexDocumentNode(
 			.update(aiDocumentIndexes)
 			.set({
 				status: "failed",
+				skipReason: null,
 				error: "AI 未启用或向量化模型未就绪，恢复配置后可重试",
 				updatedAt: deps.now(),
 			})
@@ -485,6 +455,7 @@ export async function indexDocumentNode(
 		await upsertIndexTerminalState(deps.db, {
 			nodeId,
 			status: "skipped",
+			skipReason: "unsupported_format",
 			reason,
 			timestamp: currentTime,
 		});
@@ -493,18 +464,20 @@ export async function indexDocumentNode(
 
 	const maxFileSizeMb = resolved.retrieval.maxFileSizeMb;
 	const maxFileSizeBytes = maxFileSizeMb * 1024 * 1024;
-	if (Number(node.size) > maxFileSizeBytes) {
+	async function skipOversizedDocument() {
 		const reason = `文件体积超过 ${maxFileSizeMb}MB 上限，已跳过索引`;
 		await upsertIndexTerminalState(deps.db, {
 			nodeId,
 			status: "skipped",
+			skipReason: "size_exceeded",
 			reason,
 			embeddingModel,
 			embeddingDimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
-			timestamp: currentTime,
+			timestamp: deps.now(),
 		});
-		return { status: "skipped", reason };
+		return { status: "skipped", reason } as const;
 	}
+	if (Number(node.size) > maxFileSizeBytes) return skipOversizedDocument();
 
 	if (!input.force) {
 		const [existing] = await deps.db
@@ -550,18 +523,7 @@ export async function indexDocumentNode(
 			object.stream,
 			maxFileSizeBytes,
 		);
-		if (readResult.exceeded) {
-			const reason = `文件体积超过 ${maxFileSizeMb}MB 上限，已跳过索引`;
-			await upsertIndexTerminalState(deps.db, {
-				nodeId,
-				status: "skipped",
-				reason,
-				embeddingModel,
-				embeddingDimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
-				timestamp: deps.now(),
-			});
-			return { status: "skipped", reason };
-		}
+		if (readResult.exceeded) return skipOversizedDocument();
 		buffer = readResult.buffer;
 	} catch (error) {
 		if (isObjectError(error)) {
@@ -603,6 +565,7 @@ export async function indexDocumentNode(
 			target: aiDocumentIndexes.nodeId,
 			set: {
 				status: "indexing",
+				skipReason: null,
 				contentSha256,
 				embeddingModel,
 				embeddingDimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
@@ -640,8 +603,7 @@ export async function indexDocumentNode(
 	if (extraction.status !== "ok") {
 		await upsertIndexTerminalState(deps.db, {
 			nodeId,
-			status: extraction.status,
-			reason: extraction.reason,
+			...extraction,
 			contentSha256,
 			embeddingModel,
 			embeddingDimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
@@ -759,6 +721,7 @@ export async function indexDocumentNode(
 				target: aiDocumentIndexes.nodeId,
 				set: {
 					status: "ready",
+					skipReason: null,
 					contentSha256,
 					embeddingModel,
 					embeddingDimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,

@@ -1,4 +1,3 @@
-import { once } from "node:events";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -6,17 +5,16 @@ import { PassThrough } from "node:stream";
 import {
 	AI_CONFIG_SETTING_KEY,
 	AI_STALE_INDEXING_TIMEOUT_MS,
+	createAiModule,
 	registerDocumentExtractor,
 } from "@cloudstorage/api/ai";
 import { createFileSpace } from "@cloudstorage/api/file-space";
-import { createAuth } from "@cloudstorage/auth";
 import {
 	AI_EMBEDDING_COLUMN_DIMENSIONS,
 	aiDocumentChunks,
 	aiDocumentIndexes,
 	and,
 	appSettings,
-	createDb,
 	driveNodes,
 	eq,
 	mcpCredentials,
@@ -26,9 +24,7 @@ import {
 	user,
 } from "@cloudstorage/db";
 import { encryptSecret, sha256Hex } from "@cloudstorage/storage";
-import { serve } from "@hono/node-server";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
 	afterAll,
 	afterEach,
@@ -38,66 +34,32 @@ import {
 	it,
 	vi,
 } from "vitest";
-import { resolveEnv } from "../../../scripts/lib/env";
 import {
 	buildDocxBuffer,
 	buildMultiPagePdfBuffer,
 } from "../../../tests/e2e/helpers/doc-fixtures";
 import { createApp } from "../src/app";
-import type { Services } from "../src/services";
 import { handleWorkerJob } from "../src/worker";
 import {
-	createMemoryQueuePort,
-	createMemoryStorageService,
-} from "./helpers/memory-ports";
+	createMcpTestServices,
+	type McpTestServer,
+	startMcpTestServer,
+} from "./helpers/mcp-harness";
 
-const env = {
-	DATABASE_URL:
-		resolveEnv(resolve(import.meta.dirname, "../../..")).DATABASE_URL ?? "",
-	NODE_ENV: "test",
-	CORS_ORIGIN: "https://client.example",
-	COOKIE_SECURE: "auto",
-	BETTER_AUTH_SECRET: "mcp-test-auth-secret-example-0123456789abcdef",
-	STORAGE_ENCRYPTION_KEY: "mcp-test-storage-key-0123456789abcdef",
-} as Services["env"];
-const db = createDb(env);
-const storage = createMemoryStorageService();
-const queue = createMemoryQueuePort();
 const aiFetch = vi.fn(async () => {
 	throw new Error("禁止外发");
 });
-const deps: Services = {
-	now: () => new Date(),
-	db,
-	env,
-	storage,
-	queue,
-	aiFetch,
-	auth: createAuth(env, db),
-	redis: null,
-	redisClient: null,
-	queueConnection: null as unknown as Services["queueConnection"],
-	mailer: {} as Services["mailer"],
-	async close() {},
-};
+const deps = createMcpTestServices({ aiFetch });
+const { db, env, storage, queue } = deps;
 const space = createFileSpace(deps);
 const owner = crypto.randomUUID();
 const token = crypto.randomUUID();
 const setting = eq(appSettings.key, AI_CONFIG_SETTING_KEY);
 let original: typeof appSettings.$inferSelect | undefined;
 let rootId: string;
-let server: ReturnType<typeof serve>;
+let server: McpTestServer;
 let client: Client;
-let endpoint: URL;
-async function connect() {
-	const connected = new Client({ name: "read-test", version: "1.0" });
-	await connected.connect(
-		new StreamableHTTPClientTransport(endpoint, {
-			requestInit: { headers: { authorization: `Bearer ${token}` } },
-		}),
-	);
-	return connected;
-}
+
 async function folder(name: string, parentId: string | null = rootId) {
 	return space.createFolder({ name, parentId, actorId: owner });
 }
@@ -124,13 +86,7 @@ beforeAll(async () => {
 		await db
 			.insert(storageConnections)
 			.values({ id: owner, name: "MCP 测试", type: "local", isDefault: true });
-	const app = createApp(deps);
-	server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
-	await once(server, "listening");
-	const address = server.address();
-	if (!address || typeof address === "string")
-		throw new Error("无法启动 MCP 服务");
-	endpoint = new URL(`http://127.0.0.1:${address.port}/mcp`);
+	server = await startMcpTestServer(createApp(deps).fetch);
 	rootId = (await folder(owner, null)).id;
 	await db.insert(mcpCredentials).values({
 		id: owner,
@@ -142,7 +98,7 @@ beforeAll(async () => {
 		tokenPrefix: token.slice(0, 12),
 		tokenHash: sha256Hex(token),
 	});
-	client = await connect();
+	client = await server.connect(token);
 });
 beforeEach(async () => {
 	await db.delete(appSettings).where(setting);
@@ -158,13 +114,13 @@ afterEach(async () => {
 });
 afterAll(async () => {
 	await client?.close();
-	server?.close();
+	await server?.close();
 	await db.delete(appSettings).where(setting);
 	if (original) await db.insert(appSettings).values(original);
 	await db.delete(driveNodes).where(eq(driveNodes.id, rootId));
 	await db.delete(storageConnections).where(eq(storageConnections.id, owner));
 	await db.delete(user).where(eq(user.id, owner));
-	await db.$client.end();
+	await deps.close();
 });
 function call(name: string, args: Record<string, unknown> = {}) {
 	return client.callTool({ name, arguments: args });
@@ -289,11 +245,17 @@ it("纯文本、Markdown 与代码按 Unicode 字符或行续读，保留换行�
 	expect(queue.jobs).toEqual([]);
 });
 
-async function configure(
-	embedding: Record<string, unknown> = {},
+async function configure({
+	embedding = {},
 	enabled = true,
-	chat: Record<string, unknown> = {},
-) {
+	chat = {},
+	maxFileSizeMb = 6,
+}: {
+	embedding?: Record<string, unknown>;
+	enabled?: boolean;
+	chat?: Record<string, unknown>;
+	maxFileSizeMb?: number;
+} = {}) {
 	const value = {
 		enabled,
 		chat,
@@ -303,7 +265,7 @@ async function configure(
 			dimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
 			...embedding,
 		},
-		retrieval: { maxFileSizeMb: 6 },
+		retrieval: { maxFileSizeMb },
 	};
 	await db
 		.insert(appSettings)
@@ -350,7 +312,7 @@ it.each(["pdf", "docx"] as const)(
 				overlapHint: expect.stringContaining("80"),
 			},
 		});
-		await configure({}, false);
+		await configure({ enabled: false });
 		expect(await read(name, { offset: 1 })).toMatchObject({
 			structuredContent: { chunks: [second], nextOffset: null },
 		});
@@ -374,21 +336,110 @@ it.each(["pdf", "docx"] as const)(
 	},
 );
 
+async function mockEmbedding(
+	_url: string | URL | Request,
+	_init?: RequestInit,
+) {
+	return Response.json({
+		model: "current",
+		data: [
+			{ index: 0, embedding: Array(AI_EMBEDDING_COLUMN_DIMENSIONS).fill(1) },
+		],
+	});
+}
+
 const MB = 1024 * 1024;
-it("小文件与超限文件均直接返回 skipped 原因，不读取对象或入队", async () => {
-	const small = await file("scan.pdf", "bad");
+
+it("后台上限为 1 MB 时，2 MB PDF 在索引跳过前后和关闭 AI 后均可本地读取，调高上限能重建", async () => {
+	await configure({ maxFileSizeMb: 1 });
+	const pdf = buildMultiPagePdfBuffer([["LocalOnly"]]);
+	const node = await file(
+		"local-only.pdf",
+		Buffer.concat([pdf, Buffer.alloc(2 * MB - pdf.length, 32)]),
+	);
+	const nodeId = node.id;
+	const index = async () => {
+		const [row] = await db
+			.select()
+			.from(aiDocumentIndexes)
+			.where(eq(aiDocumentIndexes.nodeId, nodeId));
+		return row;
+	};
+	const local = {
+		structuredContent: { source: "local", chunks: [{ content: "LocalOnly" }] },
+	};
+	expect(await read(node.name)).toMatchObject(local);
+	expect(queue.jobs).toMatchObject([{ name: "ai.index", payload: { nodeId } }]);
+	queue.clear();
+	await handleWorkerJob(deps, { name: "ai.index", data: { nodeId } });
+	expect(await read(node.name)).toMatchObject(local);
+	expect(await index()).toMatchObject({
+		status: "skipped",
+		skipReason: "size_exceeded",
+	});
+	await configure({ enabled: false, maxFileSizeMb: 1 });
+	expect(await read(node.name)).toMatchObject(local);
+	expect(queue.jobs).toEqual([]);
+	expect(aiFetch).not.toHaveBeenCalled();
+
+	await configure();
+	const ai = createAiModule({
+		db,
+		queue,
+		encryptionKey: env.STORAGE_ENCRYPTION_KEY,
+	});
+	await ai.triggerNodeIndex({ nodeId, force: true });
+	expect(await index()).toMatchObject({ status: "pending", skipReason: null });
+	const [job] = queue.jobs;
+	if (!job) throw new Error("缺少重建任务");
+	expect(job.name).toBe("ai.reindex");
+	await handleWorkerJob(
+		{
+			...deps,
+			aiFetch: mockEmbedding,
+		},
+		{ name: job.name, data: job.payload },
+	);
+	expect(await index()).toMatchObject({ status: "ready", skipReason: null });
+	expect(await read(node.name)).toMatchObject({
+		structuredContent: { source: "index", chunks: [{ content: "LocalOnly" }] },
+	});
+});
+
+it("扫描件和历史跳过记录不重复解析，后台超限也不能绕过 5 MB 本地上限", async () => {
+	const legacy = await file("legacy.pdf", "bad");
 	const big = await file("large.docx", Buffer.alloc(5 * MB + 1));
 	await configure();
+	const scan = await file("scan.pdf", buildMultiPagePdfBuffer([[]]));
+	await handleWorkerJob(deps, { name: "ai.index", data: { nodeId: scan.id } });
+	const [index] = await db
+		.select()
+		.from(aiDocumentIndexes)
+		.where(eq(aiDocumentIndexes.nodeId, scan.id));
+	expect(index).toMatchObject({
+		status: "skipped",
+		skipReason: "no_text_layer",
+	});
+	queue.clear();
+	// 历史记录和超限记录使用相同的错误文案，判定只取结构化原因。
+	const reason = "文件体积超过 1MB 上限，已跳过索引";
+	await db.insert(aiDocumentIndexes).values([
+		{ nodeId: legacy.id, status: "skipped", skipReason: null, error: reason },
+		{
+			nodeId: big.id,
+			status: "skipped",
+			skipReason: "size_exceeded",
+			error: reason,
+		},
+	]);
 	const get = vi.spyOn(storage, "adapterFor");
 	try {
-		for (const node of [small, big]) {
-			await db.insert(aiDocumentIndexes).values({
-				nodeId: node.id,
-				status: "skipped",
-				error: "没有可提取的正文",
-			});
+		for (const node of [scan, legacy, big]) {
 			expect(await read(node.name)).toMatchObject({
-				structuredContent: { status: "skipped", reason: "没有可提取的正文" },
+				structuredContent: {
+					status: "skipped",
+					reason: node === scan ? expect.stringContaining("文本层") : reason,
+				},
 			});
 		}
 		expect(get).not.toHaveBeenCalled();
@@ -401,7 +452,13 @@ it("小文件与超限文件均直接返回 skipped 原因，不读取对象或�
 it("AI 关闭时本地提取恰好 5 MB 的 PDF，ready 缺分块的 DOCX 也能分页续读", async () => {
 	const pdf = buildMultiPagePdfBuffer([["TestFile"]]);
 	const padded = Buffer.concat([pdf, Buffer.alloc(5 * MB - pdf.length, 32)]);
-	await file("local.pdf", padded);
+	const atLimit = await file("local.pdf", padded);
+	await db.insert(aiDocumentIndexes).values({
+		nodeId: atLimit.id,
+		status: "skipped",
+		skipReason: "size_exceeded",
+		error: "后台策略限制",
+	});
 	const docx = await file(
 		"local.docx",
 		await buildDocxBuffer(["甲".repeat(600), "第二段"]),
@@ -439,7 +496,7 @@ it("AI 关闭时本地提取恰好 5 MB 的 PDF，ready 缺分块的 DOCX 也能
 
 it("跨客户端互斥提取，成功、失败和中止后释放许可并清理临时目录", async () => {
 	const temp = await mkdtemp(resolve(tmpdir(), "mcp-read-"));
-	const other = await connect();
+	const other = await server.connect(token);
 	const started = Promise.withResolvers<void>();
 	const release = Promise.withResolvers<void>();
 	let active = 0;
@@ -515,7 +572,7 @@ it("超过 5 MB 不现场解析，AI 关闭、模型缺失、维度不符和超�
 			[{}, true, "too-big.docx", /6 ?MB/],
 		];
 		for (const [embedding, enabled, name, reason] of cases) {
-			await configure(embedding, enabled);
+			await configure({ embedding, enabled });
 			expect(await read(name)).toMatchObject({
 				isError: true,
 				content: [{ text: expect.stringMatching(reason) }],
@@ -530,7 +587,9 @@ it("超过 5 MB 不现场解析，AI 关闭、模型缺失、维度不符和超�
 
 it("向量化密钥失效时拒绝大文档索引，不抢占状态，修复后可立即入队", async () => {
 	const pdf = await file("invalid-key.pdf", Buffer.alloc(5 * MB + 1));
-	await configure({ apiKeyEncrypted: encryptSecret("test", "old-key") });
+	await configure({
+		embedding: { apiKeyEncrypted: encryptSecret("test", "old-key") },
+	});
 	expect(await read(pdf.name)).toMatchObject({
 		isError: true,
 		content: [{ text: expect.stringContaining("向量化模型") }],
@@ -556,7 +615,7 @@ it("入队后关闭 AI，Worker 放弃的任务在重新开启后能立即补投
 	expect(await read(node.name)).toMatchObject(pending);
 	expect(queue.jobs).toHaveLength(1);
 	queue.clear();
-	await configure({}, false);
+	await configure({ enabled: false });
 	await handleWorkerJob(deps, { name: "ai.index", data: { nodeId: node.id } });
 	expect(queue.jobs).toEqual([]);
 	await configure();
@@ -570,34 +629,22 @@ it("对话密钥失效时大文档仍能入队，Worker 仅调用向量化模型
 		"worker.pdf",
 		Buffer.concat([pdf, Buffer.alloc(5 * MB + 1 - pdf.length, 32)]),
 	);
-	await configure(
-		{
+	await configure({
+		embedding: {
 			apiKeyEncrypted: encryptSecret(
 				"embedding-key",
 				env.STORAGE_ENCRYPTION_KEY,
 			),
 		},
-		true,
-		{ apiKeyEncrypted: "invalid" },
-	);
+		chat: { apiKeyEncrypted: "invalid" },
+	});
 	expect(await read(node.name)).toMatchObject({
 		structuredContent: { status: "pending" },
 	});
 	const [job] = queue.jobs;
 	if (!job) throw new Error("缺少索引任务");
 	expect(job).toMatchObject({ name: "ai.index", payload: { nodeId: node.id } });
-	const workerFetch = vi.fn(
-		async (_url: string | URL | Request, _init?: RequestInit) =>
-			Response.json({
-				model: "current",
-				data: [
-					{
-						index: 0,
-						embedding: Array(AI_EMBEDDING_COLUMN_DIMENSIONS).fill(1),
-					},
-				],
-			}),
-	);
+	const workerFetch = vi.fn(mockEmbedding);
 	await handleWorkerJob(
 		{ ...deps, aiFetch: workerFetch },
 		{ name: job.name, data: job.payload },
@@ -674,10 +721,34 @@ it("仅配置向量化模型时，5 MB 多一字节及后台上限等值按节�
 	}
 });
 
+it("对象实际字节数超出节点记录时，Worker 和本地读取分别执行自己的上限", async () => {
+	await configure({ maxFileSizeMb: 1 });
+	const node = await file("oversized.pdf", Buffer.alloc(5 * MB + 1));
+	await db
+		.update(driveNodes)
+		.set({ size: 1024 })
+		.where(eq(driveNodes.id, node.id));
+	queue.clear();
+	await handleWorkerJob(deps, { name: "ai.index", data: { nodeId: node.id } });
+	const [index] = await db
+		.select()
+		.from(aiDocumentIndexes)
+		.where(eq(aiDocumentIndexes.nodeId, node.id));
+	expect(index).toMatchObject({
+		status: "skipped",
+		skipReason: "size_exceeded",
+	});
+	expect(await read(node.name)).toMatchObject({
+		isError: true,
+		content: [{ text: "超过本地提取上限" }],
+	});
+	expect(queue.jobs).toEqual([]);
+});
+
 it("客户端在读取对象时断开，立即销毁未结束的流并让下一份文档取得许可", async () => {
 	await file("stall.pdf", "test");
 	await file("next.docx", await buildDocxBuffer(["续读"]));
-	const other = await connect();
+	const other = await server.connect(token);
 	const stream = new PassThrough();
 	const started = Promise.withResolvers<void>();
 	const originalAdapter = storage.adapterFor;
