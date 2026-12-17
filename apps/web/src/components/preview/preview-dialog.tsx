@@ -23,6 +23,7 @@ import type { AiChatCitation, AiChunkLocator, FileNode } from "@/lib/api-types";
 import { type FileKind, getFileKind, isTextLike } from "@/lib/file-kinds";
 import { formatBytes } from "@/lib/format";
 import {
+	applyMarkdownCitation,
 	buildPdfPreviewTarget,
 	buildTextPreviewBlocks,
 	createMarkdownSanitizeSchema,
@@ -593,26 +594,7 @@ function MarkdownBody({
 		if (!mod || !container) {
 			return;
 		}
-		for (const prev of container.querySelectorAll<HTMLElement>(
-			'[data-citation-active="true"]',
-		)) {
-			prev.removeAttribute("data-citation-active");
-		}
-		const targetId =
-			locator?.kind === "markdown" ? "md-heading-citation" : null;
-		if (!targetId) {
-			return;
-		}
-		const headings = container.querySelectorAll<HTMLElement>(
-			"h1, h2, h3, h4, h5, h6",
-		);
-		for (const heading of headings) {
-			if (heading.id === targetId) {
-				heading.setAttribute("data-citation-active", "true");
-				heading.scrollIntoView({ behavior: "smooth", block: "center" });
-				break;
-			}
-		}
+		applyMarkdownCitation(container, locator, text);
 	}, [locator, mod, text]);
 
 	if (!mod || !sanitizeSchema) {

@@ -293,6 +293,7 @@ export function createMemoryQueuePort(): MemoryQueuePort {
 				throw err;
 			}
 			jobs.push({ name, payload, options });
+			return undefined;
 		},
 		async health() {
 			return true;

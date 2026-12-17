@@ -21,12 +21,22 @@
   - Ubuntu / Debian（以 PostgreSQL 16 为例）：`sudo apt install postgresql-16-pgvector postgresql-contrib`
   - 升级既有库内旧版扩展：`ALTER EXTENSION vector UPDATE;`
   - 未启用 AI 功能时保持零外发请求与零常驻向量索引内存。
-- **Redis**：已启动（用于后台队列、上传租约、限流与 WebDAV 锁）
+- **Redis** 生产环境必须使用独立实例，配置 `maxmemory-policy noeviction`。BullMQ 队列与执行锁、限流状态和 WebDAV 锁保存在 Redis，上传租约保存在 PostgreSQL。
 - **PM2**：需运维人员预先全局安装（`install` 命令不会自动安装 PM2）
 
 ```bash
 npm install -g pm2
 ```
+
+### Redis 内存策略
+
+使用允许淘汰键的策略时，内存不足可能导致队列数据丢失或锁提前失效。不要与允许淘汰的缓存共用实例。
+安装器和 `bun run doctor` 在 `PING` 成功后只读查询 `INFO memory`，检查 `maxmemory_policy`。
+其他策略或策略未知只触发警告。若托管服务限制了查询权限，请在服务控制台确认策略。
+
+1. 自管实例需要立即调整时，在已连接到目标实例的 Redis 客户端执行 `CONFIG SET maxmemory-policy noeviction`。安装器和自检均不会执行此命令。
+2. 为使重启后仍生效，在 `redis.conf` 写入 `maxmemory-policy noeviction`。若单独使用 Docker Compose 管理 Redis，可在 `redis-server` 启动参数中加入 `--maxmemory-policy noeviction`。重启后再次运行 `bun run doctor` 确认。
+3. 监控 `INFO memory` 中的 `used_memory`、`maxmemory` 及实例可用内存，并对 `INFO stats` 中 `evicted_keys` 的增长告警。`noeviction` 下达到内存上限时，需要分配内存的写入会失败，应提前扩容或清理无用数据。
 
 ## 首次安装与生产构建
 
@@ -357,7 +367,7 @@ del install.lock
    bun run setup -- doctor
    ```
 
-   可一次性核查 Node.js/Bun 版本、PostgreSQL 连通性、**创始人管理员** 唯一性、默认 **存储连接**、数据库表数量、Redis `PING` 与本地存储目录权限。
+   可一次性核查 Node.js/Bun 版本、PostgreSQL 连通性、**创始人管理员** 唯一性、默认 **存储连接**、数据库表数量、Redis 连通性与淘汰策略，以及本地存储目录权限。
 2. **HTTPS 反代下登录成功但刷新立即掉线**：
    - 检查 Nginx 是否配置 `proxy_set_header X-Forwarded-Proto $scheme;`。当 `COOKIE_SECURE=auto` 时，后端依赖该请求头判断外层是否为 HTTPS；若缺失该头会误判为 HTTP。
    - 若通过纯 HTTP IP（如 `http://<IP>:3001`）访问，确认 `.env` 中没有误设 `COOKIE_SECURE=true`（纯 HTTP 浏览器会拒收 `Secure` Cookie）。

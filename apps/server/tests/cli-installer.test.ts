@@ -21,6 +21,7 @@ import {
 import { Redis } from "ioredis";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { withRedisProbe } from "../../../tests/tools/redis-fixture";
 import {
 	buildPostgresUrl,
 	buildRedisUrl,
@@ -42,6 +43,10 @@ import { resolveStorageRoot } from "../src/storage-root";
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 const CLI_ENTRY = resolve(REPO_ROOT, "apps/server/src/cli.ts");
 const ROOT_SCHEMA_PATH = resolve(REPO_ROOT, ".env.schema");
+const healthyPolicy = {
+	status: "ok",
+	detail: "maxmemory-policy noeviction",
+} as const;
 
 async function getUnusedLocalPort(): Promise<number> {
 	return await new Promise((resolvePort, reject) => {
@@ -114,6 +119,7 @@ describe("cli installer & install.lock gate", () => {
 				},
 				checkRedis: async () => {
 					events.push("probe:redis");
+					return healthyPolicy;
 				},
 			},
 			runCommand: async (command, args, cwd) => {
@@ -297,7 +303,7 @@ describe("cli installer & install.lock gate", () => {
 							checkPostgres: async () => {
 								throw new Error("pg refused");
 							},
-							checkRedis: async () => undefined,
+							checkRedis: async () => healthyPolicy,
 						},
 					}).deps,
 				),
@@ -463,6 +469,46 @@ describe("cli installer & install.lock gate", () => {
 			}
 		});
 
+		it.each([
+			["noeviction", "maxmemory-policy noeviction"],
+			["allkeys-lru", "警告：maxmemory-policy 为 allkeys-lru"],
+			[null, "警告：策略未知（权限受限，请人工确认设为 noeviction）"],
+		])(
+			"安装与自检只读检查 Redis 策略 %s，警告不阻断流程",
+			async (policy, detail) => {
+				const commands = await withRedisProbe(policy, async (url) => {
+					const { deps, logs, outputs } = createIsolatedDeps(
+						await makeTempRoot(),
+						{
+							env: { REDIS_URL: url },
+							probes: {
+								checkPostgres: async () => undefined,
+								checkRedis: defaultCheckRedis,
+							},
+						},
+					);
+					await runInstall({ yes: true, skipInstall: true }, deps);
+					const report = await runDoctor(deps);
+					expect(report.ok).toBe(true);
+					for (const lines of [logs, outputs]) {
+						const line = lines.find((value) => value.includes("Redis"));
+						expect(line).toContain(detail);
+						if (policy === "allkeys-lru") {
+							expect(line).toMatch(/BullMQ.*执行锁.*WebDAV.*淘汰/);
+							expect(line).toContain("CONFIG SET maxmemory-policy noeviction");
+							expect(line).toMatch(/redis\.conf.*Docker Compose/);
+						} else expect(line).not.toContain("CONFIG SET");
+					}
+				});
+				expect(commands).toEqual([
+					"PING",
+					"INFO MEMORY",
+					"PING",
+					"INFO MEMORY",
+				]);
+			},
+		);
+
 		it("defaultCheckRedis fails cleanly on an unreachable port without hanging", async () => {
 			const closedPort = await getUnusedLocalPort();
 			await expect(
@@ -545,6 +591,7 @@ describe("cli installer & install.lock gate", () => {
 						if (redisAttempts === 1) {
 							throw new Error(`WRONGPASS for ${url}`);
 						}
+						return healthyPolicy;
 					},
 				},
 			});
@@ -617,6 +664,7 @@ describe("cli installer & install.lock gate", () => {
 					},
 					checkRedis: async (url) => {
 						receivedRedis = url;
+						return healthyPolicy;
 					},
 				},
 			});
@@ -640,6 +688,7 @@ describe("cli installer & install.lock gate", () => {
 					},
 					checkRedis: async (url) => {
 						ciRedis = url;
+						return healthyPolicy;
 					},
 				},
 			});

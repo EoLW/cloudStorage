@@ -3,9 +3,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
+	applyMarkdownCitation,
 	buildPdfPreviewTarget,
 	buildTextPreviewBlocks,
 	createMarkdownHeadingId,
@@ -117,6 +118,41 @@ describe("preview-citation: DOCX sanitization (ADR-0004)", () => {
 });
 
 describe("preview-citation: Markdown deterministic heading anchors & sanitization", () => {
+	it("同一引用换文后重新定位，清空时移除高亮，恢复文本后再定位", () => {
+		const locator = {
+			kind: "markdown" as const,
+			lineStart: 1,
+			lineEnd: 1,
+			headingPath: [],
+			excerpt: "",
+		};
+		const attributes = new Map<string, string>();
+		const heading = {
+			setAttribute: (key: string, value: string) => attributes.set(key, value),
+			removeAttribute: (key: string) => attributes.delete(key),
+			scrollIntoView: vi.fn(),
+		};
+		const container = {
+			querySelectorAll: () =>
+				attributes.has("data-citation-active") ? [heading] : [],
+			querySelector: (selector: string) =>
+				selector.endsWith("#md-heading-citation") ? heading : null,
+		} as unknown as HTMLElement;
+
+		applyMarkdownCitation(container, locator, "# 第一篇");
+		applyMarkdownCitation(container, locator, "# 第二篇");
+		expect(heading.scrollIntoView).toHaveBeenCalledTimes(2);
+		expect(attributes.get("data-citation-active")).toBe("true");
+		applyMarkdownCitation(container, locator, "");
+		expect(attributes.has("data-citation-active")).toBe(false);
+		expect(heading.scrollIntoView).toHaveBeenCalledTimes(2);
+		applyMarkdownCitation(container, locator, "# 恢复");
+		expect(attributes.get("data-citation-active")).toBe("true");
+		expect(heading.scrollIntoView).toHaveBeenCalledTimes(3);
+		applyMarkdownCitation(container, null, "# 恢复");
+		expect(attributes.has("data-citation-active")).toBe(false);
+	});
+
 	const sampleMarkdown = [
 		"# 架构设计",
 		"",

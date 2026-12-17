@@ -237,8 +237,28 @@ export function rehypeMarkdownHeadingAnchors(locator?: AiChunkLocator | null) {
 
 		visit(tree);
 		const hit = activeHeading as HastNodeLike | null;
-		if (hit?.properties) hit.properties.id = "md-heading-citation";
+		if (hit?.properties) hit.properties.id = MARKDOWN_CITATION_ID;
 	};
+}
+
+const MARKDOWN_CITATION_ID = "md-heading-citation";
+
+export function applyMarkdownCitation(
+	container: HTMLElement,
+	locator: AiChunkLocator | null,
+	text: string,
+) {
+	for (const prev of container.querySelectorAll(
+		'[data-citation-active="true"]',
+	)) {
+		prev.removeAttribute("data-citation-active");
+	}
+	const targetId = locator?.kind === "markdown" ? MARKDOWN_CITATION_ID : null;
+	if (!targetId || !text) return;
+	const heading = container.querySelector(`:is(h1,h2,h3,h4,h5,h6)#${targetId}`);
+	if (!heading) return;
+	heading.setAttribute("data-citation-active", "true");
+	heading.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
 /**
