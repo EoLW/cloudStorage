@@ -21,6 +21,7 @@ export function createQueryClient() {
 	return new QueryClient({
 		queryCache: new QueryCache({
 			onError: (error, query) => {
+				if (query.meta?.inlineError) return;
 				toast.error(`Error: ${error.message}`, {
 					action: {
 						label: "retry",

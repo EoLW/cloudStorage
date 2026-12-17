@@ -328,7 +328,7 @@ async function readWorkerConfig(deps: IndexQueueDeps) {
 
 export type IndexIfMissing = {
 	size: number;
-	checkAccess: () => Promise<void>;
+	checkAccess: (tx: Pick<Database, "select">) => Promise<void>;
 };
 
 export async function requestDocumentIndex(
@@ -345,29 +345,33 @@ export async function requestDocumentIndex(
 		);
 	}
 
-	await checkAccess();
-	const now = deps.now();
-	const { status, updatedAt } = aiDocumentIndexes;
-	// 仅抢占失败、缺失分块或已超时的记录，保留并发写入的就绪分块和跳过原因。
-	const [claimed] = await deps.db
-		.insert(aiDocumentIndexes)
-		.values({ nodeId, status: "pending", updatedAt: now })
-		.onConflictDoUpdate({
-			target: aiDocumentIndexes.nodeId,
-			set: { status: "pending", updatedAt: now, error: null },
-			setWhere: or(
-				eq(status, "failed"),
-				and(
-					eq(status, "ready"),
-					sql`not exists (select 1 from ${aiDocumentChunks} where ${aiDocumentChunks.nodeId}=${nodeId})`,
+	// 在同一事务内锁定授权父链并抢占任务，提交后再通知 Worker，避免读取未提交的索引状态。
+	const claimed = await deps.db.transaction(async (tx) => {
+		await checkAccess(tx);
+		const now = deps.now();
+		const { status, updatedAt } = aiDocumentIndexes;
+		// 仅抢占失败、缺失分块或已超时的记录，保留并发写入的就绪分块和跳过原因。
+		const [row] = await tx
+			.insert(aiDocumentIndexes)
+			.values({ nodeId, status: "pending", updatedAt: now })
+			.onConflictDoUpdate({
+				target: aiDocumentIndexes.nodeId,
+				set: { status: "pending", updatedAt: now, error: null },
+				setWhere: or(
+					eq(status, "failed"),
+					and(
+						eq(status, "ready"),
+						sql`not exists (select 1 from ${aiDocumentChunks} where ${aiDocumentChunks.nodeId}=${nodeId})`,
+					),
+					and(
+						inArray(status, ["pending", "indexing"]),
+						lt(updatedAt, staleBefore(now)),
+					),
 				),
-				and(
-					inArray(status, ["pending", "indexing"]),
-					lt(updatedAt, staleBefore(now)),
-				),
-			),
-		})
-		.returning({ nodeId: aiDocumentIndexes.nodeId });
+			})
+			.returning({ nodeId: aiDocumentIndexes.nodeId });
+		return row;
+	});
 	if (!claimed) return false;
 	const { failedCount } = await enqueueNodeIndexJobs(deps.db, queue, [nodeId]);
 	if (failedCount)

@@ -279,3 +279,25 @@ test("撤销需二次确认，取消不发送请求，成功后刷新列表", as
 	expect(revoked).toEqual([item.id]);
 	await expect(revoke).toBeDisabled();
 });
+
+test("撤销失败时只提示重新核对状态，不展示上游原文", async ({ page }) => {
+	await openSettings(page, "admin", [credential("active")]);
+	await page.route("**/rpc/mcp/revokeCredential", (route) =>
+		route.fulfill({
+			status: 500,
+			json: {
+				json: {
+					code: "INTERNAL_SERVER_ERROR",
+					message: "private upstream error",
+				},
+			},
+		}),
+	);
+	await page.getByRole("button", { name: "撤销凭据" }).click();
+	const dialog = page.getByRole("dialog");
+	await dialog.getByRole("button", { name: "撤销", exact: true }).click();
+	await expect(dialog).toContainText("刷新凭据列表后重试");
+	await expect(page.locator("body")).not.toContainText(
+		"private upstream error",
+	);
+});

@@ -44,21 +44,22 @@ async function list(
 	input: z.infer<typeof listing>,
 	query?: string,
 ) {
-	const { node, path } = await tools.sandbox.resolveOrRoot(input);
-	if (node && node.type !== "folder") throw new McpToolError("目标不是文件夹");
-	const { offset, limit, sort, direction } = input;
-	const order = direction === "asc" ? asc : desc;
-	const parent = node
-		? sql`n.parent_id = ${node.id}`
-		: sql`n.parent_id is null`;
-	const children = sql`
+	return tools.sandbox.read(input, async (tx, { node, path }) => {
+		if (node && node.type !== "folder")
+			throw new McpToolError("目标不是文件夹");
+		const { offset, limit, sort, direction } = input;
+		const order = direction === "asc" ? asc : desc;
+		const parent = node
+			? sql`n.parent_id = ${node.id}`
+			: sql`n.parent_id is null`;
+		const children = sql`
 		SELECT n.id, n.name AS path, n.type FROM drive_nodes n
 		WHERE ${parent} AND n.deleted_at IS NULL`;
-	// 递归只沿活跃目录下钻，先限定子树再按展示名匹配和分页。
-	const scope =
-		query === undefined
-			? children
-			: sql`
+		// 递归只沿活跃目录下钻，先限定子树再按展示名匹配和分页。
+		const scope =
+			query === undefined
+				? children
+				: sql`
 				WITH RECURSIVE tree(id, path, type) AS (
 					${children}
 					UNION ALL
@@ -66,34 +67,34 @@ async function list(
 					JOIN tree ON n.parent_id = tree.id
 					WHERE tree.type = 'folder' AND n.deleted_at IS NULL
 				) SELECT id, path FROM tree`;
-	const rows = await tools.context.db
-		.select({
-			node: driveNodes,
-			status: aiDocumentIndexes.status,
-			relative: sql<string>`visible.path`,
-		})
-		.from(driveNodes)
-		.innerJoin(sql`(${scope}) visible`, sql`visible.id = ${driveNodes.id}`)
-		.leftJoin(aiDocumentIndexes, eq(driveNodes.id, aiDocumentIndexes.nodeId))
-		.where(
-			query === undefined
-				? undefined
-				: sql`strpos(${driveNodes.nameNormalized}, ${normalizeNameKey(query)}) > 0`,
-		)
-		.orderBy(order(driveNodes[sort]), driveNodes.id)
-		.limit(limit + 1)
-		.offset(offset);
-	if (node && (await tools.sandbox.resolveId(node.id)).path !== path)
-		throw new McpToolError("目录已移动，请重试");
-	const items = rows
-		.slice(0, limit)
-		.map(({ node: child, status, relative }) =>
-			metadata(child, path ? `${path}/${relative}` : relative, status),
-		);
-	return {
-		items,
-		nextOffset: rows.length > limit ? offset + limit : null,
-	};
+		const rows = await tx
+			.select({
+				node: driveNodes,
+				status: aiDocumentIndexes.status,
+				relative: sql<string>`visible.path`,
+			})
+			.from(driveNodes)
+			.innerJoin(sql`(${scope}) visible`, sql`visible.id = ${driveNodes.id}`)
+			.leftJoin(aiDocumentIndexes, eq(driveNodes.id, aiDocumentIndexes.nodeId))
+			.where(
+				query === undefined
+					? undefined
+					: sql`strpos(${driveNodes.nameNormalized}, ${normalizeNameKey(query)}) > 0`,
+			)
+			.orderBy(order(driveNodes[sort]), driveNodes.id)
+			.limit(limit + 1)
+			.offset(offset);
+
+		const items = rows
+			.slice(0, limit)
+			.map(({ node: child, status, relative }) =>
+				metadata(child, path ? `${path}/${relative}` : relative, status),
+			);
+		return {
+			items,
+			nextOffset: rows.length > limit ? offset + limit : null,
+		};
+	});
 }
 
 export const registerReadTools: McpToolRegistrar = (server, tools) => {
@@ -138,21 +139,22 @@ export const registerReadTools: McpToolRegistrar = (server, tools) => {
 			inputSchema: target,
 		},
 		(input) =>
-			toolResult(async () => {
-				const { node, path } = await tools.sandbox.resolveOrRoot(input);
-				if (!node)
-					return {
-						id: null,
-						name: "",
-						path,
-						type: "folder",
-						indexStatus: null,
-					};
-				const [index] = await tools.context.db
-					.select({ status: aiDocumentIndexes.status })
-					.from(aiDocumentIndexes)
-					.where(eq(aiDocumentIndexes.nodeId, node.id));
-				return metadata(node, path, index?.status ?? null);
-			}),
+			toolResult(() =>
+				tools.sandbox.read(input, async (tx, { node, path }) => {
+					if (!node)
+						return {
+							id: null,
+							name: "",
+							path,
+							type: "folder",
+							indexStatus: null,
+						};
+					const [index] = await tx
+						.select({ status: aiDocumentIndexes.status })
+						.from(aiDocumentIndexes)
+						.where(eq(aiDocumentIndexes.nodeId, node.id));
+					return metadata(node, path, index?.status ?? null);
+				}),
+			),
 	);
 };

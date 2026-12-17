@@ -1,5 +1,5 @@
 import { addAbortSignal } from "node:stream";
-import type { DriveNodeRow } from "@cloudstorage/db";
+import type { Database, DriveNodeRow } from "@cloudstorage/db";
 import {
 	AI_DEFAULT_CHUNK_OVERLAP,
 	type AiChunkPage,
@@ -116,8 +116,8 @@ async function readDocument(
 		node.size > LOCAL_MB * MB
 			? {
 					size: node.size,
-					async checkAccess() {
-						await sandbox.resolveId(node.id);
+					async checkAccess(tx: Pick<Database, "select">) {
+						await sandbox.lockNode(tx, node.id);
 						signal.throwIfAborted();
 					},
 				}

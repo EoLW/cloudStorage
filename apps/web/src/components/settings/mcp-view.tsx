@@ -40,6 +40,7 @@ function CredentialSettings({ userId }: { userId: string }) {
 	const refresh = () => queryClient.invalidateQueries({ queryKey });
 	const credentials = useQuery({
 		queryKey,
+		meta: { inlineError: true },
 		queryFn: () => api.mcp.listCredentials(),
 	});
 	const endpoint = useMcpEndpoint();
@@ -134,7 +135,11 @@ function CredentialSettings({ userId }: { userId: string }) {
 						if (!open) setTarget(null);
 					}}
 					onConfirm={async () => {
-						await api.mcp.revokeCredential({ id: target.id });
+						try {
+							await api.mcp.revokeCredential({ id: target.id });
+						} catch {
+							throw new Error("未能确认撤销结果，刷新凭据列表后重试。");
+						}
 						toast.success("凭据已撤销");
 						await refresh();
 					}}

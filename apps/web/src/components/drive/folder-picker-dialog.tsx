@@ -41,6 +41,7 @@ export function FolderPickerDialog({
 
 	const foldersQuery = useInfiniteQuery({
 		queryKey: ["files", "picker", folderId],
+		meta: { inlineError: true },
 		initialPageParam: undefined as string | undefined,
 		queryFn: ({ pageParam }) =>
 			api.files.list({
