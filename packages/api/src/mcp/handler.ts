@@ -13,6 +13,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import type { ApiUser, Context } from "../context";
 import { toAdminUser } from "../lib/serialize";
 import { credentialStatus } from "./credentials";
+import { registerReadTools } from "./read-tools";
 import { createSandbox } from "./sandbox";
 
 export type McpToolContext = {
@@ -25,7 +26,7 @@ export type McpToolRegistrar = (
 	server: McpServer,
 	tools: McpToolContext,
 ) => void;
-const toolRegistrars: readonly McpToolRegistrar[] = [];
+const toolRegistrars: readonly McpToolRegistrar[] = [registerReadTools];
 
 function unauthorized() {
 	return Response.json(
