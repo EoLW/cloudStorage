@@ -684,6 +684,12 @@ export async function startAiChatStream(
 	const stored = await readAiConfigStored(deps.db);
 	const resolved = resolveAiConfig(stored, deps.encryptionKey);
 	assertAiReadyForRetrieval(resolved);
+	if (!resolved.chat.baseUrl.trim() || !resolved.chat.model.trim()) {
+		throw new AiError(
+			AI_ERROR_CODES.AI_NOT_CONFIGURED,
+			"请先完成对话模型配置后再发起问答",
+		);
+	}
 
 	let sessionRow: AiChatSessionRow;
 	let scopeEval: ScopeEvaluation;

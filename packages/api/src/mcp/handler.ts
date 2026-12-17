@@ -15,6 +15,7 @@ import { toAdminUser } from "../lib/serialize";
 import { credentialStatus } from "./credentials";
 import { registerReadTools } from "./read-tools";
 import { createSandbox } from "./sandbox";
+import { registerSearchTools } from "./search-tools";
 
 export type McpToolContext = {
 	context: Context & { user: ApiUser };
@@ -26,7 +27,10 @@ export type McpToolRegistrar = (
 	server: McpServer,
 	tools: McpToolContext,
 ) => void;
-const toolRegistrars: readonly McpToolRegistrar[] = [registerReadTools];
+const toolRegistrars: readonly McpToolRegistrar[] = [
+	registerReadTools,
+	registerSearchTools,
+];
 
 function unauthorized() {
 	return Response.json(

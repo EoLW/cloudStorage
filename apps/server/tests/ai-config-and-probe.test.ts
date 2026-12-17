@@ -566,7 +566,41 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 		expect(resolvedAfter.chat.model).toBe("deepseek-reasoner");
 	});
 
-	it("启用 AI 时缺少必要模型参数或接口协议非法将被拒绝", async () => {
+	it("创始人仅填写向量化模型可启用检索，问答仍不可用且不会创建会话", async () => {
+		const { context } = createRouterContext("founder");
+		const saved = await call(
+			aiRouter.updateConfig,
+			{
+				enabled: true,
+				chat: { baseUrl: "", model: "", timeoutMs: 30_000 },
+				embedding: {
+					baseUrl: "http://127.0.0.1:11434/v1",
+					model: "bge-m3",
+					dimensions: 1024,
+					timeoutMs: 30_000,
+				},
+				retrieval: { topK: 8, minSimilarity: 0.25, maxFileSizeMb: 20 },
+			},
+			{ context },
+		);
+		expect(saved.config.enabled).toBe(true);
+		expect(
+			await call(aiRouter.getChatAvailability, undefined, { context }),
+		).toEqual({
+			enabled: true,
+			configured: false,
+		});
+		const ai = createAiModule({ db, encryptionKey: TEST_ENCRYPTION_KEY });
+		await expect(
+			ai.streamChat({ userId: founderId, question: "如何使用？" }),
+		).rejects.toMatchObject({
+			code: AI_ERROR_CODES.AI_NOT_CONFIGURED,
+			message: expect.stringContaining("对话模型"),
+		});
+		expect(await ai.listChatSessions({ userId: founderId })).toEqual([]);
+	});
+
+	it("启用 AI 时缺少向量化模型参数或接口协议非法将被拒绝", async () => {
 		const founder = createRouterContext("founder");
 
 		await expect(
@@ -581,7 +615,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 					},
 					embedding: {
 						baseUrl: "http://127.0.0.1:11434/v1",
-						model: "bge-m3",
+						model: "",
 						dimensions: 1024,
 						timeoutMs: 30_000,
 					},

@@ -120,7 +120,8 @@ export function toPublicAiConfig(
 		merged.chat.baseUrl.trim() &&
 			merged.chat.model.trim() &&
 			merged.embedding.baseUrl.trim() &&
-			merged.embedding.model.trim(),
+			merged.embedding.model.trim() &&
+			merged.embedding.dimensions === AI_EMBEDDING_COLUMN_DIMENSIONS,
 	);
 
 	return {
@@ -160,7 +161,7 @@ export function resolveAiConfig(
 ): AiConfigResolved {
 	const merged = mergeStoredConfig(stored);
 	return {
-		enabled: merged.enabled,
+		...resolveRetrievalConfig(merged, encryptionKey),
 		chat: {
 			baseUrl: merged.chat.baseUrl,
 			apiKey: merged.chat.apiKeyEncrypted
@@ -169,6 +170,16 @@ export function resolveAiConfig(
 			model: merged.chat.model,
 			timeoutMs: merged.chat.timeoutMs,
 		},
+	};
+}
+
+export function resolveRetrievalConfig(
+	stored: AiConfigStored | null,
+	encryptionKey: string,
+): Omit<AiConfigResolved, "chat"> {
+	const merged = stored ?? DEFAULT_AI_CONFIG_STORED;
+	return {
+		enabled: merged.enabled,
 		embedding: {
 			baseUrl: merged.embedding.baseUrl,
 			apiKey: merged.embedding.apiKeyEncrypted
@@ -256,19 +267,11 @@ export async function saveAiConfig(
 		);
 	}
 
-	if (input.enabled) {
-		if (!chatBaseUrl || !chatModel) {
-			throw new AiError(
-				AI_ERROR_CODES.BAD_REQUEST,
-				"启用 AI 前请先填写完整的对话模型接口地址与模型标识",
-			);
-		}
-		if (!embeddingBaseUrl || !embeddingModel) {
-			throw new AiError(
-				AI_ERROR_CODES.BAD_REQUEST,
-				"启用 AI 前请先填写完整的向量化模型接口地址与模型标识",
-			);
-		}
+	if (input.enabled && (!embeddingBaseUrl || !embeddingModel)) {
+		throw new AiError(
+			AI_ERROR_CODES.BAD_REQUEST,
+			"启用 AI 前请先填写完整的向量化模型接口地址与模型标识",
+		);
 	}
 
 	const existing = await readAiConfigStored(db);
