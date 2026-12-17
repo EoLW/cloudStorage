@@ -6,7 +6,7 @@ import {
 	createAiModule,
 	DEFAULT_AI_CONFIG_STORED,
 } from "@cloudstorage/api/ai";
-import { filesRouter } from "@cloudstorage/api/routers/files";
+import { getDefaultConnection } from "@cloudstorage/api/lib/nodes";
 import { createAuth } from "@cloudstorage/auth";
 import {
 	aiDocumentChunks,
@@ -17,17 +17,16 @@ import {
 	driveNodes,
 	eq,
 	mcpCredentials,
+	storageConnections,
 	user,
 } from "@cloudstorage/db";
 import { sha256Hex } from "@cloudstorage/storage";
 import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { call } from "@orpc/server";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { resolveEnv } from "../../../scripts/lib/env";
 import { createApp } from "../src/app";
-import { createUserContext, loadApiUser } from "../src/context";
 import type { Services } from "../src/services";
 import {
 	createMemoryQueuePort,
@@ -81,6 +80,13 @@ beforeAll(async () => {
 		username: owner,
 		email: `${owner}@example.test`,
 	});
+	if (!(await getDefaultConnection(db)))
+		await db.insert(storageConnections).values({
+			id: owner,
+			name: owner,
+			type: "local",
+			isDefault: true,
+		});
 	deps = {
 		env,
 		db,
@@ -199,6 +205,7 @@ afterAll(async () => {
 		.delete(appSettings)
 		.where(eq(appSettings.key, AI_CONFIG_SETTING_KEY));
 	if (previous) await db.insert(appSettings).values(previous);
+	await db.delete(storageConnections).where(eq(storageConnections.id, owner));
 	await db.delete(user).where(eq(user.id, owner));
 	await db.$client.end();
 });
@@ -292,6 +299,24 @@ it("向量化模型可用时，失效的对话密钥不影响检索，两路均�
 	expect(requests).toEqual(["https://model.example/v1/embeddings"]);
 });
 
+async function verifyFileAccess() {
+	await db
+		.update(mcpCredentials)
+		.set({ permission: "readWrite" })
+		.where(eq(mcpCredentials.userId, owner));
+	const path = "回读.txt";
+	const content = "检索降级期间仍可读写";
+	expect(
+		await client.callTool({
+			name: "write_text_file",
+			arguments: { path, content },
+		}),
+	).toMatchObject({ structuredContent: { path } });
+	expect(
+		await client.callTool({ name: "read_file_text", arguments: { path } }),
+	).toMatchObject({ structuredContent: { path, text: content } });
+}
+
 it.each([
 	["关闭", { ...config, enabled: false }, "尚未启用"],
 	[
@@ -327,21 +352,7 @@ it.each([
 			isError: true,
 			content: [{ type: "text", text: expect.stringContaining(message) }],
 		});
-		const admin = await loadApiUser(deps, owner);
-		if (!admin) throw new Error("未找到测试管理员");
-		const context = createUserContext({
-			deps,
-			user: admin,
-			headers: new Headers(),
-		});
-		const { node } = await call(
-			filesRouter.createFolder,
-			{ parentId: root, name: "新目录" },
-			{ context },
-		);
-		expect(
-			await call(filesRouter.get, { id: node.id }, { context }),
-		).toMatchObject({ node: { name: "新目录" } });
+		await verifyFileAccess();
 		expect(requests).toHaveLength(0);
 	},
 );
@@ -440,5 +451,6 @@ it("向量化接口返回错维向量时提示维度不符，接口报错时不�
 	const result = await search();
 	expect(result.isError).toBe(true);
 	expect(JSON.stringify(result)).not.toContain("敏感信息");
+	await verifyFileAccess();
 	expect(requests).toHaveLength(2);
 });
