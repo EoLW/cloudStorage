@@ -42,6 +42,9 @@ export type FileSpaceDeps = {
 	storage: Pick<StorageService, "adapterFor" | "removeThumbnail">;
 	queue: Pick<QueuePort, "enqueue">;
 	now?: () => Date;
+	/** 省略时沿用普通写入流程，null 表示从文件空间根校验。 */
+	writeRootId?: string | null;
+	onMutation?: (tx: Pick<Database, "insert">, nodeId: string) => Promise<void>;
 };
 
 export type ActorInfo = {
@@ -393,8 +396,70 @@ function flattenCopyPlan(plan: CopyPlanNode): CopyPlanNode[] {
 }
 
 export function createFileSpace(deps: FileSpaceDeps) {
-	const { db, storage, queue } = deps;
+	const { db, storage, queue, writeRootId, onMutation } = deps;
 	const now = deps.now ?? (() => new Date());
+
+	// 同一快照内锁定活跃父链。并发移出或删除的行若在快照后发生变化，
+	// 加锁或更新（包括覆盖和软删的后代）将使事务回滚。
+	const writeOptions =
+		writeRootId === undefined
+			? undefined
+			: { isolationLevel: "repeatable read" as const };
+
+	async function lockScope(
+		tx: Pick<Database, "execute">,
+		sources: string[],
+		parentId?: string | null,
+	) {
+		if (writeRootId === undefined) return;
+		const denied = () => forbidden("节点不存在或不在授权范围内");
+		if (
+			writeRootId !== null &&
+			(parentId === null || sources.includes(writeRootId))
+		)
+			throw denied();
+		const ids = parentId == null ? sources : [...sources, parentId];
+		if (!ids.length) return;
+
+		// 整批收集复制计划及父链，按固定顺序加锁。UNION 去重并终止异常环。
+		const { rows } = await tx.execute<{
+			id: string;
+			parentId: string | null;
+			type: string;
+		}>(sql`
+			WITH RECURSIVE chain AS (
+				SELECT id, parent_id FROM drive_nodes
+				WHERE id IN (SELECT jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))
+				AND deleted_at IS NULL
+				UNION
+				SELECT p.id, p.parent_id FROM drive_nodes p
+				JOIN chain c ON p.id = c.parent_id
+				WHERE c.id IS DISTINCT FROM ${writeRootId}
+				AND p.deleted_at IS NULL AND p.type = 'folder'
+			)
+			SELECT n.id, n.parent_id AS "parentId", n.type
+			FROM drive_nodes n JOIN chain c ON c.id = n.id
+			ORDER BY n.id FOR NO KEY UPDATE OF n
+		`);
+		const nodes = new Map(rows.map((row) => [row.id, row]));
+		if (writeRootId !== null && nodes.get(writeRootId)?.type !== "folder")
+			throw denied();
+		if (parentId != null && nodes.get(parentId)?.type !== "folder")
+			throw denied();
+		const verified = new Set<string | null>([writeRootId]);
+		for (const id of ids) {
+			let cursor: string | null = id;
+			const path = new Set<string>();
+			while (!verified.has(cursor)) {
+				if (cursor === null || path.has(cursor)) throw denied();
+				path.add(cursor);
+				const node = nodes.get(cursor);
+				if (!node) throw denied();
+				cursor = node.parentId;
+			}
+			for (const item of path) verified.add(item);
+		}
+	}
 
 	async function enqueueThumbnailIfEligible(
 		nodeId: string,
@@ -428,15 +493,24 @@ export function createFileSpace(deps: FileSpaceDeps) {
 
 	async function createFolder(input: CreateFolderInput): Promise<DriveNodeRow> {
 		await assertWritable();
+		if (writeRootId === undefined && !onMutation)
+			return insertFolder(db, input);
+		return db.transaction(async (tx) => {
+			await lockScope(tx, [], input.parentId ?? null);
+			return insertFolder(tx, input);
+		}, writeOptions);
+	}
+
+	async function insertFolder(tx: DbExecutor, input: CreateFolderInput) {
 		const { name, normalized } = validateNodeName(input.name);
 		const parentId = input.parentId ?? null;
-		if (parentId) await getActiveFolder(db, parentId);
-		const existing = await findActiveChildByName(db, parentId, name);
+		if (parentId) await getActiveFolder(tx, parentId);
+		const existing = await findActiveChildByName(tx, parentId, name);
 		if (existing) {
 			throw conflict("同一文件夹内已存在同名文件或文件夹");
 		}
 		const timestamp = now();
-		const inserted = await db
+		const inserted = await tx
 			.insert(driveNodes)
 			.values({
 				id: newId("node"),
@@ -453,6 +527,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 			.returning();
 		const created = inserted[0];
 		if (!created) throw notFound("文件夹创建失败");
+		await onMutation?.(tx, created.id);
 		return created;
 	}
 
@@ -606,6 +681,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 			}
 
 			result = await db.transaction(async (tx) => {
+				await lockScope(tx, [], parentId);
 				const existing = await findActiveChildByName(tx, parentId, validName);
 				let finalName = validName;
 				let finalNormalized = initialNormalized;
@@ -676,13 +752,14 @@ export function createFileSpace(deps: FileSpaceDeps) {
 					updatedAt: timestamp,
 				});
 
+				await onMutation?.(tx, node.id);
 				return {
 					skipped: false as const,
 					node,
 					existing: existing ?? null,
 					overwrittenNodeIds,
 				};
-			});
+			}, writeOptions);
 		} catch (error) {
 			await compensateObject();
 			throw error;
@@ -700,14 +777,22 @@ export function createFileSpace(deps: FileSpaceDeps) {
 
 	async function rename(input: RenameInput): Promise<RenameResult> {
 		await assertWritable();
-		const node = await getActiveNode(db, input.nodeId);
+		if (writeRootId === undefined && !onMutation) return renameNode(db, input);
+		return db.transaction(async (tx) => {
+			await lockScope(tx, [input.nodeId]);
+			return renameNode(tx, input);
+		}, writeOptions);
+	}
+
+	async function renameNode(tx: DbExecutor, input: RenameInput) {
+		const node = await getActiveNode(tx, input.nodeId);
 		const { name, normalized } = validateNodeName(input.name);
-		const clash = await findActiveChildByName(db, node.parentId, name);
+		const clash = await findActiveChildByName(tx, node.parentId, name);
 		if (clash && clash.id !== node.id) {
 			throw conflict("同一文件夹内已存在同名文件或文件夹");
 		}
 		const timestamp = now();
-		const updatedRows = await db
+		const updatedRows = await tx
 			.update(driveNodes)
 			.set({
 				name,
@@ -720,6 +805,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 			.returning();
 		const updated = updatedRows[0];
 		if (!updated) throw notFound("文件或文件夹不存在");
+		await onMutation?.(tx, updated.id);
 		return { node: updated, previousName: node.name };
 	}
 
@@ -732,6 +818,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 		if (targetParentId) await getActiveFolder(db, targetParentId);
 
 		return db.transaction(async (tx) => {
+			await lockScope(tx, input.nodeIds, targetParentId);
 			const moved: DriveNodeRow[] = [];
 			const overwrittenNodeIds: string[] = [];
 			const timestamp = now();
@@ -786,11 +873,14 @@ export function createFileSpace(deps: FileSpaceDeps) {
 					})
 					.where(eq(driveNodes.id, node.id))
 					.returning();
-				if (updatedRows[0]) moved.push(updatedRows[0]);
+				if (updatedRows[0]) {
+					moved.push(updatedRows[0]);
+					await onMutation?.(tx, updatedRows[0].id);
+				}
 			}
 
 			return { moved, overwrittenNodeIds };
-		});
+		}, writeOptions);
 	}
 
 	async function copy(input: CopyInput): Promise<CopyResult> {
@@ -854,6 +944,12 @@ export function createFileSpace(deps: FileSpaceDeps) {
 
 			// 再在单个数据库事务内原子落库整棵复制子树
 			result = await db.transaction(async (tx) => {
+				if (writeRootId !== undefined) {
+					const sources = plans
+						.flatMap(flattenCopyPlan)
+						.map((item) => item.source.id);
+					await lockScope(tx, sources, targetParentId);
+				}
 				const timestamp = now();
 				const batchId = newId("trash");
 				const copied: DriveNodeRow[] = [];
@@ -965,13 +1061,14 @@ export function createFileSpace(deps: FileSpaceDeps) {
 					}
 				}
 
+				for (const node of copied) await onMutation?.(tx, node.id);
 				return {
 					copied,
 					overwrittenNodeIds,
 					thumbnailNodes,
 					copiedFileNodes,
 				};
-			});
+			}, writeOptions);
 		} catch (error) {
 			await compensateObjects();
 			throw error;
@@ -996,6 +1093,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 		const timestamp = now();
 
 		const trashed = await db.transaction(async (tx) => {
+			await lockScope(tx, input.nodeIds);
 			const items: Array<{ node: DriveNodeRow; subtreeSize: number }> = [];
 			for (const id of input.nodeIds) {
 				const node = await getNodeById(tx, id);
@@ -1008,9 +1106,10 @@ export function createFileSpace(deps: FileSpaceDeps) {
 					input,
 				);
 				items.push({ node, subtreeSize: subtree.length });
+				await onMutation?.(tx, node.id);
 			}
 			return items;
-		});
+		}, writeOptions);
 
 		return { trashed, trashBatchId: batchId };
 	}

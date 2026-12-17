@@ -9,7 +9,7 @@ import { ConfirmDialog } from "@/components/drive/confirm-dialog";
 import { DriveEmpty } from "@/components/drive/drive-empty";
 import { useMcpEndpoint } from "@/components/runtime-config-provider";
 import { useSession } from "@/components/session-provider";
-import { api, errorMessage } from "@/lib/api";
+import { api } from "@/lib/api";
 import type { McpCredential } from "@/lib/api-types";
 import { formatDateTime } from "@/lib/format";
 import { CreateMcpDialog } from "./create-mcp-dialog";
@@ -94,14 +94,12 @@ function CredentialSettings({ userId }: { userId: string }) {
 						<Alert.Indicator />
 						<Alert.Content>
 							<Alert.Title>无法加载凭据</Alert.Title>
-							<Alert.Description>
-								{errorMessage(credentials.error)}
-							</Alert.Description>
+							<Alert.Description>刷新页面重试，或重新登录。</Alert.Description>
 						</Alert.Content>
 					</Alert>
 				) : credentials.data.items.length === 0 ? (
 					<DriveEmpty
-						icon={<Plug className="size-7" />}
+						icon={<Plug className="size-6" />}
 						title="还没有 MCP 凭据"
 						description="为每个客户端单独创建凭据。"
 					/>

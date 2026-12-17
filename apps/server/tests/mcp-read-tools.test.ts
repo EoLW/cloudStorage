@@ -549,6 +549,21 @@ it("向量化密钥失效时拒绝大文档索引，不抢占状态，修复后�
 	expect(queue.jobs).toHaveLength(1);
 });
 
+it("入队后关闭 AI，Worker 放弃的任务在重新开启后能立即补投", async () => {
+	const node = await file("retry.pdf", Buffer.alloc(5 * MB + 1));
+	await configure();
+	const pending = { structuredContent: { status: "pending" } };
+	expect(await read(node.name)).toMatchObject(pending);
+	expect(queue.jobs).toHaveLength(1);
+	queue.clear();
+	await configure({}, false);
+	await handleWorkerJob(deps, { name: "ai.index", data: { nodeId: node.id } });
+	expect(queue.jobs).toEqual([]);
+	await configure();
+	expect(await read(node.name)).toMatchObject(pending);
+	expect(queue.jobs).toHaveLength(1);
+});
+
 it("对话密钥失效时大文档仍能入队，Worker 仅调用向量化模型，随后直接回读索引", async () => {
 	const pdf = buildMultiPagePdfBuffer([["WorkerIndex"]]);
 	const node = await file(
@@ -691,6 +706,33 @@ it("客户端在读取对象时断开，立即销毁未结束的流并让下一�
 		stream.destroy();
 		access.mockRestore();
 		await other.close();
+	}
+});
+
+it("读取对象期间节点被移出沙箱，不向客户端返回正文", async () => {
+	const node = await file("scope.txt", "不应返回的资料");
+	const outside = await folder(crypto.randomUUID(), null);
+	const original = storage.adapterFor;
+	const access = vi
+		.spyOn(storage, "adapterFor")
+		.mockImplementationOnce((connection) => {
+			const adapter = original(connection);
+			const get = adapter.getObject.bind(adapter);
+			adapter.getObject = async (...args) => {
+				await space.move({ nodeIds: [node.id], targetParentId: outside.id });
+				return get(...args);
+			};
+			return adapter;
+		});
+	try {
+		const result = await read(node.name);
+		expect(result).toMatchObject({
+			isError: true,
+			content: [{ text: expect.stringContaining("授权范围") }],
+		});
+		expect(JSON.stringify(result)).not.toContain("不应返回的资料");
+	} finally {
+		access.mockRestore();
 	}
 });
 

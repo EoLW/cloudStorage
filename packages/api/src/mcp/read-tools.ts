@@ -12,6 +12,7 @@ import { normalizeNameKey } from "../lib/names";
 import type { McpToolContext, McpToolRegistrar } from "./handler";
 import { readText } from "./read-text";
 import { targetFields } from "./sandbox";
+import { McpToolError, toolResult } from "./tool-result";
 
 const target = z.strictObject(targetFields);
 const listing = target.extend({
@@ -20,12 +21,6 @@ const listing = target.extend({
 	offset: z.int().nonnegative().default(0),
 	limit: z.int().min(1).max(100).default(50),
 });
-function result(data: Record<string, unknown>) {
-	return {
-		structuredContent: data,
-		content: [{ type: "text" as const, text: JSON.stringify(data) }],
-	};
-}
 
 function metadata(node: DriveNodeRow, path: string, status: string | null) {
 	const { id, name, type, size, mimeType, extension, createdAt, updatedAt } =
@@ -50,7 +45,7 @@ async function list(
 	query?: string,
 ) {
 	const { node, path } = await tools.sandbox.resolveOrRoot(input);
-	if (node && node.type !== "folder") throw new Error("目标不是文件夹");
+	if (node && node.type !== "folder") throw new McpToolError("目标不是文件夹");
 	const { offset, limit, sort, direction } = input;
 	const order = direction === "asc" ? asc : desc;
 	const parent = node
@@ -89,16 +84,16 @@ async function list(
 		.limit(limit + 1)
 		.offset(offset);
 	if (node && (await tools.sandbox.resolveId(node.id)).path !== path)
-		throw new Error("目录已移动，请重试");
+		throw new McpToolError("目录已移动，请重试");
 	const items = rows
 		.slice(0, limit)
 		.map(({ node: child, status, relative }) =>
 			metadata(child, path ? `${path}/${relative}` : relative, status),
 		);
-	return result({
+	return {
 		items,
 		nextOffset: rows.length > limit ? offset + limit : null,
-	});
+	};
 }
 
 export const registerReadTools: McpToolRegistrar = (server, tools) => {
@@ -113,16 +108,20 @@ export const registerReadTools: McpToolRegistrar = (server, tools) => {
 				limit: z.int().min(1).max(16384).optional(),
 			}),
 		},
-		async (input) => {
-			const { node, path } = await tools.sandbox.resolveOrRoot(input);
-			if (node?.type !== "file") throw new Error("请指定文件");
-			return result({ path, ...(await readText(tools, node, input)) });
-		},
+		(input) =>
+			toolResult(async () => {
+				const { node, path } = await tools.sandbox.resolveOrRoot(input);
+				if (node?.type !== "file") throw new McpToolError("请指定文件");
+				const page = await readText(tools, node, input);
+				if ((await tools.sandbox.resolveId(node.id)).path !== path)
+					throw new McpToolError("文件已移动，请重试");
+				return { path, ...page };
+			}),
 	);
 	server.registerTool(
 		"list_directory",
 		{ description: "分页浏览目录，按 nextOffset 续读。", inputSchema: listing },
-		(input) => list(tools, input),
+		(input) => toolResult(() => list(tools, input)),
 	);
 	server.registerTool(
 		"search_files",
@@ -130,7 +129,7 @@ export const registerReadTools: McpToolRegistrar = (server, tools) => {
 			description: "按展示名在授权目录及其子目录内搜索。",
 			inputSchema: listing.extend({ query: z.string().trim().min(1).max(255) }),
 		},
-		(input) => list(tools, input, input.query),
+		(input) => toolResult(() => list(tools, input, input.query)),
 	);
 	server.registerTool(
 		"get_file_info",
@@ -138,21 +137,22 @@ export const registerReadTools: McpToolRegistrar = (server, tools) => {
 			description: "查看文件或文件夹的元数据与文档索引状态。",
 			inputSchema: target,
 		},
-		async (input) => {
-			const { node, path } = await tools.sandbox.resolveOrRoot(input);
-			if (!node)
-				return result({
-					id: null,
-					name: "",
-					path,
-					type: "folder",
-					indexStatus: null,
-				});
-			const [index] = await tools.context.db
-				.select({ status: aiDocumentIndexes.status })
-				.from(aiDocumentIndexes)
-				.where(eq(aiDocumentIndexes.nodeId, node.id));
-			return result(metadata(node, path, index?.status ?? null));
-		},
+		(input) =>
+			toolResult(async () => {
+				const { node, path } = await tools.sandbox.resolveOrRoot(input);
+				if (!node)
+					return {
+						id: null,
+						name: "",
+						path,
+						type: "folder",
+						indexStatus: null,
+					};
+				const [index] = await tools.context.db
+					.select({ status: aiDocumentIndexes.status })
+					.from(aiDocumentIndexes)
+					.where(eq(aiDocumentIndexes.nodeId, node.id));
+				return metadata(node, path, index?.status ?? null);
+			}),
 	);
 };

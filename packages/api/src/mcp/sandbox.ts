@@ -2,6 +2,7 @@ import type { Database, DriveNodeRow } from "@cloudstorage/db";
 import { z } from "zod";
 import { validateNodeName } from "../lib/names";
 import { findActiveChildByName, getNodeById } from "../lib/nodes";
+import { McpToolError } from "./tool-result";
 
 export const targetFields = {
 	path: z
@@ -20,7 +21,7 @@ const snapshot = {
 } as const;
 
 function inaccessible(): never {
-	throw new Error("节点不存在或不在 MCP 授权范围内");
+	throw new McpToolError("节点不存在或不在 MCP 授权范围内");
 }
 
 export function createSandbox(db: Database, rootId: string | null) {
@@ -74,7 +75,7 @@ export function createSandbox(db: Database, rootId: string | null) {
 	function resolve({ path, nodeId }: Target) {
 		if (path !== undefined && nodeId === undefined) return resolvePath(path);
 		if (path === undefined && nodeId !== undefined) return resolveId(nodeId);
-		throw new Error("路径和节点标识必须且只能提供一个");
+		throw new McpToolError("路径和节点标识必须且只能提供一个");
 	}
 	function resolveOrRoot(target: Target) {
 		return target.path === undefined && target.nodeId === undefined
@@ -84,10 +85,10 @@ export function createSandbox(db: Database, rootId: string | null) {
 	async function destination(path: string) {
 		const parts = path.split("/");
 		const { name } = validateNodeName(parts.pop() ?? "");
-		if (parts[0] === "") throw new Error("请提供相对于沙箱根目录的路径");
+		if (parts[0] === "") throw new McpToolError("请提供相对于沙箱根目录的路径");
 		const parent = await resolvePath(parts.join("/"));
 		if (parent.node && parent.node.type !== "folder")
-			throw new Error("目标不是文件夹");
+			throw new McpToolError("目标不是文件夹");
 		return { parentId: parent.node?.id ?? null, parentPath: parent.path, name };
 	}
 	return { rootId, resolveId, resolve, resolveOrRoot, destination };

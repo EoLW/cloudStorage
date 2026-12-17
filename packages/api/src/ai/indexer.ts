@@ -394,15 +394,15 @@ export async function recoverStaleAiIndexingRecords(
 	}
 
 	const queue = options?.requeue === false ? undefined : deps.queue;
-	if (queue && !(await readWorkerConfig(deps))) {
-		return { recoveredNodeIds: [] };
-	}
+	const unavailable = queue && !(await readWorkerConfig(deps));
 
 	const recovered = await deps.db
 		.update(aiDocumentIndexes)
 		.set({
-			status: "pending",
-			error: "索引任务执行超时，已自动回收等待重试",
+			status: unavailable ? "failed" : "pending",
+			error: unavailable
+				? "索引任务超时，待向量化模型就绪后重试"
+				: "索引任务执行超时，已自动回收等待重试",
 			updatedAt: currentTime,
 		})
 		.where(and(...conditions))
@@ -422,7 +422,7 @@ export async function recoverStaleAiIndexingRecords(
 		);
 	const recoveredNodeIds = activeNodes.map((row) => row.id);
 
-	if (queue && recoveredNodeIds.length > 0) {
+	if (queue && !unavailable && recoveredNodeIds.length > 0) {
 		await enqueueNodeIndexJobs(deps.db, queue, recoveredNodeIds, {
 			logPrefix: "[ai-recovery]",
 		});
@@ -441,7 +441,23 @@ export async function indexDocumentNode(
 	}
 
 	const resolved = await readWorkerConfig(deps);
-	if (!resolved) return { status: "aborted", reason: "ai_disabled" };
+	if (!resolved) {
+		// 队列已消费该任务。解除等待状态，避免恢复配置后误报仍在处理中。
+		await deps.db
+			.update(aiDocumentIndexes)
+			.set({
+				status: "failed",
+				error: "AI 未启用或向量化模型未就绪，恢复配置后可重试",
+				updatedAt: deps.now(),
+			})
+			.where(
+				and(
+					eq(aiDocumentIndexes.nodeId, nodeId),
+					eq(aiDocumentIndexes.status, "pending"),
+				),
+			);
+		return { status: "aborted", reason: "ai_disabled" };
+	}
 	const embeddingModel = resolved.embedding.model.trim();
 	const embeddingBaseUrl = resolved.embedding.baseUrl.trim();
 

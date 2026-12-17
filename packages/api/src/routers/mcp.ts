@@ -11,7 +11,7 @@ import {
 import { randomToken, sha256Hex } from "@cloudstorage/storage";
 import { z } from "zod";
 import { protectedProcedure } from "../index";
-import { newId, writeAudit } from "../lib/audit";
+import { insertAudit, newId } from "../lib/audit";
 import { badRequest, notFound } from "../lib/errors";
 import { getFolder } from "../lib/nodes";
 import { credentialStatus } from "../mcp/credentials";
@@ -84,39 +84,43 @@ export const mcpRouter = {
 				revokedAt: null,
 				lastUsedAt: null,
 			};
-			await context.db.insert(mcpCredentials).values(row);
-			await writeAudit(context, {
-				action: "mcp.credential_create",
-				resourceType: "mcp_credential",
-				resourceId: id,
-				metadata: {
-					source: "mcp",
-					credentialId: id,
-					permission: input.permission,
-				},
+			await context.db.transaction(async (tx) => {
+				await tx.insert(mcpCredentials).values(row);
+				await insertAudit(tx, context, {
+					action: "mcp.credential_create",
+					resourceType: "mcp_credential",
+					resourceId: id,
+					metadata: {
+						source: "mcp",
+						credentialId: id,
+						permission: input.permission,
+					},
+				});
 			});
 			return { credential: describeCredential(row, root, now), token };
 		}),
 	revokeCredential: protectedProcedure
 		.input(z.object({ id: z.string().min(1) }))
 		.handler(async ({ context, input: { id } }) => {
-			const [revoked] = await context.db
-				.update(mcpCredentials)
-				.set({ revokedAt: context.now() })
-				.where(
-					and(
-						eq(mcpCredentials.id, id),
-						eq(mcpCredentials.userId, context.user.id),
-						isNull(mcpCredentials.revokedAt),
-					),
-				)
-				.returning({ id: mcpCredentials.id });
-			if (!revoked) throw notFound("MCP 凭据不存在或已撤销");
-			await writeAudit(context, {
-				action: "mcp.credential_revoke",
-				resourceType: "mcp_credential",
-				resourceId: id,
-				metadata: { source: "mcp", credentialId: id },
+			await context.db.transaction(async (tx) => {
+				const [revoked] = await tx
+					.update(mcpCredentials)
+					.set({ revokedAt: context.now() })
+					.where(
+						and(
+							eq(mcpCredentials.id, id),
+							eq(mcpCredentials.userId, context.user.id),
+							isNull(mcpCredentials.revokedAt),
+						),
+					)
+					.returning({ id: mcpCredentials.id });
+				if (!revoked) throw notFound("MCP 凭据不存在或已撤销");
+				await insertAudit(tx, context, {
+					action: "mcp.credential_revoke",
+					resourceType: "mcp_credential",
+					resourceId: id,
+					metadata: { source: "mcp", credentialId: id },
+				});
 			});
 			return { ok: true as const };
 		}),

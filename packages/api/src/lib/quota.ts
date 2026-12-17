@@ -5,6 +5,7 @@ export type QuotaEvaluation = {
 
 export function evaluateQuota(input: {
 	size: number;
+	largestFileBytes?: number;
 	usedBytes: number;
 	systemQuotaBytes: number | null;
 	connectionQuotaBytes?: number | null;
@@ -17,7 +18,7 @@ export function evaluateQuota(input: {
 	if (
 		input.maxFileSizeBytes !== null &&
 		input.maxFileSizeBytes !== undefined &&
-		input.size > input.maxFileSizeBytes
+		(input.largestFileBytes ?? input.size) > input.maxFileSizeBytes
 	) {
 		return { ok: false, message: "文件大小超过系统限制" };
 	}

@@ -10,6 +10,7 @@ import {
 } from "../ai";
 import { createObjectModule } from "../objects";
 import type { McpToolContext } from "./handler";
+import { McpToolError } from "./tool-result";
 
 type Page = {
 	offset: number;
@@ -23,7 +24,7 @@ async function openStream({ context, signal }: McpToolContext, nodeId: string) {
 		const { object } = await createObjectModule(context).readObject(nodeId);
 		return addAbortSignal(signal, object.stream);
 	} catch {
-		throw new Error("文件对象读取失败");
+		throw new McpToolError("文件对象读取失败");
 	}
 }
 
@@ -36,7 +37,7 @@ async function* decode(tools: McpToolContext, nodeId: string) {
 		yield decoder.decode();
 	} catch (error) {
 		tools.signal.throwIfAborted();
-		throw new Error(
+		throw new McpToolError(
 			error instanceof TypeError
 				? "文件不是有效的 UTF-8 文本"
 				: "文件对象读取失败",
@@ -52,8 +53,8 @@ export async function readText(
 	const kind = classifyAiDocumentKind(node);
 	if (kind === "pdf" || kind === "docx") return readDocument(tools, node, page);
 	if (kind !== "text" && kind !== "markdown")
-		throw new Error("不支持该文件格式");
-	if (page.unit === "chunk") throw new Error("文本请按行或字符读取");
+		throw new McpToolError("不支持该文件格式");
+	if (page.unit === "chunk") throw new McpToolError("文本请按行或字符读取");
 	const {
 		offset,
 		unit = "character",
@@ -69,11 +70,12 @@ export async function readText(
 			const continuation = previousCR && char === "\n";
 			if (!continuation && position >= offset + limit)
 				return { text, unit, nextOffset: position };
-			if (char === "\0") throw new Error("文件包含空字节，无法按文本读取");
+			if (char === "\0")
+				throw new McpToolError("文件包含空字节，无法按文本读取");
 			const charPosition = continuation ? position - 1 : position;
 			if (charPosition >= offset) text += char;
 			if (text.length > 65536)
-				throw new Error("本页过长，请减少行数或按字符读取");
+				throw new McpToolError("本页过长，请减少行数或按字符读取");
 			if (
 				!continuation &&
 				(unit === "character" || char === "\n" || char === "\r")
@@ -99,8 +101,9 @@ async function readDocument(
 	node: DriveNodeRow,
 	{ offset, unit, limit = 8 }: Page,
 ) {
-	if (unit && unit !== "chunk") throw new Error("PDF 和 DOCX 请按分块读取");
-	if (limit > 50) throw new Error("每次最多读取 50 个分块");
+	if (unit && unit !== "chunk")
+		throw new McpToolError("PDF 和 DOCX 请按分块读取");
+	if (limit > 50) throw new McpToolError("每次最多读取 50 个分块");
 	const { context, sandbox, signal } = tools;
 	const ai = createAiModule({
 		db: context.db,
@@ -163,7 +166,7 @@ async function extractLocal(
 	let size = 0;
 	for await (const part of stream) {
 		size += part.length;
-		if (size > LOCAL_MB * MB) throw new Error("超过本地提取上限");
+		if (size > LOCAL_MB * MB) throw new McpToolError("超过本地提取上限");
 		buffers.push(part);
 	}
 	tools.signal.throwIfAborted();
@@ -175,7 +178,7 @@ async function extractLocal(
 		maxFileSizeMb: LOCAL_MB,
 	});
 	tools.signal.throwIfAborted();
-	if (extraction.status === "failed") throw new Error(extraction.reason);
+	if (extraction.status === "failed") throw new McpToolError(extraction.reason);
 	if (extraction.status === "skipped")
 		return { status: "skipped", reason: extraction.reason };
 	return chunkPage("local", paginateChunks(extraction.chunks, limit, offset));

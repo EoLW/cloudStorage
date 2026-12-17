@@ -825,12 +825,12 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 		await expect(ai.triggerNodeIndex({ nodeId })).rejects.toMatchObject(error);
 		await expect(ai.rebuildWorkspace()).rejects.toMatchObject(error);
 		expect(await ai.recoverStaleIndexing({ nodeId })).toEqual({
-			recoveredNodeIds: [],
+			recoveredNodeIds: [nodeId],
 		});
 		expect(await ai.indexNode({ nodeId })).toMatchObject({ status: "aborted" });
 		expect(await ai.getIndexStatus({ nodeIds: [nodeId] })).toMatchObject({
 			summary: { embeddingModel: "embed-only" },
-			items: { [nodeId]: { status: "indexing" } },
+			items: { [nodeId]: { status: "failed" } },
 		});
 		expect(queue.jobs).toEqual([]);
 	});

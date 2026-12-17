@@ -114,7 +114,7 @@ export function FolderPickerDialog({
 								</div>
 							) : foldersQuery.isError && !foldersQuery.hasNextPage ? (
 								<p className={styles.empty} role="alert">
-									无法加载文件夹，请重新打开选择器。
+									无法加载文件夹，重新打开选择器后重试。
 								</p>
 							) : folders.length > 0 ? (
 								folders.map((folder) => {

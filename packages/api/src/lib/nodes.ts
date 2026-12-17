@@ -150,9 +150,16 @@ export async function getConnectionUsage(
 	return Number(result[0]?.total ?? 0);
 }
 
+type UploadQuotaInput = {
+	connectionId: string;
+	size: number;
+	/** 一次复制多个文件时，size 为新增总字节，单文件上限只比较其中最大的一份。 */
+	largestFileBytes?: number;
+};
+
 export async function evaluateUploadQuota(
 	db: Database,
-	input: { connectionId: string; size: number },
+	input: UploadQuotaInput,
 ): Promise<QuotaEvaluation> {
 	const quota = await getQuotaSettings(db);
 	const usage = await getStorageUsage(db);
@@ -169,6 +176,7 @@ export async function evaluateUploadQuota(
 			: 0;
 	return evaluateQuota({
 		size: input.size,
+		largestFileBytes: input.largestFileBytes,
 		usedBytes: usage.usedBytes,
 		systemQuotaBytes: quota.systemQuotaBytes,
 		connectionQuotaBytes:
@@ -180,7 +188,7 @@ export async function evaluateUploadQuota(
 
 export async function assertUploadAllowed(
 	db: Database,
-	input: { connectionId: string; size: number },
+	input: UploadQuotaInput,
 ): Promise<void> {
 	const evaluation = await evaluateUploadQuota(db, input);
 	if (!evaluation.ok) throw badRequest(evaluation.message);

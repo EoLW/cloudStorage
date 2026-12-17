@@ -36,7 +36,7 @@ async function copy(value: string) {
 		}
 		toast.success("已复制");
 	} catch {
-		toast.error("复制失败，请手动复制");
+		toast.error("复制失败，可手动复制");
 	}
 }
 

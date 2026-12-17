@@ -10,6 +10,10 @@ import {
 	getConnectionUsage,
 	getDefaultConnection,
 } from "@cloudstorage/api/lib/nodes";
+import {
+	getQuotaSettings,
+	saveQuotaSettings,
+} from "@cloudstorage/api/lib/settings";
 import { createAuth } from "@cloudstorage/auth";
 import {
 	aiDocumentIndexes,
@@ -28,7 +32,15 @@ import { sha256Hex } from "@cloudstorage/storage";
 import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import { resolveEnv } from "../../../scripts/lib/env";
 import { createApp } from "../src/app";
 import type { Services } from "../src/services";
@@ -147,6 +159,52 @@ const nodes = () =>
 		.from(driveNodes)
 		.where(eq(driveNodes.createdById, owner))
 		.orderBy(driveNodes.id);
+
+it("审计写入失败时回滚节点变更，补偿新对象且不投递索引", async () => {
+	const guarded = createFileSpace({
+		db,
+		storage,
+		queue,
+		writeRootId: rootId,
+		async onMutation() {
+			throw new Error("审计写入失败");
+		},
+	});
+	const before = await nodes();
+	await expect(
+		guarded.commitFile({
+			name: "未提交.txt",
+			parentId: rootId,
+			actorId: owner,
+			source: { kind: "bytes", content: Buffer.from("测试") },
+		}),
+	).rejects.toThrow("审计写入失败");
+	expect(await nodes()).toEqual(before);
+	expect(storage.listKeys(connectionId)).toHaveLength(0);
+	expect(queue.jobs).toEqual([]);
+});
+
+it("存储异常只返回通用提示，不向客户端泄露内部地址或正文", async () => {
+	const failure = vi.spyOn(storage, "adapterFor").mockImplementationOnce(() => {
+		throw new Error("private.storage.internal:9000/secret-bucket");
+	});
+	try {
+		const reply = await call("write_text_file", {
+			path: "文档.txt",
+			content: "保密正文",
+		});
+		expect(reply).toMatchObject({
+			isError: true,
+			content: [{ text: expect.stringContaining("稍后重试") }],
+		});
+		expect(JSON.stringify(reply)).not.toMatch(
+			/private\.storage|secret-bucket|保密正文/,
+		);
+		expect(await logs()).toHaveLength(0);
+	} finally {
+		failure.mockRestore();
+	}
+});
 
 it("在绑定目录内新建文件夹，记录签发方与凭据标识", async () => {
 	const folder = await success("create_folder", { path: "资料" });
@@ -405,6 +463,27 @@ it("写入、覆盖及复制按新增物理字节校验配额，目录递归累�
 	}
 });
 
+it("复制目录时按最大单文件校验上传上限，按总字节校验容量", async () => {
+	await success("create_folder", { path: "文档" });
+	for (const name of ["甲", "乙"])
+		await success("write_text_file", {
+			path: `文档/${name}.txt`,
+			content: "云",
+		});
+	const original = await getQuotaSettings(db);
+	const args = { path: "文档", targetParentPath: "" };
+	try {
+		await saveQuotaSettings(db, { maxFileSizeBytes: 2 });
+		await rejected("copy_node", args, /文件大小超过/);
+		await saveQuotaSettings(db, { maxFileSizeBytes: 3 });
+		expect(await success("copy_node", args)).toMatchObject({
+			path: "文档 (1)",
+		});
+	} finally {
+		await saveQuotaSettings(db, original);
+	}
+});
+
 it("通过空路径或标识都不能重命名、移动或删除绑定根目录", async () => {
 	const before = await nodes();
 	for (const source of [{ nodeId: rootId }, { path: "" }]) {
@@ -560,4 +639,84 @@ it("只读凭据在参数解析前拒绝写调用，其他请求由原协议继�
 	await client.ping();
 	expect(await nodes()).toHaveLength(1);
 	expect(await logs()).toHaveLength(0);
+});
+
+it.each([
+	"写入时移出目标祖先",
+	"写入时删除授权根",
+	"复制时移出源目录",
+	"复制时移出子文件",
+	"复制时移出目标祖先",
+])("%s，拒绝提交并清理新对象", async (change) => {
+	const source = await success("create_folder", { path: "原目录" });
+	const file = await success("write_text_file", {
+		path: "原目录/正文.md",
+		content: "保留原文",
+	});
+	const target = await success("create_folder", { path: "目标" });
+	await success("create_folder", { path: "目标/下层" });
+	const connection = await getDefaultConnection(db);
+	if (!connection) throw new Error("缺少默认连接");
+	const adapter = storage.adapterFor(connection);
+	const keys = storage.listKeys(connection.id);
+	const jobs = [...queue.jobs];
+	const records = await logs();
+
+	// 在对象已落盘、元数据尚未提交时，用另一个 FileSpace 完成并发操作。
+	let changed = false;
+	async function changeScope() {
+		if (change === "写入时删除授权根") {
+			await space.moveToTrash({ nodeIds: [rootId] });
+		} else {
+			const id =
+				change === "复制时移出源目录"
+					? source.id
+					: change === "复制时移出子文件"
+						? file.id
+						: target.id;
+			await space.move({ nodeIds: [id], targetParentId: null });
+		}
+		changed = true;
+	}
+	const put = adapter.putObject.bind(adapter);
+	const copy = adapter.copyObject.bind(adapter);
+	adapter.putObject = async (...args) => {
+		const result = await put(...args);
+		await changeScope();
+		return result;
+	};
+	adapter.copyObject = async (...args) => {
+		await copy(...args);
+		await changeScope();
+	};
+	const spy = vi.spyOn(storage, "adapterFor").mockReturnValue(adapter);
+	try {
+		if (change.startsWith("写入")) {
+			await rejected(
+				"write_text_file",
+				{
+					path: "目标/下层/新增.md",
+					content: "新正文",
+				},
+				/授权范围/,
+			);
+		} else {
+			await rejected(
+				"copy_node",
+				{
+					nodeId: source.id,
+					targetParentPath: "目标/下层",
+				},
+				/授权范围/,
+			);
+		}
+		expect(changed).toBe(true);
+		expect(await nodes()).toHaveLength(5);
+		expect(storage.listKeys(connection.id)).toEqual(keys);
+		expect(await content(file.id)).toBe("保留原文");
+		expect(queue.jobs).toEqual(jobs);
+		expect(await logs()).toHaveLength(records.length);
+	} finally {
+		spy.mockRestore();
+	}
 });

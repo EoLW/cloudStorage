@@ -4,7 +4,7 @@ import { Button, Input, Label, Modal, TextField } from "@heroui/react";
 import { FolderOpen } from "lucide-react";
 import { useState } from "react";
 import { FolderPickerDialog } from "@/components/drive/folder-picker-dialog";
-import { api, errorMessage } from "@/lib/api";
+import { api } from "@/lib/api";
 import type { RouterInputs } from "@/lib/api-types";
 import { CopyButton, clientConfig } from "./mcp-config";
 import styles from "./settings.module.css";
@@ -46,8 +46,8 @@ export function CreateMcpDialog({
 			});
 			setToken(result.token);
 			onCreated();
-		} catch (cause) {
-			setError(errorMessage(cause));
+		} catch {
+			setError("凭据生成失败，核对目录和有效期后重试。");
 		} finally {
 			setSubmitting(false);
 		}

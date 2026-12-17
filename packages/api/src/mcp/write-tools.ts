@@ -3,10 +3,11 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { isJSONRPCRequest } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { createFileSpace } from "../file-space";
-import { writeAudit } from "../lib/audit";
+import { insertAudit } from "../lib/audit";
 import { assertUploadAllowed, getDefaultConnection } from "../lib/nodes";
 import type { McpToolRegistrar } from "./handler";
 import { targetFields } from "./sandbox";
+import { McpToolError, toolResult } from "./tool-result";
 
 const readOnlyMessage = "MCP 凭据为只读，没有写入权限";
 const writeTools = new Set([
@@ -48,7 +49,7 @@ export function registerReadOnlyGuard(transport: Transport) {
 // 在数据库中累计活跃子树，避免把大目录的所有标识传回应用再拼成 IN 参数。
 // FileSpace 为每个文件复制一份对象，多个存储连接上的放置只计一次。
 async function copySize(db: Database, nodeId: string) {
-	const { rows } = await db.execute<{ total: string }>(sql`
+	const { rows } = await db.execute<{ total: string; largest: string }>(sql`
 		WITH RECURSIVE subtree(id) AS (
 			SELECT id FROM drive_nodes WHERE id = ${nodeId} AND deleted_at IS NULL
 			UNION
@@ -56,18 +57,21 @@ async function copySize(db: Database, nodeId: string) {
 			JOIN subtree ON child.parent_id = subtree.id
 			WHERE child.deleted_at IS NULL
 		)
-		SELECT coalesce(sum(bytes), 0) AS total FROM (
+		SELECT coalesce(sum(bytes), 0) AS total, coalesce(max(bytes), 0) AS largest FROM (
 			SELECT max(p.size) AS bytes FROM object_placements p
 			JOIN subtree ON p.node_id = subtree.id
 			WHERE p.status = 'active'
 			GROUP BY p.node_id
 		) files
 	`);
-	return Number(rows[0]?.total);
+	return {
+		size: Number(rows[0]?.total),
+		largestFileBytes: Number(rows[0]?.largest),
+	};
 }
 
 function result(node: DriveNodeRow | undefined, parentPath: string) {
-	if (!node) throw new Error("节点不存在");
+	if (!node) throw new McpToolError("节点不存在");
 	return {
 		id: node.id,
 		name: node.name,
@@ -82,26 +86,31 @@ export const registerWriteTools: McpToolRegistrar = (
 	{ context, credential, sandbox, signal },
 ) => {
 	if (credential.permission !== "readWrite") return;
-	const space = createFileSpace(context);
 	const actor = { actorId: context.user.id, actorName: context.user.name };
 
-	async function write(
+	function write(
 		tool: string,
-		execute: () => Promise<ReturnType<typeof result>>,
+		execute: (
+			space: ReturnType<typeof createFileSpace>,
+		) => Promise<ReturnType<typeof result>>,
 	) {
-		if (credential.permission !== "readWrite") throw new Error(readOnlyMessage);
-		signal.throwIfAborted();
-		const node = await execute();
-		await writeAudit(context, {
-			action: `mcp.${tool}`,
-			resourceType: "node",
-			resourceId: node.id,
-			metadata: { source: "mcp", credentialId: credential.id },
+		return toolResult(async () => {
+			if (credential.permission !== "readWrite")
+				throw new McpToolError(readOnlyMessage);
+			signal.throwIfAborted();
+			const space = createFileSpace({
+				...context,
+				writeRootId: sandbox.rootId,
+				onMutation: (tx, nodeId) =>
+					insertAudit(tx, context, {
+						action: `mcp.${tool}`,
+						resourceType: "node",
+						resourceId: nodeId,
+						metadata: { source: "mcp", credentialId: credential.id },
+					}),
+			});
+			return execute(space);
 		});
-		return {
-			content: [{ type: "text" as const, text: JSON.stringify(node) }],
-			structuredContent: node,
-		};
 	}
 
 	server.registerTool(
@@ -111,7 +120,7 @@ export const registerWriteTools: McpToolRegistrar = (
 			inputSchema: z.strictObject({ path: z.string() }),
 		},
 		({ path }) =>
-			write("create_folder", async () => {
+			write("create_folder", async (space) => {
 				const { parentId, parentPath, name } = await sandbox.destination(path);
 				return result(
 					await space.createFolder({ parentId, name, ...actor }),
@@ -120,12 +129,15 @@ export const registerWriteTools: McpToolRegistrar = (
 			}),
 	);
 
-	async function checkQuota(size: number) {
+	async function checkQuota(usage: {
+		size: number;
+		largestFileBytes?: number;
+	}) {
 		const connection = await getDefaultConnection(context.db);
-		if (!connection) throw new Error("尚未配置默认存储连接");
+		if (!connection) throw new McpToolError("尚未配置默认存储连接");
 		await assertUploadAllowed(context.db, {
 			connectionId: connection.id,
-			size,
+			...usage,
 		});
 		return connection.id;
 	}
@@ -142,11 +154,12 @@ export const registerWriteTools: McpToolRegistrar = (
 			}),
 		},
 		({ path, content, conflict }) =>
-			write("write_text_file", async () => {
+			write("write_text_file", async (space) => {
 				const size = Buffer.byteLength(content, "utf8");
-				if (size > 1024 * 1024) throw new Error("UTF-8 文本不能超过 1 MB");
+				if (size > 1024 * 1024)
+					throw new McpToolError("UTF-8 文本不能超过 1 MB");
 				const { parentId, parentPath, name } = await sandbox.destination(path);
-				const connectionId = await checkQuota(size);
+				const connectionId = await checkQuota({ size });
 				const file = await space.commitFile({
 					parentId,
 					name,
@@ -158,7 +171,7 @@ export const registerWriteTools: McpToolRegistrar = (
 						connectionId,
 					},
 				});
-				if (file.skipped) throw new Error("未写入文件");
+				if (file.skipped) throw new McpToolError("未写入文件");
 				return result(file.node, parentPath);
 			}),
 	);
@@ -181,7 +194,7 @@ export const registerWriteTools: McpToolRegistrar = (
 	async function source({ path, nodeId }: z.infer<typeof transferSchema>) {
 		const entry = await sandbox.resolve({ path, nodeId });
 		if (!entry.node || entry.node.id === sandbox.rootId)
-			throw new Error("不能操作沙箱根目录本身");
+			throw new McpToolError("不能操作沙箱根目录本身");
 		return {
 			node: entry.node,
 			parentPath: entry.path.split("/").slice(0, -1).join("/"),
@@ -195,7 +208,7 @@ export const registerWriteTools: McpToolRegistrar = (
 			inputSchema: z.strictObject({ ...targetFields, newName: z.string() }),
 		},
 		(args) =>
-			write("rename_node", async () => {
+			write("rename_node", async (space) => {
 				const { node, parentPath } = await source(args);
 				const renamed = await space.rename({
 					nodeId: node.id,
@@ -217,7 +230,7 @@ export const registerWriteTools: McpToolRegistrar = (
 				inputSchema: transferSchema,
 			},
 			(args) =>
-				write(tool, async () => {
+				write(tool, async (space) => {
 					const { node } = await source(args);
 					const target = await sandbox.resolve({
 						path: args.targetParentPath,
@@ -243,7 +256,7 @@ export const registerWriteTools: McpToolRegistrar = (
 			inputSchema: z.strictObject(targetFields),
 		},
 		(args) =>
-			write("delete_node", async () => {
+			write("delete_node", async (space) => {
 				const { node, parentPath } = await source(args);
 				const { trashed } = await space.moveToTrash({
 					nodeIds: [node.id],

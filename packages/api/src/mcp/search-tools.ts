@@ -1,20 +1,8 @@
 import { z } from "zod";
-import { AI_ERROR_CODES, createAiModule, isAiError } from "../ai";
+import { createAiModule } from "../ai";
 import type { McpToolRegistrar } from "./handler";
 import { targetFields } from "./sandbox";
-
-function searchError(error: unknown): never {
-	// 上游响应和数据库错误可能含有内部地址或查询参数，只转发本地配置提示。
-	if (isAiError(error)) {
-		switch (error.code) {
-			case AI_ERROR_CODES.AI_DISABLED:
-			case AI_ERROR_CODES.AI_NOT_CONFIGURED:
-			case AI_ERROR_CODES.AI_DIMENSION_MISMATCH:
-				throw error;
-		}
-	}
-	throw new Error("语义检索失败，请检查向量化模型配置或稍后重试");
-}
+import { toolResult } from "./tool-result";
 
 export const registerSearchTools: McpToolRegistrar = (
 	server,
@@ -31,15 +19,15 @@ export const registerSearchTools: McpToolRegistrar = (
 			}),
 			annotations: { readOnlyHint: true },
 		},
-		async ({ query, path, nodeId }) => {
-			const { node } = await sandbox.resolveOrRoot({ path, nodeId });
-			const ai = createAiModule({
-				db: context.db,
-				encryptionKey: context.env.STORAGE_ENCRYPTION_KEY,
-				fetch: context.aiFetch,
-			});
-			const result = await ai
-				.retrieve({
+		({ query, path, nodeId }) =>
+			toolResult(async () => {
+				const { node } = await sandbox.resolveOrRoot({ path, nodeId });
+				const ai = createAiModule({
+					db: context.db,
+					encryptionKey: context.env.STORAGE_ENCRYPTION_KEY,
+					fetch: context.aiFetch,
+				});
+				const result = await ai.retrieve({
 					query,
 					signal,
 					withinFolderId:
@@ -53,20 +41,16 @@ export const registerSearchTools: McpToolRegistrar = (
 									scopeType: node.type === "file" ? "file" : "folder",
 									scopeNodeId: node.id,
 								},
-				})
-				.catch(searchError);
-			const hits = await Promise.all(
-				result.hits.map(
-					async ({ nodeId, locator: { excerpt, ...locator }, score }) => {
-						const { path } = await sandbox.resolveId(nodeId);
-						return { path, excerpt, locator, score };
-					},
-				),
-			);
-			return {
-				content: [{ type: "text", text: JSON.stringify({ hits }) }],
-				structuredContent: { hits },
-			};
-		},
+				});
+				const hits = await Promise.all(
+					result.hits.map(
+						async ({ nodeId, locator: { excerpt, ...locator }, score }) => {
+							const { path } = await sandbox.resolveId(nodeId);
+							return { path, excerpt, locator, score };
+						},
+					),
+				);
+				return { hits };
+			}),
 	);
 };

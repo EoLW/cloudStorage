@@ -1,6 +1,6 @@
 # MCP Server 采用无状态 Streamable HTTP、路径沙箱与独立凭据
 
-本决策待 Phase 2 实现，依赖 [ADR-0019](./0019-ai-rag-in-postgres-and-isolated-queue.md) 已落地的 AI 深模块。当前 Phase 1 尚未上线 `/mcp`。为避免 2GB 单节点重启导致会话失效，并防止外部 AI 客户端越权访问或误覆盖文档，决定沿用 [ADR-0017](./0017-webdav-protocol-module.md) 的 WebDAV 模式，将协议与工具注册收口为 `packages/api/src/mcp/` 框架无关深模块。Hono 以无状态 `WebStandardStreamableHTTPServerTransport` 挂载 `ALL /mcp`，通过独立于登录态与 **WebDAV 凭据** 的 **MCP 凭据** 实施路径沙箱。所有写工具经由 `FileSpace` 执行。
+Phase 2 实现本决策，依赖 [ADR-0019](./0019-ai-rag-in-postgres-and-isolated-queue.md) 已落地的 AI 深模块。为避免 2GB 单节点重启导致会话失效，并防止外部 AI 客户端越权访问或误覆盖文档，决定沿用 [ADR-0017](./0017-webdav-protocol-module.md) 的 WebDAV 模式，将协议与工具注册收口为 `packages/api/src/mcp/` 框架无关深模块。Hono 以无状态 `WebStandardStreamableHTTPServerTransport` 挂载 `ALL /mcp`，通过独立于登录态与 **WebDAV 凭据** 的 **MCP 凭据** 实施路径沙箱。所有写工具经由 `FileSpace` 执行。
 
 ## Considered Options
 
@@ -17,6 +17,6 @@
 - `FileSpace.commitFile` 校验 **只读窗口**，不校验 **配额** 或写入 **审计日志**。`write_text_file`、`copy` 等会新增物理字节的写工具须在调用 `FileSpace` 前显式执行 `assertUploadAllowed`。所有写工具完成后均将 **审计日志** 写入 `audit_logs`。
 - `write_text_file` 仅限 UTF-8 小文本，默认 `conflict: "fail"`，显式覆盖沿用 [ADR-0010](./0010-overwrite-uses-trash-instead-of-versions.md) 将旧 **节点** 移入 **回收站**。删除工具仅允许软删，删除、移动、重命名工具均禁止操作凭据绑定的根目录本身。
 - `read_file_text` 读取 PDF / DOCX 时，若 **文档索引** 的 `status = "ready"` 且 `ai_document_chunks` 中存在 **文档分块**，即优先复用，无需匹配当前向量化模型。Phase 1 默认重叠 80 字符（`AI_DEFAULT_CHUNK_OVERLAP`），应按 **文档分块** 分页返回或去除重叠，不保证直接拼接能无损还原原文。
-- 对无文本层扫描件等已标记为 `skipped` 的文档，直接返回跳过原因，不现场解析或入队。其余未索引文档仅在小体积上限内由 API 单并发本地提取，不向外部模型发送内容。该上限依据 Phase 1 已完成的 2GB 单节点实测基线确定，须低于后台索引上限（`retrieval.maxFileSizeMb`，默认 20MB）。
+- 对无文本层扫描件等已标记为 `skipped` 的文档，直接返回跳过原因，不现场解析或入队。其余未索引文档仅在小体积上限内由 API 单并发本地提取，不向外部模型发送内容。该上限依据 Phase 1 已完成的 2GB 单节点实测基线确定，按 Phase 2 规格固定为 5 MB，低于后台索引默认上限 20 MB。管理员调低 `retrieval.maxFileSizeMb` 时只收紧后台入队条件，保留本地读取能力。
 - 超过本地上限的未索引文档一律拒绝现场解析。仅当 AI 总开关已启用、向量化模型已就绪、文件未超过后台索引上限且未标记为 `skipped` 时，才自动将 **文档索引** 任务入队。否则直接返回具体原因，不入队。AI 未启用时保持零外发。
-- MCP 语义检索工具复用 `packages/api/src/ai/` 的两级门控混合检索，按当前向量化模型过滤。**检索作用域** 始终排除 **回收站**，`scoped_to_root` 为真时仅限 `root_node_id` 指定的文件夹子树。AI 未启用或未就绪时，语义检索工具明确报错，不影响普通文件读写。Phase 2 实现时需评估是否解除检索前置校验对对话模型配置的强依赖。
+- MCP 语义检索工具复用 `packages/api/src/ai/` 的两级门控混合检索，按当前向量化模型过滤。**检索作用域** 始终排除 **回收站**，`scoped_to_root` 为真时仅限 `root_node_id` 指定的文件夹子树。AI 未启用或未就绪时，语义检索工具明确报错，不影响普通文件读写。检索和索引只校验向量化模型，问答仍须同时配置对话模型。
