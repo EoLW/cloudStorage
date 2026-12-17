@@ -118,8 +118,11 @@ test("签发文件夹读写凭据后只在本次弹窗复制真实令牌", async
 	await openSettings(page, "admin", items);
 	const root = { id: null, name: "全部文件" };
 	const folder = { id: "folder-1", name: "项目资料" };
+	const { promise: folderReady, resolve: finishLoading } =
+		Promise.withResolvers<void>();
 	await page.route("**/rpc/files/list", async (route) => {
 		const inside = route.request().postDataJSON().json.parentId === folder.id;
+		if (inside) await folderReady;
 		await route.fulfill({
 			json: {
 				json: inside
@@ -147,9 +150,17 @@ test("签发文件夹读写凭据后只在本次弹窗复制真实令牌", async
 	await page.getByRole("radio", { name: "读写" }).check();
 	await page.getByRole("radio", { name: "7 天", exact: true }).check();
 	await page.getByRole("button", { name: "选择文件夹" }).click();
+	const choose = page.getByRole("button", { name: "选择此文件夹" });
+	await expect(page.getByRole("button", { name: "项目资料" })).toBeVisible();
+	await expect(choose).toBeDisabled();
 	await page.getByRole("button", { name: "项目资料" }).click();
+	await expect(choose).toBeDisabled();
+	finishLoading();
 	await expect(page.getByText("此文件夹为空", { exact: false })).toBeVisible();
-	await page.getByRole("button", { name: "选择此文件夹" }).click();
+	await choose.click();
+	await expect(
+		page.getByRole("dialog", { name: "新建 MCP 凭据" }),
+	).toContainText(folder.name);
 	const request = page.waitForRequest("**/rpc/mcp/createCredential");
 	await page.getByRole("button", { name: "生成凭据" }).click();
 	const input = (await request).postDataJSON().json;

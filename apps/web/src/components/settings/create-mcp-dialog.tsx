@@ -200,6 +200,7 @@ export function CreateMcpDialog({
 				open={picking}
 				onOpenChange={setPicking}
 				title="选择访问范围"
+				excludeIds={[null]}
 				confirmLabel="选择此文件夹"
 				onConfirm={async (id, name) => {
 					if (!id) throw new Error("进入文件夹后再选择。");

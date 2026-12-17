@@ -22,3 +22,4 @@ Status: resolved
 - 另用真实 Hono 应用、PostgreSQL 临时管理员、内存队列与存储联调，浏览器签发只读、全文件空间、永不过期的凭据。两个入口的 OPTIONS 均返回 204，官方 MCP 客户端均通过初始化、ping、listTools。页面撤销后两端均返回 401，响应带 `X-Accel-Buffering: no` 和 `Cache-Control: no-store, no-transform`。测试记录已清理。环境策略拒绝另启生产 Web 进程，联调使用开发服务。
 - `bun run lint`、`bun run check-types`（7/7）、`bun run build`（6/6，Next.js 产物含 `/settings/mcp` 与 Proxy）、`bun run docs:links` 均退出 0。默认开发库首次 `bun run test` 退出 1，3 个解压测试收到额外 ai.index 任务，1 个工作树测试超过 30 秒。独立空库 `bun run db:migrate` 和 `bun run test --testTimeout=90000` 均退出 0，67 个文件共 767 项通过，测试库已清理。
 - `bun run tracker:check --dir mcp-server` 退出 0，扫描 1 个功能目录、7 个文件。
+- 提交后复查补测慢响应的目录选择。根目录及子目录加载期间禁用确认，收到对应目录的展示名后才能选择。复跑页面测试 7/7、地址与代理单测 20/20、类型 7/7、构建 6/6，均退出 0。lint 退出 0，3 条已有警告及 1 条已有提示均在本单改动之外。
