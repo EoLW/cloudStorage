@@ -124,14 +124,14 @@ pm2 restart ecosystem.config.cjs
      ```
 
      随后在本地电脑浏览器访问 `http://127.0.0.1:3001`（或 `http://127.0.0.1:13001`）。
-3. 浏览器访问后，前端自动将 API 根地址推导为 `<当前访问源>/api`，WebDAV 挂载地址推导为 `<当前访问源>/webdav`。所有控制面（`/api/rpc/*`）、数据面（`/api/data/*`）和 WebDAV（`/webdav/*`，并兼容 `/api/webdav/*`）均由 Next.js 内置兜底代理转发至 `API_INTERNAL_URL`（默认 `http://127.0.0.1:3000`）；对 `/api/*` 请求会自动剥离前缀并附加 `X-Forwarded-Prefix: /api`。
+3. 浏览器访问后，前端自动将 API 根地址推导为 `<当前访问源>/api`，WebDAV 和 MCP 地址分别为 `<当前访问源>/webdav` 和 `<当前访问源>/mcp`。所有控制面（`/api/rpc/*`）、数据面（`/api/data/*`）、WebDAV（`/webdav/*`，兼容 `/api/webdav/*`）和 MCP（`/mcp`，兼容 `/api/mcp`）均由 Next.js 内置兜底代理转发至 `API_INTERNAL_URL`（默认 `http://127.0.0.1:3000`）；对 `/api/*` 请求会自动剥离前缀并附加 `X-Forwarded-Prefix: /api`。
 4. `COOKIE_SECURE=auto` 识别纯 HTTP 请求，不下发 `Secure` 属性，保证无 HTTPS 环境下登录态正常保持。
 
 > 限制：模式下所有上传与下载流经 Next.js 代理层；Next.js 配置了 `proxyClientMaxBodySize: "256mb"`（默认分片 4 MiB、后端单分片上限 64 MiB，大文件上传通常不受影响，但大文件流式下载与实时 ZIP 打包会额外经过一层 Node.js 进程转发）。
 
 ### 模式 B：Nginx 反向代理（推荐生产环境）
 
-对外公网或正式生产环境推荐保持 `3000` 和 `3001` 仅本机监听不公开，仅对外开放 `80` / `443` 端口，由 Nginx 终结 HTTPS（或暂时以纯 IP 走 `80` 端口 HTTP），并将 `/api/*`（去前缀）与 `/webdav` 直接转发给后端 Hono（`127.0.0.1:3000`），页面路由交给 Next.js（`127.0.0.1:3001`）：
+对外公网或正式生产环境推荐保持 `3000` 和 `3001` 仅本机监听不公开，仅对外开放 `80` / `443` 端口，由 Nginx 终结 HTTPS（或暂时以纯 IP 走 `80` 端口 HTTP），并将 `/api/*`（去前缀）、`/webdav` 与 `/mcp` 直接转发给后端 Hono（`127.0.0.1:3000`），页面路由交给 Next.js（`127.0.0.1:3001`）：
 
 1. **根目录 `.env` 推荐配置**：
    - `API_URL` 保持留空（同域走 `https://drive.example.com/api/*`，由 Nginx 拦截直通后端，不经 Next.js）；若使用独立 API 域名，则设为 `API_URL="https://api.example.com"`。
@@ -202,7 +202,27 @@ server {
         proxy_set_header X-Forwarded-Host $host;
     }
 
-    # 3. Web 前端页面与静态资源（Next.js）
+    # 3. MCP Streamable HTTP（保留 /mcp 路径、Authorization 和 MCP 协议头）
+    location ^~ /mcp {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        gzip off;
+        proxy_set_header Accept-Encoding identity;
+        # 为 1 MiB 文本的 JSON 转义和协议字段留出空间
+        client_max_body_size 8m;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+    }
+
+    # 4. Web 前端页面与静态资源（Next.js）
     location / {
         proxy_pass http://127.0.0.1:3001;
         proxy_http_version 1.1;

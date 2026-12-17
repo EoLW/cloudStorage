@@ -7,6 +7,7 @@ import {
 	normalizeConfiguredApiUrl,
 	resetRuntimeConfigForTests,
 	resolveClientApiBaseUrl,
+	resolveMcpEndpoint,
 	resolveWebdavEndpoint,
 	setRuntimeApiUrl,
 	subscribeRuntimeConfig,
@@ -69,6 +70,18 @@ describe("runtime-config", () => {
 			"http://localhost:3001/custom-api/webdav",
 		);
 		expect(resolveWebdavEndpoint("")).toBe("/webdav");
+	});
+
+	it("MCP 地址优先使用配置的绝对地址或相对前缀，默认直接挂在当前源", () => {
+		const origin = "http://192.168.1.8:3001";
+		expect(resolveMcpEndpoint(" https://api.example.com/// ", origin)).toBe(
+			"https://api.example.com/mcp",
+		);
+		expect(resolveMcpEndpoint("/gateway/", origin)).toBe(
+			"http://192.168.1.8:3001/gateway/mcp",
+		);
+		expect(resolveMcpEndpoint(" ", origin)).toBe("http://192.168.1.8:3001/mcp");
+		expect(resolveMcpEndpoint("")).toBe("/mcp");
 	});
 
 	it("tracks runtime API_URL store updates and notifies subscribers", () => {

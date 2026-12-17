@@ -202,6 +202,12 @@ export async function forwardApiRequest(
 		}
 	}
 
+	if (incomingUrl.pathname === "/mcp" || incomingUrl.pathname === "/api/mcp") {
+		// 直接传递上游流，阻止下游压缩或缓冲协议响应。
+		responseHeaders.set("cache-control", "no-store, no-transform");
+		responseHeaders.set("x-accel-buffering", "no");
+	}
+
 	const isNullBody =
 		method === "HEAD" || NULL_BODY_STATUSES.has(upstream.status);
 

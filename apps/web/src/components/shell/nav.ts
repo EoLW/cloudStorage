@@ -4,6 +4,7 @@ import {
 	FolderOpen,
 	Link2,
 	Mail,
+	Plug,
 	ScrollText,
 	Settings2,
 	ShieldCheck,
@@ -49,6 +50,7 @@ export const NAV_GROUPS: NavGroup[] = [
 			{ href: "/storage", label: "存储", icon: Database },
 			{ href: "/settings/profile", label: "个人资料", icon: UserRound },
 			{ href: "/settings/webdav", label: "WebDAV", icon: Waypoints },
+			{ href: "/settings/mcp", label: "MCP 接入", icon: Plug },
 		],
 	},
 	{
@@ -92,6 +94,7 @@ export const SECTION_LABELS: Record<string, string> = {
 	"/storage": "存储",
 	"/settings/profile": "个人资料",
 	"/settings/webdav": "WebDAV",
+	"/settings/mcp": "MCP 接入",
 	"/admin/users": "成员管理",
 	"/admin/smtp": "SMTP 设置",
 	"/admin/ai": "AI 模型",

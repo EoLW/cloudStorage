@@ -2,8 +2,9 @@ export function normalizeConfiguredApiUrl(raw?: string | null): string {
 	return (raw ?? "").trim().replace(/\/+$/, "");
 }
 
-export function resolveClientApiBaseUrl(
+function resolveBaseUrl(
 	configuredApiUrl: string,
+	fallback: string,
 	origin?: string,
 ): string {
 	const normalized = normalizeConfiguredApiUrl(configuredApiUrl);
@@ -20,36 +21,28 @@ export function resolveClientApiBaseUrl(
 		return normalized;
 	}
 
-	if (resolvedOrigin) {
-		return `${resolvedOrigin}/api`;
-	}
+	return resolvedOrigin + fallback;
+}
 
-	return "/api";
+export function resolveClientApiBaseUrl(
+	configuredApiUrl: string,
+	origin?: string,
+): string {
+	return resolveBaseUrl(configuredApiUrl, "/api", origin);
 }
 
 export function resolveWebdavEndpoint(
 	configuredApiUrl: string,
 	origin?: string,
 ): string {
-	const normalized = normalizeConfiguredApiUrl(configuredApiUrl);
-	const resolvedOrigin = (
-		origin ?? (typeof window !== "undefined" ? window.location.origin : "")
-	)
-		.trim()
-		.replace(/\/+$/, "");
+	return `${resolveBaseUrl(configuredApiUrl, "", origin)}/webdav`;
+}
 
-	if (normalized) {
-		if (normalized.startsWith("/") && resolvedOrigin) {
-			return `${resolvedOrigin}${normalized}/webdav`;
-		}
-		return `${normalized}/webdav`;
-	}
-
-	if (resolvedOrigin) {
-		return `${resolvedOrigin}/webdav`;
-	}
-
-	return "/webdav";
+export function resolveMcpEndpoint(
+	configuredApiUrl: string,
+	origin?: string,
+): string {
+	return `${resolveBaseUrl(configuredApiUrl, "", origin)}/mcp`;
 }
 
 let runtimeApiUrl = "";
