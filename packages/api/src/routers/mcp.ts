@@ -28,7 +28,7 @@ function describeCredential(
 		permission: row.permission,
 		scopedToRoot: row.scopedToRoot,
 		rootNodeId: row.rootNodeId,
-		rootNodeName: row.rootNodeName,
+		rootNodeName: root?.type === "folder" ? root.name : row.rootNodeName,
 		createdAt: row.createdAt.toISOString(),
 		expiresAt: row.expiresAt?.toISOString() ?? null,
 		revokedAt: row.revokedAt?.toISOString() ?? null,

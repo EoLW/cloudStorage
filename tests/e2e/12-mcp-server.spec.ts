@@ -263,5 +263,5 @@ test("原文件夹回收时暂停、恢复后续用，永久清除后同名新�
 	await page.goto("/settings/mcp");
 	await expect(
 		page.getByRole("listitem").filter({ hasText: writer.name }),
-	).toContainText("原目录永久清除已失效");
+	).toContainText("原文件夹已失效");
 });

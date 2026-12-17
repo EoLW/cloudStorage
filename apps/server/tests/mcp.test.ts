@@ -1,53 +1,25 @@
-import { once } from "node:events";
-import { resolve } from "node:path";
 import { createFileSpace } from "@cloudstorage/api/file-space";
-import { createAuth, hashAuthPassword } from "@cloudstorage/auth";
+import { hashAuthPassword } from "@cloudstorage/auth";
 import {
 	account,
 	auditLogs,
-	createDb,
 	driveNodes,
 	eq,
 	inArray,
 	mcpCredentials,
 	user,
 } from "@cloudstorage/db";
-import { serve } from "@hono/node-server";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
-import { resolveEnv } from "../../../scripts/lib/env";
 import { createApp } from "../src/app";
-import type { Services } from "../src/services";
 import {
-	createMemoryQueuePort,
-	createMemoryStorageService,
-} from "./helpers/memory-ports";
+	createMcpTestServices,
+	type McpTestServer,
+	startMcpTestServer,
+} from "./helpers/mcp-harness";
 
-const env = {
-	DATABASE_URL:
-		resolveEnv(resolve(import.meta.dirname, "../../..")).DATABASE_URL ?? "",
-	NODE_ENV: "test",
-	CORS_ORIGIN: "https://client.example",
-	COOKIE_SECURE: "auto",
-	BETTER_AUTH_SECRET: "mcp-test-auth-secret-example-0123456789abcdef",
-	STORAGE_ENCRYPTION_KEY: "mcp-test-storage-key-0123456789abcdef",
-} as Services["env"];
-const db = createDb(env);
 let now = new Date("2030-01-01T00:00:00.000Z");
-const deps: Services = {
-	now: () => now,
-	db,
-	env,
-	auth: createAuth(env, db),
-	storage: createMemoryStorageService(),
-	queue: createMemoryQueuePort(),
-	redis: null,
-	redisClient: null,
-	queueConnection: null as unknown as Services["queueConnection"],
-	mailer: {} as Services["mailer"],
-	async close() {},
-};
+const deps = createMcpTestServices({ now: () => now });
+const { db, env } = deps;
 const owner = `mcp_${crypto.randomUUID().slice(0, 8)}`;
 const other = `${owner}_b`;
 const space = createFileSpace(deps);
@@ -58,8 +30,7 @@ async function folder(
 	return space.createFolder({ name, parentId, actorId: owner });
 }
 let app = createApp(deps);
-let server: ReturnType<typeof serve>;
-let base: string;
+let server: McpTestServer;
 let cookie: string;
 let otherCookie: string;
 
@@ -69,7 +40,7 @@ async function rpc(
 	session = cookie,
 	status = 200,
 ) {
-	const response = await fetch(`${base}/rpc/${path}`, {
+	const response = await fetch(`${server.baseUrl}/rpc/${path}`, {
 		method: "POST",
 		headers: { "content-type": "application/json", cookie: session },
 		body: JSON.stringify({ json: input }),
@@ -100,18 +71,9 @@ beforeAll(async () => {
 			password: hash,
 		})),
 	);
-	server = serve({
-		fetch: (req) => app.fetch(req),
-		hostname: "127.0.0.1",
-		port: 0,
-	});
-	await once(server, "listening");
-	const address = server.address();
-	if (!address || typeof address === "string")
-		throw new Error("无法启动 MCP 测试服务");
-	base = `http://127.0.0.1:${address.port}`;
+	server = await startMcpTestServer((request) => app.fetch(request));
 	async function login(identifier: string) {
-		const response = await fetch(`${base}/rpc/auth/login`, {
+		const response = await fetch(`${server.baseUrl}/rpc/auth/login`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ json: { identifier, password } }),
@@ -132,10 +94,10 @@ afterEach(async () => {
 	await db.delete(driveNodes).where(eq(driveNodes.createdById, owner));
 });
 afterAll(async () => {
-	server?.close();
+	await server?.close();
 	await db.delete(auditLogs).where(inArray(auditLogs.actorId, [owner, other]));
 	await db.delete(user).where(inArray(user.id, [owner, other]));
-	await db.$client.end();
+	await deps.close();
 });
 
 async function issue(input: Record<string, unknown> = {}) {
@@ -156,7 +118,7 @@ it("MCP 预检允许认证、内容协商和协议头，仅受信来源可跨源
 		"mcp-session-id",
 		"last-event-id",
 	];
-	const response = await fetch(`${base}/mcp`, {
+	const response = await fetch(`${server.baseUrl}/mcp`, {
 		method: "OPTIONS",
 		headers: {
 			origin,
@@ -175,7 +137,7 @@ it("MCP 预检允许认证、内容协商和协议头，仅受信来源可跨源
 			?.toLowerCase()
 			.split(/,\s*/),
 	).toEqual(expect.arrayContaining(headers));
-	const denied = await fetch(`${base}/mcp`, {
+	const denied = await fetch(`${server.baseUrl}/mcp`, {
 		method: "POST",
 		headers: { origin },
 	});
@@ -192,7 +154,7 @@ it("MCP 预检允许认证、内容协商和协议头，仅受信来源可跨源
 			"www-authenticate",
 		]),
 	);
-	const untrusted = await fetch(`${base}/mcp`, {
+	const untrusted = await fetch(`${server.baseUrl}/mcp`, {
 		method: "POST",
 		headers: { origin: "https://untrusted.example" },
 	});
@@ -209,7 +171,7 @@ it("工具只解析沙箱内的相对路径与标识，拒绝穿越、已移出�
 		rootNodeId: root.id,
 		permission: "readWrite",
 	});
-	const client = await connect(token);
+	const client = await server.connect(token);
 	const lookup = (args: { nodeId?: string; path?: string }) =>
 		client.callTool({ name: "get_file_info", arguments: args });
 	try {
@@ -242,7 +204,7 @@ it("工具只解析沙箱内的相对路径与标识，拒绝穿越、已移出�
 	} finally {
 		await client.close();
 	}
-	const globalClient = await connect((await issue()).token);
+	const globalClient = await server.connect((await issue()).token);
 	try {
 		expect(
 			await globalClient.callTool({
@@ -258,13 +220,21 @@ it("工具只解析沙箱内的相对路径与标识，拒绝穿越、已移出�
 it("只认原文件夹，回收站暂停、恢复后续用，清除后同名重建也不能重新授权", async () => {
 	const root = await folder();
 	const { credential, token } = await issue({ rootNodeId: root.id });
-	const client = await connect(token);
+	const client = await server.connect(token);
 	try {
 		const nodeIds = [root.id];
+		const renamed = `${root.name}-改名`;
+		await space.rename({ nodeId: root.id, name: renamed, actorId: owner });
+		await client.ping();
+		expect(await rpc("mcp/listCredentials")).toMatchObject({
+			items: [{ status: "active", rootNodeId: root.id, rootNodeName: renamed }],
+		});
 		await space.moveToTrash({ nodeIds });
 		await expect(client.ping()).rejects.toMatchObject({ code: 403 });
 		expect(await rpc("mcp/listCredentials")).toMatchObject({
-			items: [{ status: "trashed", rootNodeId: root.id }],
+			items: [
+				{ status: "trashed", rootNodeId: root.id, rootNodeName: renamed },
+			],
 		});
 		await space.restoreFromTrash({ nodeIds });
 		await client.ping();
@@ -273,12 +243,18 @@ it("只认原文件夹，回收站暂停、恢复后续用，清除后同名重�
 			.set({ type: "file" })
 			.where(eq(driveNodes.id, root.id));
 		await expect(client.ping()).rejects.toMatchObject({ code: 403 });
+		expect(await rpc("mcp/listCredentials")).toMatchObject({
+			items: [
+				{ status: "invalid", rootNodeId: root.id, rootNodeName: root.name },
+			],
+		});
 		await db
 			.update(driveNodes)
 			.set({ type: "folder" })
 			.where(eq(driveNodes.id, root.id));
 		await space.moveToTrash({ nodeIds });
 		await space.purge({ nodeIds });
+		await folder(renamed);
 		await folder(root.name);
 		await expect(client.ping()).rejects.toMatchObject({ code: 403 });
 		expect(await rpc("mcp/listCredentials")).toMatchObject({
@@ -318,7 +294,7 @@ it("登录态、WebDAV 和分享令牌都不能代替 Bearer 凭据，逐次检�
 		`Bearer ${share.token}`,
 		"Bearer invalid",
 	]) {
-		const response = await fetch(`${base}/mcp`, {
+		const response = await fetch(`${server.baseUrl}/mcp`, {
 			method: "POST",
 			headers: { cookie, authorization },
 		});
@@ -327,7 +303,7 @@ it("登录态、WebDAV 和分享令牌都不能代替 Bearer 凭据，逐次检�
 	}
 	const expiresAt = "2030-01-02T00:00:00.000Z";
 	const { token } = await issue({ expiresAt });
-	const client = await connect(token);
+	const client = await server.connect(token);
 	try {
 		await client.ping();
 		const lastUsedAt = now.toISOString();
@@ -345,19 +321,9 @@ it("登录态、WebDAV 和分享令牌都不能代替 Bearer 凭据，逐次检�
 	}
 });
 
-async function connect(token: string) {
-	const client = new Client({ name: "cloudstorage-test", version: "1.0" });
-	const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
-		requestInit: { headers: { Authorization: `Bearer ${token}` } },
-	});
-	await client.connect(transport);
-	expect(transport.sessionId).toBeUndefined();
-	return client;
-}
-
 it("官方客户端无状态握手，替换应用后同一客户端可继续请求，撤销后下一次请求立即拒绝", async () => {
 	const { token, credential } = await issue();
-	const client = await connect(token);
+	const client = await server.connect(token);
 	try {
 		expect(client.getServerCapabilities()?.tools).toBeDefined();
 		app = createApp(deps);

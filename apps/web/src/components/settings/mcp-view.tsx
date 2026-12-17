@@ -16,16 +16,20 @@ import { CreateMcpDialog } from "./create-mcp-dialog";
 import { CopyButton, clientConfig } from "./mcp-config";
 import styles from "./settings.module.css";
 
-const statuses: Record<
-	string,
-	[string, "success" | "warning" | "danger" | "default"]
-> = {
-	active: ["正常", "success"],
-	trashed: ["目录在回收站", "warning"],
-	invalid: ["原目录永久清除已失效", "danger"],
-	expired: ["已过期", "default"],
-	revoked: ["已撤销", "default"],
+type StatusBadge = {
+	label: string;
+	color: "success" | "warning" | "danger" | "default";
 };
+
+const statuses: Record<McpCredential["status"], StatusBadge> = {
+	active: { label: "正常", color: "success" },
+	trashed: { label: "文件夹在回收站", color: "warning" },
+	invalid: { label: "原文件夹已失效", color: "danger" },
+	expired: { label: "已过期", color: "default" },
+	revoked: { label: "已撤销", color: "default" },
+};
+
+const unknownStatus: StatusBadge = { label: "状态未知", color: "warning" };
 
 export function McpView() {
 	const { user } = useSession();
@@ -150,7 +154,9 @@ function CredentialSettings({ userId }: { userId: string }) {
 }
 
 function CredentialInfo({ item }: { item: McpCredential }) {
-	const [status, color] = statuses[item.status] ?? ["状态未知", "warning"];
+	const { label, color } = Object.hasOwn(statuses, item.status)
+		? statuses[item.status]
+		: unknownStatus;
 	return (
 		<div className="min-w-0 space-y-1 text-sm wrap-anywhere">
 			<div className="flex flex-wrap items-center gap-2">
@@ -159,7 +165,7 @@ function CredentialInfo({ item }: { item: McpCredential }) {
 					{item.permission === "read" ? "只读" : "读写"}
 				</Chip>
 				<Chip size="sm" color={color} variant="soft">
-					{status}
+					{label}
 				</Chip>
 			</div>
 			<p>

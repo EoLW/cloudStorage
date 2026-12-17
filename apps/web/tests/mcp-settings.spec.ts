@@ -10,7 +10,7 @@ function credential(status: Credential["status"]): Credential {
 		permission: scoped ? "readWrite" : "read",
 		scopedToRoot: scoped,
 		rootNodeId: status === "trashed" ? "folder" : null,
-		rootNodeName: scoped ? "原文件夹" : null,
+		rootNodeName: scoped ? "项目资料" : null,
 		createdAt: "2025-01-01T00:00:00Z",
 		lastUsedAt: null,
 		expiresAt: status === "expired" ? "2025-01-07T00:00:00Z" : null,
@@ -90,15 +90,19 @@ test("复制当前接入地址及带占位符的 Cursor 配置", async ({ page }
 test("五种状态与绑定范围独立展示，永久清除后仍显示原文件夹", async ({
 	page,
 }) => {
-	const states = {
-		active: "正常",
-		trashed: "目录在回收站",
-		invalid: "原目录永久清除已失效",
-		expired: "已过期",
-		revoked: "已撤销",
-	};
-	await openSettings(page, "admin", Object.keys(states).map(credential));
-	for (const [status, label] of Object.entries(states)) {
+	const states = [
+		["active", "正常"],
+		["trashed", "文件夹在回收站"],
+		["invalid", "原文件夹已失效"],
+		["expired", "已过期"],
+		["revoked", "已撤销"],
+	] as const;
+	await openSettings(
+		page,
+		"admin",
+		states.map(([status]) => credential(status)),
+	);
+	for (const [status, label] of states) {
 		const row = page
 			.getByRole("listitem")
 			.filter({ hasText: `设备-${status}` });
@@ -107,9 +111,18 @@ test("五种状态与绑定范围独立展示，永久清除后仍显示原文�
 		await expect(row).toContainText("最后使用");
 		await expect(row).toContainText("创建于");
 		const scoped = status === "invalid" || status === "trashed";
-		await expect(row).toContainText(scoped ? "原文件夹" : "全文件空间");
+		await expect(row).toContainText(scoped ? "项目资料" : "全文件空间");
 		await expect(row).toContainText(scoped ? "读写" : "只读");
 	}
+});
+
+test("遇到未知凭据状态时保留访问范围并显示状态未知", async ({ page }) => {
+	await openSettings(page, "admin", [
+		{ ...credential("active"), status: "future" as Credential["status"] },
+	]);
+	const row = page.getByRole("listitem").filter({ hasText: "设备-active" });
+	await expect(row).toContainText("状态未知");
+	await expect(row).toContainText("全文件空间");
 });
 
 test("签发文件夹读写凭据后只在本次弹窗复制真实令牌", async ({ page }) => {
@@ -219,6 +232,8 @@ test("可选第 201 个文件夹，签发期间锁定参数，失败后可修改
 	await page.getByRole("button", { name: "新建凭据" }).click();
 	const name = page.getByLabel("凭据名称");
 	await name.fill("归档助手");
+	await expect(page.getByRole("radio", { name: "30 天" })).toBeChecked();
+	await page.getByRole("radio", { name: "永不过期" }).check();
 	await page.getByRole("button", { name: "选择文件夹" }).click();
 	const more = page.getByRole("button", { name: "加载更多" });
 	await more.click();
@@ -234,7 +249,10 @@ test("可选第 201 个文件夹，签发期间锁定参数，失败后可修改
 	const submit = page.getByRole("button", { name: "生成凭据" });
 	const request = page.waitForRequest("**/rpc/mcp/createCredential");
 	await submit.click();
-	expect((await request).postDataJSON().json.rootNodeId).toBe(target.id);
+	expect((await request).postDataJSON().json).toMatchObject({
+		rootNodeId: target.id,
+		expiresAt: null,
+	});
 	const controls = [
 		name,
 		page.getByRole("radio", { name: "读写" }),
@@ -248,7 +266,9 @@ test("可选第 201 个文件夹，签发期间锁定参数，失败后可修改
 	} finally {
 		pending.resolve();
 	}
-	await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();
+	await expect(page.getByRole("dialog").getByRole("alert")).toHaveText(
+		"凭据生成失败，核对文件夹和有效期后重试。",
+	);
 	for (const control of controls) await expect(control).toBeEnabled();
 	await expect(name).toHaveValue("归档助手");
 	await expect(page.getByRole("dialog")).toContainText(target.name);

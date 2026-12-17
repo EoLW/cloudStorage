@@ -9,6 +9,9 @@ import type { RouterInputs } from "@/lib/api-types";
 import { CopyButton, clientConfig } from "./mcp-config";
 import styles from "./settings.module.css";
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const expiryOptions = [7, 30, 90, null] as const;
+type ExpiryDays = (typeof expiryOptions)[number];
 type Permission = RouterInputs["mcp"]["createCredential"]["permission"];
 
 export function CreateMcpDialog({
@@ -26,7 +29,7 @@ export function CreateMcpDialog({
 		null,
 	);
 	const [picking, setPicking] = useState(false);
-	const [days, setDays] = useState(30);
+	const [days, setDays] = useState<ExpiryDays>(30);
 	const [submitting, setSubmitting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [token, setToken] = useState<string | null>(null);
@@ -40,14 +43,15 @@ export function CreateMcpDialog({
 				name: name.trim(),
 				permission,
 				rootNodeId: folder?.id ?? null,
-				expiresAt: days
-					? new Date(Date.now() + days * 86400000).toISOString()
-					: null,
+				expiresAt:
+					days === null
+						? null
+						: new Date(Date.now() + days * DAY_MS).toISOString(),
 			});
 			setToken(result.token);
 			onCreated();
 		} catch {
-			setError("凭据生成失败，核对目录和有效期后重试。");
+			setError("凭据生成失败，核对文件夹和有效期后重试。");
 		} finally {
 			setSubmitting(false);
 		}
@@ -155,10 +159,10 @@ export function CreateMcpDialog({
 									<fieldset disabled={submitting}>
 										<legend className="mb-2 text-sm font-medium">有效期</legend>
 										<div className="flex flex-wrap gap-4">
-											{[7, 30, 90, 0].map((value) => (
+											{expiryOptions.map((value) => (
 												<label
 													className="flex items-center gap-1.5 text-sm"
-													key={value}
+													key={value ?? "never"}
 												>
 													<input
 														type="radio"
@@ -167,7 +171,7 @@ export function CreateMcpDialog({
 														checked={days === value}
 														onChange={() => setDays(value)}
 													/>
-													{value ? `${value} 天` : "永不过期"}
+													{value === null ? "永不过期" : `${value} 天`}
 												</label>
 											))}
 										</div>
