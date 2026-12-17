@@ -5,6 +5,7 @@ import { archivesRouter } from "./archives";
 import { auditRouter } from "./audit";
 import { authRouter } from "./auth";
 import { filesRouter } from "./files";
+import { mcpRouter } from "./mcp";
 import { favoritesRouter, recentRouter, searchRouter } from "./search";
 import { settingsRouter } from "./settings";
 import { publicSharesRouter, sharesRouter } from "./shares";
@@ -31,6 +32,7 @@ export const appRouter = {
 	storage: storageRouter,
 	settings: settingsRouter,
 	webdav: webdavRouter,
+	mcp: mcpRouter,
 	audit: auditRouter,
 	archives: archivesRouter,
 	ai: aiRouter,

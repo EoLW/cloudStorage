@@ -320,6 +320,39 @@ export const webdavCredentials = pgTable(
 	],
 );
 
+export const mcpCredentials = pgTable(
+	"mcp_credentials",
+	{
+		id: text("id").primaryKey(),
+		userId: text("user_id")
+			.notNull()
+			.references(() => user.id, { onDelete: "cascade" }),
+		name: text("name").notNull(),
+		tokenPrefix: text("token_prefix").notNull(),
+		tokenHash: text("token_hash").notNull(),
+		permission: text("permission").$type<"read" | "readWrite">().notNull(),
+		// 永久清除只会清空外键，保留范围约束与展示名快照。
+		scopedToRoot: boolean("scoped_to_root").notNull(),
+		rootNodeId: text("root_node_id").references(() => driveNodes.id, {
+			onDelete: "set null",
+		}),
+		rootNodeName: text("root_node_name"),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+		expiresAt: timestamp("expires_at", { withTimezone: true }),
+		revokedAt: timestamp("revoked_at", { withTimezone: true }),
+		lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+	},
+	(table) => [
+		uniqueIndex("mcp_credentials_token_hash_idx").on(table.tokenHash),
+		index("mcp_credentials_user_idx").on(table.userId),
+		index("mcp_credentials_root_node_idx").on(table.rootNodeId),
+	],
+);
+
+export type McpCredentialRow = typeof mcpCredentials.$inferSelect;
+
 export const auditLogs = pgTable(
 	"audit_logs",
 	{

@@ -41,6 +41,7 @@
 	},
 	"devDependencies": {
 		"@cloudstorage/config": "workspace:*",
+		"@modelcontextprotocol/sdk": "catalog:",
 		"@types/node": "catalog:",
 		"@types/nodemailer": "^8.0.2",
 		"@types/prompts": "^2.4.9",

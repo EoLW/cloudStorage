@@ -18,7 +18,7 @@ import { normalizeNameKey } from "./names";
 import { evaluateQuota, type QuotaEvaluation } from "./quota";
 import { getQuotaSettings } from "./settings";
 
-export async function getNodeById(db: Database, id: string) {
+export async function getNodeById(db: Pick<Database, "select">, id: string) {
 	const rows = await db
 		.select()
 		.from(driveNodes)

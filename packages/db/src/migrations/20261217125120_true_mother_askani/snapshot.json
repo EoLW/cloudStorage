@@ -1,0 +1,451 @@
+{
+	"type": "diff",
+	"version": "10",
+	"dialect": "postgres",
+	"id": "c0c935ce-4500-4c2d-aee1-a5d291631d29",
+	"prevIds": ["3a46717d-29df-46c4-a29b-694398e597a8"],
+	"footprints": [
+		{
+			"statementType": "create_table",
+			"statementTarget": ["table", "public", "mcp_credentials"],
+			"writes": [
+				"s|tbl|public.mcp_credentials",
+				"n|tbl|public.mcp_credentials",
+				"e|tbl|public.mcp_credentials",
+				"n|rel|public.mcp_credentials",
+				"n|type|public.mcp_credentials",
+				"n|rel|public.mcp_credentials_pkey"
+			],
+			"reads": ["n|sch|public"]
+		},
+		{
+			"statementType": "create_index",
+			"statementTarget": [
+				"index",
+				"public",
+				"mcp_credentials",
+				"mcp_credentials_token_hash_idx"
+			],
+			"writes": [
+				"s|idx|public.mcp_credentials_token_hash_idx",
+				"n|idx|public.mcp_credentials_token_hash_idx",
+				"e|idx|public.mcp_credentials_token_hash_idx",
+				"n|rel|public.mcp_credentials_token_hash_idx"
+			],
+			"reads": [
+				"n|tbl|public.mcp_credentials",
+				"n|sch|public",
+				"n|col|public.mcp_credentials.token_hash"
+			]
+		},
+		{
+			"statementType": "create_index",
+			"statementTarget": [
+				"index",
+				"public",
+				"mcp_credentials",
+				"mcp_credentials_user_idx"
+			],
+			"writes": [
+				"s|idx|public.mcp_credentials_user_idx",
+				"n|idx|public.mcp_credentials_user_idx",
+				"e|idx|public.mcp_credentials_user_idx",
+				"n|rel|public.mcp_credentials_user_idx"
+			],
+			"reads": [
+				"n|tbl|public.mcp_credentials",
+				"n|sch|public",
+				"n|col|public.mcp_credentials.user_id"
+			]
+		},
+		{
+			"statementType": "create_index",
+			"statementTarget": [
+				"index",
+				"public",
+				"mcp_credentials",
+				"mcp_credentials_root_node_idx"
+			],
+			"writes": [
+				"s|idx|public.mcp_credentials_root_node_idx",
+				"n|idx|public.mcp_credentials_root_node_idx",
+				"e|idx|public.mcp_credentials_root_node_idx",
+				"n|rel|public.mcp_credentials_root_node_idx"
+			],
+			"reads": [
+				"n|tbl|public.mcp_credentials",
+				"n|sch|public",
+				"n|col|public.mcp_credentials.root_node_id"
+			]
+		},
+		{
+			"statementType": "create_fk",
+			"statementTarget": ["table", "public", "mcp_credentials"],
+			"writes": [
+				"s|fk|public.mcp_credentials.mcp_credentials_user_id_user_id_fkey",
+				"n|fk|public.mcp_credentials.mcp_credentials_user_id_user_id_fkey",
+				"e|fk|public.mcp_credentials.mcp_credentials_user_id_user_id_fkey",
+				"n|con|public.mcp_credentials.mcp_credentials_user_id_user_id_fkey"
+			],
+			"reads": [
+				"n|tbl|public.mcp_credentials",
+				"n|sch|public",
+				"n|tbl|public.user",
+				"n|sch|public",
+				"n|col|public.mcp_credentials.user_id",
+				"n|col|public.user.id",
+				"e|uniqueness|public.user.id"
+			]
+		},
+		{
+			"statementType": "create_fk",
+			"statementTarget": ["table", "public", "mcp_credentials"],
+			"writes": [
+				"s|fk|public.mcp_credentials.mcp_credentials_root_node_id_drive_nodes_id_fkey",
+				"n|fk|public.mcp_credentials.mcp_credentials_root_node_id_drive_nodes_id_fkey",
+				"e|fk|public.mcp_credentials.mcp_credentials_root_node_id_drive_nodes_id_fkey",
+				"n|con|public.mcp_credentials.mcp_credentials_root_node_id_drive_nodes_id_fkey"
+			],
+			"reads": [
+				"n|tbl|public.mcp_credentials",
+				"n|sch|public",
+				"n|tbl|public.drive_nodes",
+				"n|sch|public",
+				"n|col|public.mcp_credentials.root_node_id",
+				"n|col|public.drive_nodes.id",
+				"e|uniqueness|public.drive_nodes.id"
+			]
+		}
+	],
+	"deltas": [
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"name": "mcp_credentials",
+				"isRlsEnabled": false,
+				"entityType": "tables"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "id",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "user_id",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "name",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "token_prefix",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "token_hash",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "permission",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "scoped_to_root",
+				"type": "boolean",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "root_node_id",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": false,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "root_node_name",
+				"type": "text",
+				"typeSchema": null,
+				"notNull": false,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "created_at",
+				"type": "timestamp with time zone",
+				"typeSchema": null,
+				"notNull": true,
+				"dimensions": 0,
+				"default": "now()",
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "expires_at",
+				"type": "timestamp with time zone",
+				"typeSchema": null,
+				"notNull": false,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "revoked_at",
+				"type": "timestamp with time zone",
+				"typeSchema": null,
+				"notNull": false,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "last_used_at",
+				"type": "timestamp with time zone",
+				"typeSchema": null,
+				"notNull": false,
+				"dimensions": 0,
+				"default": null,
+				"generated": null,
+				"identity": null,
+				"entityType": "columns"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "mcp_credentials_token_hash_idx",
+				"nameExplicit": true,
+				"columns": [
+					{
+						"value": "token_hash",
+						"isExpression": false,
+						"asc": true,
+						"nullsFirst": false,
+						"opclass": null
+					}
+				],
+				"isUnique": true,
+				"where": null,
+				"with": "",
+				"method": "btree",
+				"entityType": "indexes"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "mcp_credentials_user_idx",
+				"nameExplicit": true,
+				"columns": [
+					{
+						"value": "user_id",
+						"isExpression": false,
+						"asc": true,
+						"nullsFirst": false,
+						"opclass": null
+					}
+				],
+				"isUnique": false,
+				"where": null,
+				"with": "",
+				"method": "btree",
+				"entityType": "indexes"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "mcp_credentials_root_node_idx",
+				"nameExplicit": true,
+				"columns": [
+					{
+						"value": "root_node_id",
+						"isExpression": false,
+						"asc": true,
+						"nullsFirst": false,
+						"opclass": null
+					}
+				],
+				"isUnique": false,
+				"where": null,
+				"with": "",
+				"method": "btree",
+				"entityType": "indexes"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "mcp_credentials_user_id_user_id_fkey",
+				"nameExplicit": false,
+				"columns": ["user_id"],
+				"schemaTo": "public",
+				"tableTo": "user",
+				"columnsTo": ["id"],
+				"onUpdate": "NO ACTION",
+				"onDelete": "CASCADE",
+				"entityType": "fks"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "mcp_credentials_root_node_id_drive_nodes_id_fkey",
+				"nameExplicit": false,
+				"columns": ["root_node_id"],
+				"schemaTo": "public",
+				"tableTo": "drive_nodes",
+				"columnsTo": ["id"],
+				"onUpdate": "NO ACTION",
+				"onDelete": "SET NULL",
+				"entityType": "fks"
+			}
+		},
+		{
+			"op": "create",
+			"row": {
+				"schema": "public",
+				"table": "mcp_credentials",
+				"name": "mcp_credentials_pkey",
+				"columns": ["id"],
+				"nameExplicit": false,
+				"entityType": "pks"
+			}
+		}
+	]
+}

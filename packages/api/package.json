@@ -13,6 +13,7 @@
 		"@cloudstorage/auth": "workspace:*",
 		"@cloudstorage/db": "workspace:*",
 		"@cloudstorage/storage": "workspace:*",
+		"@modelcontextprotocol/sdk": "catalog:",
 		"@orpc/client": "catalog:",
 		"@orpc/openapi": "catalog:",
 		"@orpc/server": "catalog:",

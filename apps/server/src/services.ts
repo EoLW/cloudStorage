@@ -253,6 +253,7 @@ class SmtpMailer {
 }
 
 export type Services = {
+	now?: () => Date;
 	env: ServerEnv;
 	db: Database;
 	auth: ReturnType<typeof createAuth>;
