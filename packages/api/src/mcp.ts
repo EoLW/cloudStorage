@@ -1,5 +1,1 @@
-export {
-	handleMcpRequest,
-	type McpToolContext,
-	type McpToolRegistrar,
-} from "./mcp/handler";
+export { handleMcpRequest } from "./mcp/handler";

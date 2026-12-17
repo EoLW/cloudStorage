@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AI_ERROR_CODES, createAiModule, isAiError } from "../ai";
 import type { McpToolRegistrar } from "./handler";
+import { targetFields } from "./sandbox";
 
 function searchError(error: unknown): never {
 	// 上游响应和数据库错误可能含有内部地址或查询参数，只转发本地配置提示。
@@ -24,30 +25,14 @@ export const registerSearchTools: McpToolRegistrar = (
 		{
 			description:
 				"在授权范围内检索相关文档段落，返回相对路径、摘录、定位信息和得分。",
-			inputSchema: z
-				.strictObject({
-					query: z.string().trim().min(1).max(4000),
-					path: z
-						.string()
-						.optional()
-						.describe("沙箱相对路径，留空检索整个授权范围"),
-					nodeId: z
-						.string()
-						.min(1)
-						.optional()
-						.describe("文件夹或单文件标识，与 path 二选一"),
-				})
-				.refine(
-					({ path, nodeId }) => path === undefined || nodeId === undefined,
-					"路径和节点标识不能同时指定",
-				),
+			inputSchema: z.strictObject({
+				...targetFields,
+				query: z.string().trim().min(1).max(4000),
+			}),
 			annotations: { readOnlyHint: true },
 		},
 		async ({ query, path, nodeId }) => {
-			const { node } =
-				nodeId === undefined
-					? await sandbox.resolvePath(path ?? "")
-					: await sandbox.resolveId(nodeId);
+			const { node } = await sandbox.resolveOrRoot({ path, nodeId });
 			const ai = createAiModule({
 				db: context.db,
 				encryptionKey: context.env.STORAGE_ENCRYPTION_KEY,

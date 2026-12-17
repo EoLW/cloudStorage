@@ -1,7 +1,6 @@
 import { once } from "node:events";
 import { resolve } from "node:path";
 import { createFileSpace } from "@cloudstorage/api/file-space";
-import { handleMcpRequest, type McpToolRegistrar } from "@cloudstorage/api/mcp";
 import { createAuth, hashAuthPassword } from "@cloudstorage/auth";
 import {
 	account,
@@ -17,11 +16,9 @@ import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
-import { z } from "zod";
 import { resolveEnv } from "../../../scripts/lib/env";
 import { createApp } from "../src/app";
 import type { Services } from "../src/services";
-import { systemContext } from "../src/system-context";
 import {
 	createMemoryQueuePort,
 	createMemoryStorageService,
@@ -104,12 +101,7 @@ beforeAll(async () => {
 		})),
 	);
 	server = serve({
-		fetch: (req) =>
-			new URL(req.url).pathname === "/sandbox"
-				? handleMcpRequest(req, { ...systemContext(deps), now: () => now }, [
-						registerLookup,
-					])
-				: app.fetch(req),
+		fetch: (req) => app.fetch(req),
 		hostname: "127.0.0.1",
 		port: 0,
 	});
@@ -208,31 +200,6 @@ it("MCP 预检允许认证、内容协商和协议头，仅受信来源可跨源
 	expect(untrusted.status).toBe(403);
 });
 
-const registerLookup: McpToolRegistrar = (
-	server,
-	{ sandbox, context, credential },
-) => {
-	server.registerTool(
-		"lookup",
-		{ inputSchema: { path: z.string().optional(), id: z.string().optional() } },
-		async ({ path, id }) => {
-			const target =
-				id === undefined
-					? await sandbox.resolvePath(path ?? "")
-					: await sandbox.resolveId(id);
-			return {
-				content: [],
-				structuredContent: {
-					id: target.node?.id ?? null,
-					path: target.path,
-					issuer: context.user.id,
-					permission: credential.permission,
-				},
-			};
-		},
-	);
-};
-
 it("工具只解析沙箱内的相对路径与标识，拒绝穿越、已移出和回收站节点", async () => {
 	const root = await folder();
 	const outside = await folder();
@@ -242,19 +209,17 @@ it("工具只解析沙箱内的相对路径与标识，拒绝穿越、已移出�
 		rootNodeId: root.id,
 		permission: "readWrite",
 	});
-	const client = await connect(token, "/sandbox");
-	const lookup = (args: { id?: string; path?: string }) =>
-		client.callTool({ name: "lookup", arguments: args });
+	const client = await connect(token);
+	const lookup = (args: { nodeId?: string; path?: string }) =>
+		client.callTool({ name: "get_file_info", arguments: args });
 	try {
 		expect(await lookup({ path: "" })).toMatchObject({
 			structuredContent: {
 				id: root.id,
 				path: "",
-				issuer: owner,
-				permission: "readWrite",
 			},
 		});
-		for (const args of [{ id: child.id }, { path: "docs/资料" }]) {
+		for (const args of [{ nodeId: child.id }, { path: "docs/资料" }]) {
 			expect(await lookup(args)).toMatchObject({
 				structuredContent: { id: child.id, path: "Docs/资料" },
 			});
@@ -264,25 +229,25 @@ it("工具只解析沙箱内的相对路径与标识，拒绝穿越、已移出�
 			{ path: "Docs/../Docs" },
 			{ path: "/Docs" },
 			{ path: "..\\Docs" },
-			{ id: outside.id },
+			{ nodeId: outside.id },
 			{ path: outside.name },
 		]) {
 			expect(await lookup(args)).toMatchObject({ isError: true });
 		}
 		await space.move({ nodeIds: [child.id], targetParentId: outside.id });
-		expect(await lookup({ id: child.id })).toMatchObject({ isError: true });
+		expect(await lookup({ nodeId: child.id })).toMatchObject({ isError: true });
 		await space.moveToTrash({ nodeIds: [docs.id] });
-		for (const args of [{ id: docs.id }, { path: "Docs" }])
+		for (const args of [{ nodeId: docs.id }, { path: "Docs" }])
 			expect(await lookup(args)).toMatchObject({ isError: true });
 	} finally {
 		await client.close();
 	}
-	const globalClient = await connect((await issue()).token, "/sandbox");
+	const globalClient = await connect((await issue()).token);
 	try {
 		expect(
 			await globalClient.callTool({
-				name: "lookup",
-				arguments: { id: child.id },
+				name: "get_file_info",
+				arguments: { nodeId: child.id },
 			}),
 		).toMatchObject({ structuredContent: { path: `${outside.name}/资料` } });
 	} finally {
@@ -380,9 +345,9 @@ it("登录态、WebDAV 和分享令牌都不能代替 Bearer 凭据，逐次检�
 	}
 });
 
-async function connect(token: string, path = "/mcp") {
+async function connect(token: string) {
 	const client = new Client({ name: "cloudstorage-test", version: "1.0" });
-	const transport = new StreamableHTTPClientTransport(new URL(base + path), {
+	const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
 		requestInit: { headers: { Authorization: `Bearer ${token}` } },
 	});
 	await client.connect(transport);

@@ -16,11 +16,11 @@ import { credentialStatus } from "./credentials";
 import { registerReadTools } from "./read-tools";
 import { createSandbox } from "./sandbox";
 import { registerSearchTools } from "./search-tools";
-import { registerWriteTools } from "./write-tools";
+import { registerReadOnlyGuard, registerWriteTools } from "./write-tools";
 
 export type McpToolContext = {
 	context: Context & { user: ApiUser };
-	credential: Pick<McpCredentialRow, "id" | "permission" | "userId">;
+	credential: Pick<McpCredentialRow, "id" | "permission">;
 	sandbox: ReturnType<typeof createSandbox>;
 	signal: AbortSignal;
 };
@@ -44,7 +44,6 @@ function unauthorized() {
 export async function handleMcpRequest(
 	request: Request,
 	context: Context,
-	registrars: readonly McpToolRegistrar[] = toolRegistrars,
 ): Promise<Response> {
 	const token = /^Bearer +([^\s]+)$/i.exec(
 		request.headers.get("authorization") ?? "",
@@ -93,16 +92,16 @@ export async function handleMcpRequest(
 		enableJsonResponse: true,
 	});
 	try {
-		const { id, userId, permission, scopedToRoot, rootNodeId } =
-			match.credential;
+		const { id, permission, scopedToRoot, rootNodeId } = match.credential;
 		const tools: McpToolContext = {
 			context: { ...context, user: toAdminUser(match.issuer) },
-			credential: { id, userId, permission },
+			credential: { id, permission },
 			sandbox: createSandbox(context.db, scopedToRoot ? rootNodeId : null),
 			signal: request.signal,
 		};
-		for (const register of registrars) register(server, tools);
+		for (const register of toolRegistrars) register(server, tools);
 		await server.connect(transport);
+		if (permission !== "readWrite") registerReadOnlyGuard(transport);
 		return await transport.handleRequest(request);
 	} finally {
 		await server.close();

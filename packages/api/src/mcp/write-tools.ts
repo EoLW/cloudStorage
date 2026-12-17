@@ -4,9 +4,9 @@ import { isJSONRPCRequest } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { createFileSpace } from "../file-space";
 import { writeAudit } from "../lib/audit";
-import { validateNodeName } from "../lib/names";
 import { assertUploadAllowed, getDefaultConnection } from "../lib/nodes";
 import type { McpToolRegistrar } from "./handler";
+import { targetFields } from "./sandbox";
 
 const readOnlyMessage = "MCP 凭据为只读，没有写入权限";
 const writeTools = new Set([
@@ -20,7 +20,7 @@ const writeTools = new Set([
 
 // SDK 对未注册的工具只返回“工具不存在”。在 SDK 已解析的每条请求上给出明确权限错误，
 // 不重新读取 HTTP 请求体，也不替换浏览或检索工具的分派。
-function registerReadOnlyGuard(transport: Transport) {
+export function registerReadOnlyGuard(transport: Transport) {
 	const dispatch = transport.onmessage;
 	transport.onmessage = (message, extra) => {
 		if (
@@ -81,15 +81,7 @@ export const registerWriteTools: McpToolRegistrar = (
 	server,
 	{ context, credential, sandbox, signal },
 ) => {
-	if (credential.permission !== "readWrite") {
-		// 每个请求独占一个服务实例。等 SDK 安装分派器后再拦截，其他工具仍由原分派器执行。
-		const connect = server.connect.bind(server);
-		server.connect = async (transport) => {
-			await connect(transport);
-			registerReadOnlyGuard(transport);
-		};
-		return;
-	}
+	if (credential.permission !== "readWrite") return;
 	const space = createFileSpace(context);
 	const actor = { actorId: context.user.id, actorName: context.user.name };
 
@@ -112,14 +104,6 @@ export const registerWriteTools: McpToolRegistrar = (
 		};
 	}
 
-	async function destination(path: string) {
-		const parts = path.split("/");
-		const { name } = validateNodeName(parts.pop() ?? "");
-		if (parts[0] === "") throw new Error("请提供相对于沙箱根目录的路径");
-		const parent = await sandbox.resolvePath(parts.join("/"));
-		return { parentId: parent.node?.id ?? null, parentPath: parent.path, name };
-	}
-
 	server.registerTool(
 		"create_folder",
 		{
@@ -128,7 +112,7 @@ export const registerWriteTools: McpToolRegistrar = (
 		},
 		({ path }) =>
 			write("create_folder", async () => {
-				const { parentId, parentPath, name } = await destination(path);
+				const { parentId, parentPath, name } = await sandbox.destination(path);
 				return result(
 					await space.createFolder({ parentId, name, ...actor }),
 					parentPath,
@@ -161,7 +145,7 @@ export const registerWriteTools: McpToolRegistrar = (
 			write("write_text_file", async () => {
 				const size = Buffer.byteLength(content, "utf8");
 				if (size > 1024 * 1024) throw new Error("UTF-8 文本不能超过 1 MB");
-				const { parentId, parentPath, name } = await destination(path);
+				const { parentId, parentPath, name } = await sandbox.destination(path);
 				const connectionId = await checkQuota(size);
 				const file = await space.commitFile({
 					parentId,
@@ -179,12 +163,8 @@ export const registerWriteTools: McpToolRegistrar = (
 			}),
 	);
 
-	const sourceFields = {
-		path: z.string().optional().describe("节点相对路径，与 nodeId 二选一"),
-		nodeId: z.string().min(1).optional().describe("节点标识，与 path 二选一"),
-	};
 	const transferSchema = z.strictObject({
-		...sourceFields,
+		...targetFields,
 		targetParentPath: z
 			.string()
 			.optional()
@@ -198,15 +178,8 @@ export const registerWriteTools: McpToolRegistrar = (
 			.describe("目标文件夹标识，与 targetParentPath 二选一"),
 	});
 
-	async function resolve(path: string | undefined, id: string | undefined) {
-		if (path !== undefined && id === undefined)
-			return sandbox.resolvePath(path);
-		if (path === undefined && id !== undefined) return sandbox.resolveId(id);
-		throw new Error("路径和节点标识必须且只能提供一个");
-	}
-
 	async function source({ path, nodeId }: z.infer<typeof transferSchema>) {
-		const entry = await resolve(path, nodeId);
+		const entry = await sandbox.resolve({ path, nodeId });
 		if (!entry.node || entry.node.id === sandbox.rootId)
 			throw new Error("不能操作沙箱根目录本身");
 		return {
@@ -219,7 +192,7 @@ export const registerWriteTools: McpToolRegistrar = (
 		"rename_node",
 		{
 			description: "重命名文件或文件夹，不改变所在目录",
-			inputSchema: z.strictObject({ ...sourceFields, newName: z.string() }),
+			inputSchema: z.strictObject({ ...targetFields, newName: z.string() }),
 		},
 		(args) =>
 			write("rename_node", async () => {
@@ -246,10 +219,10 @@ export const registerWriteTools: McpToolRegistrar = (
 			(args) =>
 				write(tool, async () => {
 					const { node } = await source(args);
-					const target = await resolve(
-						args.targetParentPath,
-						args.targetParentId,
-					);
+					const target = await sandbox.resolve({
+						path: args.targetParentPath,
+						nodeId: args.targetParentId,
+					});
 					const input = {
 						nodeIds: [node.id],
 						targetParentId: target.node?.id ?? null,
@@ -267,7 +240,7 @@ export const registerWriteTools: McpToolRegistrar = (
 		"delete_node",
 		{
 			description: "将文件或文件夹移入回收站",
-			inputSchema: z.strictObject(sourceFields),
+			inputSchema: z.strictObject(targetFields),
 		},
 		(args) =>
 			write("delete_node", async () => {

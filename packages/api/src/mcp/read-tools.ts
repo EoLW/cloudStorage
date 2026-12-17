@@ -11,29 +11,15 @@ import { z } from "zod";
 import { normalizeNameKey } from "../lib/names";
 import type { McpToolContext, McpToolRegistrar } from "./handler";
 import { readText } from "./read-text";
+import { targetFields } from "./sandbox";
 
-const target = z.strictObject({
-	path: z
-		.string()
-		.optional()
-		.describe("相对沙箱路径，空串表示根目录，与 nodeId 二选一"),
-	nodeId: z.string().min(1).optional(),
-});
+const target = z.strictObject(targetFields);
 const listing = target.extend({
 	sort: z.enum(["name", "size", "createdAt", "updatedAt"]).default("name"),
 	direction: z.enum(["asc", "desc"]).default("asc"),
 	offset: z.int().nonnegative().default(0),
 	limit: z.int().min(1).max(100).default(50),
 });
-async function resolveTarget(
-	{ sandbox }: McpToolContext,
-	{ nodeId, path }: z.infer<typeof target>,
-) {
-	if (nodeId === undefined) return sandbox.resolvePath(path ?? "");
-	if (path !== undefined) throw new Error("请仅指定路径或节点标识之一");
-	return sandbox.resolveId(nodeId);
-}
-
 function result(data: Record<string, unknown>) {
 	return {
 		structuredContent: data,
@@ -63,7 +49,7 @@ async function list(
 	input: z.infer<typeof listing>,
 	query?: string,
 ) {
-	const { node, path } = await resolveTarget(tools, input);
+	const { node, path } = await tools.sandbox.resolveOrRoot(input);
 	if (node && node.type !== "folder") throw new Error("目标不是文件夹");
 	const { offset, limit, sort, direction } = input;
 	const order = direction === "asc" ? asc : desc;
@@ -128,7 +114,7 @@ export const registerReadTools: McpToolRegistrar = (server, tools) => {
 			}),
 		},
 		async (input) => {
-			const { node, path } = await resolveTarget(tools, input);
+			const { node, path } = await tools.sandbox.resolveOrRoot(input);
 			if (node?.type !== "file") throw new Error("请指定文件");
 			return result({ path, ...(await readText(tools, node, input)) });
 		},
@@ -153,7 +139,7 @@ export const registerReadTools: McpToolRegistrar = (server, tools) => {
 			inputSchema: target,
 		},
 		async (input) => {
-			const { node, path } = await resolveTarget(tools, input);
+			const { node, path } = await tools.sandbox.resolveOrRoot(input);
 			if (!node)
 				return result({
 					id: null,
