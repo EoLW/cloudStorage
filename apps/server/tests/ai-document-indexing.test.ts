@@ -798,6 +798,43 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 		).toBe(true);
 	});
 
+	it("向量密钥失效时仍可查状态，手动触发、重建和超时回收均不入队，Worker 不读取正文", async () => {
+		const { node } = await createFileSpace({ db, storage, queue }).commitFile({
+			parentId: testRootId,
+			name: "invalid-key.txt",
+			source: { kind: "bytes", content: Buffer.from("no embedding") },
+		});
+		if (!node) throw new Error("未创建测试文件");
+		await enableAiConfig("embed-only");
+		const nodeId = node.id;
+		await db.insert(aiDocumentIndexes).values({
+			nodeId,
+			status: "indexing",
+			updatedAt: new Date(currentNow.getTime() - 11 * 60_000),
+		});
+		const ai = createAiModule({
+			db,
+			encryptionKey: "changed-key",
+			queue,
+			now: () => currentNow,
+		});
+		const error = {
+			code: AI_ERROR_CODES.AI_NOT_CONFIGURED,
+			message: expect.stringContaining("向量化模型"),
+		};
+		await expect(ai.triggerNodeIndex({ nodeId })).rejects.toMatchObject(error);
+		await expect(ai.rebuildWorkspace()).rejects.toMatchObject(error);
+		expect(await ai.recoverStaleIndexing({ nodeId })).toEqual({
+			recoveredNodeIds: [],
+		});
+		expect(await ai.indexNode({ nodeId })).toMatchObject({ status: "aborted" });
+		expect(await ai.getIndexStatus({ nodeIds: [nodeId] })).toMatchObject({
+			summary: { embeddingModel: "embed-only" },
+			items: { [nodeId]: { status: "indexing" } },
+		});
+		expect(queue.jobs).toEqual([]);
+	});
+
 	it("超过 10 分钟未更新的 indexing 记录由时钟端口判定并回收为可重试 pending 状态", async () => {
 		await enableAiConfig();
 		const fileSpace = createFileSpace({
