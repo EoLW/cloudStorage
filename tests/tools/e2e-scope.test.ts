@@ -70,6 +70,7 @@ const SEGMENTS = [
 	"09-otp-flows",
 	"10-upload-recovery",
 	"11-ai-rag",
+	"12-mcp-server",
 ];
 
 function actualSpecSegments(): string[] {
@@ -161,13 +162,18 @@ describe("映射分支", () => {
 			segments: ["03-upload", "08-domain-free-proxy", "10-upload-recovery"],
 		},
 		{
-			name: "同源代理",
+			name: "同源代理（含 MCP 双入口）",
 			paths: [
 				"apps/web/src/proxy.ts",
 				"apps/web/src/lib/api-proxy.ts",
 				"apps/web/src/app/api/[...path]/route.ts",
 			],
-			segments: ["03-upload", "08-domain-free-proxy", "10-upload-recovery"],
+			segments: [
+				"03-upload",
+				"08-domain-free-proxy",
+				"10-upload-recovery",
+				"12-mcp-server",
+			],
 		},
 		{
 			name: "上传核心",
@@ -265,11 +271,19 @@ describe("映射分支", () => {
 			segments: ["07-admin-storage"],
 		},
 		{
-			name: "AI 私有文档问答（RAG）",
+			name: "AI 共享后端路径（RAG 与 MCP 语义检索共用）",
 			paths: [
+				"packages/api/src/ai.ts",
 				"packages/api/src/ai/chat.ts",
+				"packages/api/src/ai/index.ts",
 				"packages/api/src/routers/ai.ts",
 				"packages/db/src/schema/ai.ts",
+			],
+			segments: ["11-ai-rag", "12-mcp-server"],
+		},
+		{
+			name: "AI 私有文档问答前端（RAG）",
+			paths: [
 				"apps/web/src/components/ai/ai-chat-drawer.tsx",
 				"apps/web/src/components/admin/ai-config-view.tsx",
 				"apps/web/src/app/(drive)/admin/ai/page.tsx",
@@ -278,6 +292,27 @@ describe("映射分支", () => {
 				"apps/web/src/lib/preview-citation.ts",
 			],
 			segments: ["11-ai-rag"],
+		},
+		{
+			name: "MCP 模块、控制面路由与接入设置页",
+			paths: [
+				"packages/api/src/mcp.ts",
+				"packages/api/src/mcp/handler.ts",
+				"packages/api/src/mcp/sandbox.ts",
+				"packages/api/src/mcp/search-tools.ts",
+				"packages/api/src/mcp/write-tools.ts",
+				"packages/api/src/routers/mcp.ts",
+				"apps/web/src/app/(drive)/settings/mcp/page.tsx",
+				"apps/web/src/components/settings/mcp-view.tsx",
+				"apps/web/src/components/settings/mcp-config.tsx",
+				"apps/web/src/components/settings/create-mcp-dialog.tsx",
+			],
+			segments: ["12-mcp-server"],
+		},
+		{
+			name: "设置页共享样式（个人资料、WebDAV 与 MCP 接入共用）",
+			paths: ["apps/web/src/components/settings/settings.module.css"],
+			segments: ["07-admin-storage", "09-otp-flows", "12-mcp-server"],
 		},
 		{
 			name: "管理页、SMTP、审计与邀请",
