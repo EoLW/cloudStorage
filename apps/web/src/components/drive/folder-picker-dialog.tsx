@@ -1,7 +1,7 @@
 "use client";
 
 import { Alert, Breadcrumbs, Button, Modal, Skeleton } from "@heroui/react";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { ChevronRight, Folder, FolderOpen } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -39,20 +39,24 @@ export function FolderPickerDialog({
 		}
 	}, [open]);
 
-	const foldersQuery = useQuery({
+	const foldersQuery = useInfiniteQuery({
 		queryKey: ["files", "picker", folderId],
-		queryFn: () =>
+		initialPageParam: undefined as string | undefined,
+		queryFn: ({ pageParam }) =>
 			api.files.list({
 				parentId: folderId,
+				cursor: pageParam,
 				type: "folder",
 				sort: "name",
 				direction: "asc",
 				limit: 200,
 			}),
+		getNextPageParam: (last) => last.nextCursor,
 		enabled: open,
 	});
 
-	const breadcrumb: Crumb[] = foldersQuery.data?.breadcrumb ?? [
+	const folders = foldersQuery.data?.pages.flatMap((page) => page.items) ?? [];
+	const breadcrumb: Crumb[] = foldersQuery.data?.pages[0]?.breadcrumb ?? [
 		{ id: null, name: "全部文件" },
 	];
 	const current = breadcrumb[breadcrumb.length - 1];
@@ -108,12 +112,12 @@ export function FolderPickerDialog({
 									<Skeleton className="h-9 rounded-lg" />
 									<Skeleton className="h-9 rounded-lg" />
 								</div>
-							) : foldersQuery.isError ? (
+							) : foldersQuery.isError && !foldersQuery.hasNextPage ? (
 								<p className={styles.empty} role="alert">
 									无法加载文件夹，请重新打开选择器。
 								</p>
-							) : foldersQuery.data && foldersQuery.data.items.length > 0 ? (
-								foldersQuery.data.items.map((folder) => {
+							) : folders.length > 0 ? (
+								folders.map((folder) => {
 									const excluded = excludeIds.includes(folder.id);
 									return (
 										<button
@@ -138,6 +142,17 @@ export function FolderPickerDialog({
 									此文件夹为空，可直接选择当前位置。
 								</p>
 							)}
+							{foldersQuery.hasNextPage ? (
+								<Button
+									isDisabled={foldersQuery.isFetching}
+									isPending={foldersQuery.isFetchingNextPage}
+									onPress={() => void foldersQuery.fetchNextPage()}
+									size="sm"
+									variant="ghost"
+								>
+									{foldersQuery.isError ? "加载失败，重试" : "加载更多"}
+								</Button>
+							) : null}
 						</div>
 					</Modal.Body>
 					<Modal.Footer>

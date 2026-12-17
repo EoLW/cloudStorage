@@ -222,6 +222,26 @@ server {
         proxy_set_header X-Forwarded-Host $host;
     }
 
+    # MCP 兼容入口单独剥离 /api，保持与 /mcp 相同的流式传输配置
+    location = /api/mcp {
+        proxy_pass http://127.0.0.1:3000/mcp;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        gzip off;
+        proxy_set_header Accept-Encoding identity;
+        client_max_body_size 8m;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Prefix /api;
+    }
+
     # 4. Web 前端页面与静态资源（Next.js）
     location / {
         proxy_pass http://127.0.0.1:3001;

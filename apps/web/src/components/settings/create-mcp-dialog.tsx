@@ -91,6 +91,7 @@ export function CreateMcpDialog({
 							<>
 								<Modal.Body className="flex flex-col gap-4">
 									<TextField
+										isDisabled={submitting}
 										isRequired
 										name="name"
 										value={name}
@@ -104,7 +105,7 @@ export function CreateMcpDialog({
 											placeholder="例如桌面助手"
 										/>
 									</TextField>
-									<fieldset>
+									<fieldset disabled={submitting}>
 										<legend className="mb-2 text-sm font-medium">权限</legend>
 										<div className="flex gap-5">
 											{(["read", "readWrite"] as const).map((value) => (
@@ -132,6 +133,7 @@ export function CreateMcpDialog({
 											</span>
 											{folder && (
 												<Button
+													isDisabled={submitting}
 													size="sm"
 													variant="ghost"
 													onPress={() => setFolder(null)}
@@ -140,6 +142,7 @@ export function CreateMcpDialog({
 												</Button>
 											)}
 											<Button
+												isDisabled={submitting}
 												size="sm"
 												variant="secondary"
 												onPress={() => setPicking(true)}
@@ -149,7 +152,7 @@ export function CreateMcpDialog({
 											</Button>
 										</div>
 									</div>
-									<fieldset>
+									<fieldset disabled={submitting}>
 										<legend className="mb-2 text-sm font-medium">有效期</legend>
 										<div className="flex flex-wrap gap-4">
 											{[7, 30, 90, 0].map((value) => (
@@ -185,7 +188,7 @@ export function CreateMcpDialog({
 									</Button>
 									<Button
 										isPending={submitting}
-										isDisabled={!name.trim()}
+										isDisabled={submitting || !name.trim()}
 										onPress={() => void create()}
 									>
 										生成凭据

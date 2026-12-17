@@ -190,6 +190,70 @@ test("签发文件夹读写凭据后只在本次弹窗复制真实令牌", async
 	await expect(page.getByRole("dialog")).toContainText("全文件空间");
 });
 
+test("可选第 201 个文件夹，签发期间锁定参数，失败后可修改", async ({
+	page,
+}) => {
+	await openSettings(page, "admin");
+	const root = { id: null, name: "全部文件" };
+	const firstPage = Array.from({ length: 200 }, (_, index) => ({
+		id: `folder-${index + 1}`,
+		name: `资料 ${index + 1}`,
+	}));
+	const target = { id: "folder-201", name: "项目归档" };
+	await page.route("**/rpc/files/list", async (route) => {
+		const { parentId, cursor } = route.request().postDataJSON().json;
+		const json =
+			parentId === target.id
+				? { breadcrumb: [root, target], items: [], nextCursor: null }
+				: cursor === "folder-200"
+					? { breadcrumb: [root], items: [target], nextCursor: null }
+					: { breadcrumb: [root], items: firstPage, nextCursor: "folder-200" };
+		await route.fulfill({ json: { json } });
+	});
+	const pending = Promise.withResolvers<void>();
+	await page.route("**/rpc/mcp/createCredential", async (route) => {
+		await pending.promise;
+		await route.fulfill({ status: 500, json: { message: "签发失败" } });
+	});
+
+	await page.getByRole("button", { name: "新建凭据" }).click();
+	const name = page.getByLabel("凭据名称");
+	await name.fill("归档助手");
+	await page.getByRole("button", { name: "选择文件夹" }).click();
+	const more = page.getByRole("button", { name: "加载更多" });
+	await more.click();
+	const folder = page.getByRole("button", { name: target.name });
+	await expect(folder).toBeVisible();
+	await expect(
+		page.getByRole("button", { name: "资料 1", exact: true }),
+	).toBeVisible();
+	await expect(more).toHaveCount(0);
+	await folder.click();
+	await page.getByRole("button", { name: "选择此文件夹" }).click();
+
+	const submit = page.getByRole("button", { name: "生成凭据" });
+	const request = page.waitForRequest("**/rpc/mcp/createCredential");
+	await submit.click();
+	expect((await request).postDataJSON().json.rootNodeId).toBe(target.id);
+	const controls = [
+		name,
+		page.getByRole("radio", { name: "读写" }),
+		page.getByRole("radio", { name: "永不过期" }),
+		page.getByRole("button", { name: "更改文件夹" }),
+		page.getByRole("button", { name: "改为全文件空间" }),
+		submit,
+	];
+	try {
+		for (const control of controls) await expect(control).toBeDisabled();
+	} finally {
+		pending.resolve();
+	}
+	await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();
+	for (const control of controls) await expect(control).toBeEnabled();
+	await expect(name).toHaveValue("归档助手");
+	await expect(page.getByRole("dialog")).toContainText(target.name);
+});
+
 test("撤销需二次确认，取消不发送请求，成功后刷新列表", async ({ page }) => {
 	const item = credential("active");
 	await openSettings(page, "admin", [item]);
