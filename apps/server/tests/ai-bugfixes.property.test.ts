@@ -457,6 +457,7 @@ describe("Phase 1 AI RAG 后端缺陷回归属性测试", () => {
 							if (!successMap.get(nodeId)) {
 								throw new Error(`redis_down_${nodeId}`);
 							}
+							return undefined;
 						},
 					};
 
@@ -496,6 +497,7 @@ describe("Phase 1 AI RAG 后端缺陷回归属性测试", () => {
 								if (!queueSucceeds) {
 									throw new Error("queue_unavailable");
 								}
+								return undefined;
 							},
 						};
 

@@ -35,12 +35,14 @@ export type QueueJobName =
 	| "cleanup.uploads"
 	| AiQueueJobName;
 
+export type EnqueueResult = "existing" | undefined;
+
 export type QueuePort = {
 	enqueue(
 		name: QueueJobName,
 		payload: Record<string, unknown>,
 		options?: { jobId?: string; delayMs?: number },
-	): Promise<void | "existing">;
+	): Promise<EnqueueResult>;
 	health(): Promise<boolean>;
 };
 

@@ -21,6 +21,10 @@
 「产品不使用 Docker」是既有架构决策（ADR-0007、ADR-0012）；上面的 `pg-dev` / `redis-dev` 只用于本机开发与测试基建，
 不属于交付物。产品本身始终是 Web、API、Worker 三个 Node.js 进程。
 
+上传租约保存在 PostgreSQL。Redis 保存 BullMQ 队列与执行锁、限流状态和 WebDAV 锁。
+生产环境必须使用独立 Redis 实例，设置 `maxmemory-policy noeviction` 并监控内存余量和 `evicted_keys` 的增长。
+测试栈也建议使用相同策略，避免内存紧张时丢失任务或锁。
+
 ### 启动步骤
 
 ```bash
@@ -50,6 +54,11 @@ bun run dev
 - Web：`http://127.0.0.1:3001/` 可访问（E2E 默认用 127.0.0.1，避免 localhost 解析到 IPv6）。
 - Worker：BullMQ 队列有在线 Worker 连接（`verify:e2e` 的重预检会检查）。
 - 需要更细的诊断时运行 `bun run doctor`，它始终打印全部检查项。
+
+`bun run doctor` 先用 `PING` 验证 Redis 连通性，再只读查询 `INFO memory` 中的 `maxmemory_policy`。
+`noeviction` 通过，其他策略触发警告。权限受限时显示「策略未知」，请在管理控制台人工确认。
+策略警告不影响连通性判定或退出码，自检和安装器均不会修改 Redis 配置。
+修复与持久化方法见[部署指南](./docs/deployment.md#redis-内存策略)。
 
 ### 测试临时目录
 

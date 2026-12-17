@@ -109,41 +109,48 @@ describe("AI 独立队列路由、去重与双 Worker 停机", () => {
 		]);
 	});
 
-	it("ai.* 任务按 nodeId 自动生成不含冒号的去重 jobId，在途去重且终态可重建", async () => {
-		const mainQueue = new FakeBullQueue();
-		const aiQueue = new FakeBullQueue();
-		const port = createRoutedQueuePort({ mainQueue, aiQueue });
+	it.each(["failed", "completed"])(
+		"ai.* 任务按 nodeId 去重，%s 后可重建",
+		async (state) => {
+			const mainQueue = new FakeBullQueue();
+			const aiQueue = new FakeBullQueue();
+			const port = createRoutedQueuePort({ mainQueue, aiQueue });
 
-		const derivedId = resolveQueueJobId("ai.index", { nodeId: "node_dup_1" });
-		expect(derivedId).toBe("ai_index_node_dup_1");
-		expect(derivedId).not.toContain(":");
+			const derivedId = resolveQueueJobId("ai.index", { nodeId: "node_dup_1" });
+			expect(derivedId).toBe("ai_index_node_dup_1");
+			expect(derivedId).not.toContain(":");
 
-		// 首次入队
-		await port.enqueue("ai.index", { nodeId: "node_dup_1" });
-		expect(aiQueue.added).toHaveLength(1);
-		expect(aiQueue.added[0]?.options.jobId).toBe("ai_index_node_dup_1");
+			// 首次入队
+			expect(
+				await port.enqueue("ai.index", { nodeId: "node_dup_1" }),
+			).toBeUndefined();
+			expect(aiQueue.added).toHaveLength(1);
+			expect(aiQueue.added[0]?.options.jobId).toBe("ai_index_node_dup_1");
 
-		// 仍在 waiting 时重复入队：保持原生去重，不删除在途任务，不堆积重复任务
-		expect(await port.enqueue("ai.index", { nodeId: "node_dup_1" })).toBe(
-			"existing",
-		);
-		expect(aiQueue.removedIds).toEqual([]);
-		expect(aiQueue.added).toHaveLength(1);
+			// 仍在 waiting 时重复入队：保持原生去重，不删除在途任务，不堆积重复任务
+			expect(await port.enqueue("ai.index", { nodeId: "node_dup_1" })).toBe(
+				"existing",
+			);
+			expect(aiQueue.removedIds).toEqual([]);
+			expect(aiQueue.added).toHaveLength(1);
 
-		// 终态（failed / completed）后再次入队：自动清理旧终态任务并重新入队
-		aiQueue.seedJob("ai_index_node_dup_1", "failed");
-		await port.enqueue("ai.index", { nodeId: "node_dup_1" });
-		expect(aiQueue.removedIds).toEqual(["ai_index_node_dup_1"]);
-		expect(aiQueue.added).toHaveLength(2);
+			// 终态（failed / completed）后再次入队：自动清理旧终态任务并重新入队
+			aiQueue.seedJob("ai_index_node_dup_1", state);
+			expect(
+				await port.enqueue("ai.index", { nodeId: "node_dup_1" }),
+			).toBeUndefined();
+			expect(aiQueue.removedIds).toEqual(["ai_index_node_dup_1"]);
+			expect(aiQueue.added).toHaveLength(2);
 
-		// 显式传入 jobId 时优先生效
-		await port.enqueue(
-			"ai.index",
-			{ nodeId: "node_dup_1" },
-			{ jobId: "custom_ai_job_1" },
-		);
-		expect(aiQueue.added[2]?.options.jobId).toBe("custom_ai_job_1");
-	});
+			// 显式传入 jobId 时优先生效
+			await port.enqueue(
+				"ai.index",
+				{ nodeId: "node_dup_1" },
+				{ jobId: "custom_ai_job_1" },
+			);
+			expect(aiQueue.added[2]?.options.jobId).toBe("custom_ai_job_1");
+		},
+	);
 
 	it("健康检查同时校验主队列与 AI 队列", async () => {
 		const mainQueue = new FakeBullQueue();

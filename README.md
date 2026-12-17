@@ -28,7 +28,7 @@
 - **Bun**：`1.4.5`（最低 `>= 1.3`）
 - **Node.js**：推荐 `>= 22 LTS`（`>= 22.18`，生产运行依赖 `varlock` 与 Worker `import.meta.main`；安装器检查下限为 `>= 20`）
 - **PostgreSQL**（默认数据库 `cloudstorage`；须已安装 `pgvector >= 0.7.0` 与 `pg_trgm` 扩展，参见 [ADR-0019](./docs/adr/0019-ai-rag-in-postgres-and-isolated-queue.md)）
-- **Redis**
+- **Redis** 用于 BullMQ 队列与执行锁、限流和 WebDAV 锁。上传租约保存在 PostgreSQL。生产环境必须使用独立 Redis 实例，配置 `maxmemory-policy noeviction`，监控内存余量与 `evicted_keys` 的增长。详见[部署指南](./docs/deployment.md#redis-内存策略)。
 - **PM2**（生产环境后台进程守护：`npm install -g pm2`）
 
 ## 安装

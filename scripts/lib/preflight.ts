@@ -7,6 +7,11 @@ import { connect as tlsConnect } from "node:tls";
 
 import { Client } from "pg";
 
+import {
+	checkRedisPolicy,
+	formatRedisPolicy,
+	type RedisPolicyCheck,
+} from "../../apps/server/src/redis-policy";
 import { envValue, resolveEnv } from "./env";
 
 /**
@@ -553,7 +558,7 @@ export async function inspectDatabase(
 }
 
 // ---------------------------------------------------------------------------
-// Redis：最小 RESP 客户端（PING 与 CLIENT LIST），避免新增运行时依赖。
+// Redis：最小 RESP 客户端（PING、INFO memory 与 CLIENT LIST），避免新增运行时依赖。
 // ---------------------------------------------------------------------------
 
 interface RedisReply {
@@ -719,6 +724,9 @@ async function openRedis(
 		socket.once("connect", onConnect);
 		socket.once("error", onError);
 	});
+	socket.setTimeout(timeoutMs, () =>
+		socket.destroy(new Error("Redis 响应超时")),
+	);
 	const connection = new RespConnection(socket);
 	const password = decodeURIComponent(parsed.password || "");
 	const username = decodeURIComponent(parsed.username || "");
@@ -751,18 +759,25 @@ function redisEndpointLabel(url: string): string {
 	}
 }
 
-/** 只读探测 Redis：发送 PING 并校验 PONG。 */
-export async function pingRedis(
+/** 只读探测 Redis，分别报告连通性和内存淘汰策略。 */
+export async function inspectRedis(
 	url: string,
 	timeoutMs: number = DEFAULT_TIMEOUTS.redis,
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<
+	{ ok: true; policy: RedisPolicyCheck } | { ok: false; error: string }
+> {
 	if (!url.trim()) return { ok: false, error: "未配置 REDIS_URL" };
 	let connection: RespConnection | undefined;
 	try {
-		connection = await openRedis(url, timeoutMs);
-		const reply = await connection.command("PING");
+		const redis = await openRedis(url, timeoutMs);
+		connection = redis;
+		const reply = await redis.command("PING");
 		if (reply.type === "simple" && reply.value === "PONG") {
-			return { ok: true };
+			const policy = await checkRedisPolicy(async () => {
+				const info = await redis.command("INFO", "memory");
+				return typeof info.value === "string" ? info.value : "";
+			});
+			return { ok: true, policy };
 		}
 		return {
 			ok: false,
@@ -1068,12 +1083,12 @@ export async function preflight(
 					"或运行 bun run setup -- install 生成根 .env",
 			});
 		} else {
-			const redis = await pingRedis(
+			const redis = await inspectRedis(
 				redisUrl,
 				options.timeoutMs ?? DEFAULT_TIMEOUTS.redis,
 			);
 			if (redis.ok) {
-				checks.push("Redis 可用（PING）");
+				checks.push("Redis 可用（PING）", formatRedisPolicy(redis.policy));
 				redisOk = true;
 			} else {
 				problems.push({

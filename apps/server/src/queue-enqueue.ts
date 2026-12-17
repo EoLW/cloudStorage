@@ -1,4 +1,8 @@
-import type { QueueJobName, QueuePort } from "@cloudstorage/api/context";
+import type {
+	EnqueueResult,
+	QueueJobName,
+	QueuePort,
+} from "@cloudstorage/api/context";
 
 export const MAIN_QUEUE_NAME = "cloudstorage";
 export const AI_QUEUE_NAME = "cloudstorage-ai";
@@ -85,7 +89,7 @@ export async function enqueueWithTerminalCleanup(
 	name: QueueJobName,
 	payload: Record<string, unknown>,
 	options?: { jobId?: string; delayMs?: number },
-): Promise<void | "existing"> {
+): Promise<EnqueueResult> {
 	try {
 		await withTimeout(
 			Promise.resolve(queue.waitUntilReady()),
@@ -122,6 +126,7 @@ export async function enqueueWithTerminalCleanup(
 			5000,
 			"任务入队",
 		);
+		return undefined;
 	} catch (error) {
 		console.error("[queue] 入队失败", (error as Error).message);
 		throw error;
@@ -159,7 +164,7 @@ export function createRoutedQueuePort(queues: {
 			name: QueueJobName,
 			payload: Record<string, unknown>,
 			options?: { jobId?: string; delayMs?: number },
-		): Promise<void | "existing"> {
+		): Promise<EnqueueResult> {
 			const target = isAiQueueJob(name) ? queues.aiQueue : queues.mainQueue;
 			const jobId = resolveQueueJobId(name, payload, options?.jobId);
 			return enqueueWithTerminalCleanup(target, name, payload, {

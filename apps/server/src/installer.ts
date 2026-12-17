@@ -25,6 +25,11 @@ import { Redis } from "ioredis";
 import { z } from "zod";
 
 import { parseEnvFile } from "./load-env";
+import {
+	checkRedisPolicy,
+	formatRedisPolicy,
+	type RedisPolicyCheck,
+} from "./redis-policy";
 import { DEFAULT_REPO_ROOT, resolveStorageRoot } from "./storage-root";
 
 export type PgConnectionInput = {
@@ -97,7 +102,7 @@ export type InstallerDeps = {
 	prompter: (questions: PromptQuestion[]) => Promise<Record<string, unknown>>;
 	probes: {
 		checkPostgres: (databaseUrl: string) => Promise<void>;
-		checkRedis: (redisUrl: string) => Promise<void>;
+		checkRedis: (redisUrl: string) => Promise<RedisPolicyCheck>;
 	};
 	runCommand: (
 		command: string,
@@ -391,12 +396,19 @@ export async function defaultCheckPostgres(databaseUrl: string): Promise<void> {
 	}
 }
 
-export async function defaultCheckRedis(redisUrl: string): Promise<void> {
+export async function defaultCheckRedis(
+	redisUrl: string,
+): Promise<RedisPolicyCheck> {
 	const redis = new Redis(redisUrl, {
 		maxRetriesPerRequest: 1,
 		lazyConnect: true,
 		enableOfflineQueue: false,
+		// 与自检脚本一样用 RESP2，避免握手阶段额外发送 HELLO、CLIENT SETINFO 或 INFO。
+		protocol: 2,
+		enableReadyCheck: false,
+		disableClientInfo: true,
 		connectTimeout: 5000,
+		commandTimeout: 5000,
 		retryStrategy: () => null,
 	});
 	redis.on("error", () => undefined);
@@ -406,6 +418,7 @@ export async function defaultCheckRedis(redisUrl: string): Promise<void> {
 		if (pong !== "PONG") {
 			throw new Error("PING 未返回 PONG");
 		}
+		return await checkRedisPolicy(() => redis.info("memory"));
 	} catch (error) {
 		throw new Error(
 			`无法连接 Redis，请检查连接参数。原始错误：${sanitizeConnectionError(error)}`,
@@ -909,6 +922,11 @@ function resolveSecretValue(
 	return generated;
 }
 
+async function probeRedisForInstall(deps: InstallerDeps, url: string) {
+	const policy = await deps.probes.checkRedis(url);
+	deps.io.log(`Redis 连接正常。${formatRedisPolicy(policy)}`);
+}
+
 async function collectAndProbeConnections(
 	deps: InstallerDeps,
 	interactive: boolean,
@@ -936,8 +954,7 @@ async function collectAndProbeConnections(
 
 		await deps.probes.checkPostgres(databaseUrl);
 		deps.io.log("PostgreSQL 连接正常");
-		await deps.probes.checkRedis(redisUrl);
-		deps.io.log("Redis 连接正常");
+		await probeRedisForInstall(deps, redisUrl);
 		return { databaseUrl, redisUrl };
 	}
 
@@ -977,8 +994,7 @@ async function collectAndProbeConnections(
 		const redisInput = await promptRedisInput(deps, redisDefaults);
 		const candidateUrl = buildRedisUrl(redisInput);
 		try {
-			await deps.probes.checkRedis(candidateUrl);
-			deps.io.log("Redis 连接正常");
+			await probeRedisForInstall(deps, candidateUrl);
 			redisUrl = candidateUrl;
 			break;
 		} catch (error) {
@@ -1181,8 +1197,12 @@ export async function runDoctor(
 		});
 	} else {
 		try {
-			await deps.probes.checkRedis(redisUrl);
-			results.push({ name: "Redis", ok: true, detail: "连接正常" });
+			const policy = await deps.probes.checkRedis(redisUrl);
+			results.push({
+				name: "Redis",
+				ok: true,
+				detail: `连接正常。${formatRedisPolicy(policy)}`,
+			});
 		} catch (error) {
 			results.push({
 				name: "Redis",
