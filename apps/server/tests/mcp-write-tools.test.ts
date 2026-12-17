@@ -1,11 +1,12 @@
-import { once } from "node:events";
-import { resolve } from "node:path";
 import {
 	AI_CONFIG_SETTING_KEY,
 	AI_EMBEDDING_COLUMN_DIMENSIONS,
 	createAiModule,
 } from "@cloudstorage/api/ai";
-import { createFileSpace } from "@cloudstorage/api/file-space";
+import {
+	createFileSpace,
+	createScopedFileSpace,
+} from "@cloudstorage/api/file-space";
 import {
 	getConnectionUsage,
 	getDefaultConnection,
@@ -14,12 +15,10 @@ import {
 	getQuotaSettings,
 	saveQuotaSettings,
 } from "@cloudstorage/api/lib/settings";
-import { createAuth } from "@cloudstorage/auth";
 import {
 	aiDocumentIndexes,
 	appSettings,
 	auditLogs,
-	createDb,
 	driveNodes,
 	eq,
 	mcpCredentials,
@@ -29,9 +28,7 @@ import {
 	user,
 } from "@cloudstorage/db";
 import { sha256Hex } from "@cloudstorage/storage";
-import { serve } from "@hono/node-server";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
 	afterAll,
 	afterEach,
@@ -41,33 +38,22 @@ import {
 	it,
 	vi,
 } from "vitest";
-import { resolveEnv } from "../../../scripts/lib/env";
 import { createApp } from "../src/app";
-import type { Services } from "../src/services";
 import {
-	createMemoryQueuePort,
-	createMemoryStorageService,
-} from "./helpers/memory-ports";
+	createMcpTestServices,
+	type McpTestServer,
+	startMcpTestServer,
+} from "./helpers/mcp-harness";
 
-const env = {
-	DATABASE_URL:
-		resolveEnv(resolve(import.meta.dirname, "../../..")).DATABASE_URL ?? "",
-	NODE_ENV: "test",
-	CORS_ORIGIN: "https://client.example",
-	COOKIE_SECURE: "auto",
-	BETTER_AUTH_SECRET: "mcp-write-test-auth-secret-0123456789abcdef",
-	STORAGE_ENCRYPTION_KEY: "mcp-write-test-storage-key-0123456789abcdef",
-} as Services["env"];
-const db = createDb(env);
-const storage = createMemoryStorageService();
-const queue = createMemoryQueuePort();
-const space = createFileSpace({ db, storage, queue });
+const deps = createMcpTestServices();
+const { db, env, storage, queue } = deps;
+const space = createFileSpace(deps);
 const owner = `mcp_write_${crypto.randomUUID()}`;
 const credentialId = crypto.randomUUID();
 const token = crypto.randomUUID();
 let rootId: string;
 let connectionId: string;
-let server: ReturnType<typeof serve>;
+let server: McpTestServer;
 let client: Client;
 
 beforeAll(async () => {
@@ -80,20 +66,7 @@ beforeAll(async () => {
 		await db
 			.insert(storageConnections)
 			.values({ id: owner, name: owner, type: "local", isDefault: true });
-	const app = createApp({
-		db,
-		env,
-		storage,
-		queue,
-		auth: createAuth(env, db),
-		redis: null,
-		redisClient: null,
-		queueConnection: null as unknown as Services["queueConnection"],
-		mailer: {} as Services["mailer"],
-		async close() {},
-	});
-	server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
-	await once(server, "listening");
+	server = await startMcpTestServer(createApp(deps).fetch);
 });
 
 beforeEach(async () => {
@@ -108,18 +81,7 @@ beforeEach(async () => {
 		scopedToRoot: true,
 		rootNodeId: rootId,
 	});
-	const address = server.address();
-	if (!address || typeof address === "string")
-		throw new Error("无法启动 MCP 测试服务");
-	client = new Client({ name: "mcp-write-test", version: "1.0" });
-	await client.connect(
-		new StreamableHTTPClientTransport(
-			new URL(`http://127.0.0.1:${address.port}/mcp`),
-			{
-				requestInit: { headers: { Authorization: `Bearer ${token}` } },
-			},
-		),
-	);
+	client = await server.connect(token);
 });
 
 afterEach(async () => {
@@ -132,10 +94,10 @@ afterEach(async () => {
 	queue.clear();
 });
 afterAll(async () => {
-	server?.close();
+	await server?.close();
 	await db.delete(storageConnections).where(eq(storageConnections.id, owner));
 	await db.delete(user).where(eq(user.id, owner));
-	await db.$client.end();
+	await deps.close();
 });
 
 function call(name: string, args: Record<string, unknown>) {
@@ -161,11 +123,8 @@ const nodes = () =>
 		.orderBy(driveNodes.id);
 
 it("审计写入失败时回滚节点变更，补偿新对象且不投递索引", async () => {
-	const guarded = createFileSpace({
-		db,
-		storage,
-		queue,
-		writeRootId: rootId,
+	const guarded = createScopedFileSpace(deps, {
+		rootId,
 		async onMutation() {
 			throw new Error("审计写入失败");
 		},
@@ -718,5 +677,70 @@ it.each([
 		expect(await logs()).toHaveLength(records.length);
 	} finally {
 		spy.mockRestore();
+	}
+});
+
+it("受控入口运行时仅提供六个写方法，全空间授权也不能使用回收站管理操作", () => {
+	for (const root of [rootId, null]) {
+		const guarded = createScopedFileSpace(deps, {
+			rootId: root,
+			async onMutation() {},
+		});
+		expect(Object.keys(guarded).sort()).toEqual([
+			"commitFile",
+			"copy",
+			"createFolder",
+			"move",
+			"moveToTrash",
+			"rename",
+		]);
+	}
+});
+
+it("复制多放置文件按实际选中的对象校验配额，超限时不接触存储", async () => {
+	const file = await success("write_text_file", {
+		path: "资料.txt",
+		content: "云",
+	});
+	const connection = await getDefaultConnection(db);
+	if (!connection) throw new Error("缺少默认连接");
+	const replica = crypto.randomUUID();
+	const used = await getConnectionUsage(db, connection.id);
+	const setQuota = (quotaBytes: number | null) =>
+		db
+			.update(storageConnections)
+			.set({ quotaBytes })
+			.where(eq(storageConnections.id, connection.id));
+	await db
+		.insert(storageConnections)
+		.values({ id: replica, name: replica, type: "local" });
+	try {
+		// 另一连接保存的副本大小不一致。计划应只选择目标连接上实际复制的 3 字节。
+		await db.insert(objectPlacements).values({
+			id: replica,
+			nodeId: file.id,
+			connectionId: replica,
+			objectKey: "replica",
+			size: 30,
+		});
+		const args = { nodeId: file.id, targetParentPath: "" };
+		await setQuota(used + 2);
+		const adapter = vi.spyOn(storage, "adapterFor");
+		try {
+			await rejected("copy_node", args, /空间不足/);
+			expect(adapter).not.toHaveBeenCalled();
+		} finally {
+			adapter.mockRestore();
+		}
+		await setQuota(used + 3);
+		const copy = await success("copy_node", args);
+		expect(await content(copy.id)).toBe("云");
+		expect(await getConnectionUsage(db, connection.id)).toBe(used + 3);
+	} finally {
+		await setQuota(connection.quotaBytes);
+		await db.delete(objectPlacements).where(eq(objectPlacements.id, replica));
+		await db
+			.delete(storageConnections)
+			.where(eq(storageConnections.id, replica));
 	}
 });

@@ -18,7 +18,7 @@ export const targetFields = {
 };
 
 type Reader = Pick<Database, "select">;
-type Target = { path?: string; nodeId?: string };
+export type Target = { path?: string; nodeId?: string };
 
 // 同一次路径解析基于同一份快照，避免并发移动时拼接出从未存在过的父子链。
 const snapshot = {
