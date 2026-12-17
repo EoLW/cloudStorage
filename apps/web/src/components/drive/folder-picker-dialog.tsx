@@ -24,7 +24,8 @@ export function FolderPickerDialog({
 	title: string;
 	description?: string;
 	confirmLabel?: string;
-	excludeIds?: string[];
+	/** null 表示根目录。 */
+	excludeIds?: (string | null)[];
 	onConfirm: (targetId: string | null, targetName: string) => Promise<void>;
 }) {
 	const [folderId, setFolderId] = useState<string | null>(null);
@@ -107,6 +108,10 @@ export function FolderPickerDialog({
 									<Skeleton className="h-9 rounded-lg" />
 									<Skeleton className="h-9 rounded-lg" />
 								</div>
+							) : foldersQuery.isError ? (
+								<p className={styles.empty} role="alert">
+									无法加载文件夹，请重新打开选择器。
+								</p>
 							) : foldersQuery.data && foldersQuery.data.items.length > 0 ? (
 								foldersQuery.data.items.map((folder) => {
 									const excluded = excludeIds.includes(folder.id);
@@ -139,7 +144,15 @@ export function FolderPickerDialog({
 						<Button slot="close" variant="secondary">
 							取消
 						</Button>
-						<Button isPending={submitting} onPress={() => void handleConfirm()}>
+						<Button
+							isDisabled={
+								!foldersQuery.isSuccess ||
+								current?.id !== folderId ||
+								excludeIds.includes(folderId)
+							}
+							isPending={submitting}
+							onPress={() => void handleConfirm()}
+						>
 							<FolderOpen className="size-4" />
 							{submitting ? "正在处理…" : confirmLabel}
 						</Button>

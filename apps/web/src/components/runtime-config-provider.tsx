@@ -12,6 +12,7 @@ import {
 	hasInitializedRuntimeApiUrl,
 	normalizeConfiguredApiUrl,
 	resolveClientApiBaseUrl,
+	resolveMcpEndpoint,
 	resolveWebdavEndpoint,
 	setRuntimeApiUrl,
 	subscribeRuntimeConfig,
@@ -40,36 +41,26 @@ export function RuntimeConfigProvider({
 	);
 }
 
-export function useApiBaseUrl(): string {
+function useRuntimeEndpoint(resolve: (apiUrl: string) => string): string {
 	const contextApiUrl = use(RuntimeConfigContext);
 	return useSyncExternalStore(
 		subscribeRuntimeConfig,
-		() => {
-			const configured = hasInitializedRuntimeApiUrl()
-				? getRuntimeApiUrl()
-				: contextApiUrl;
-			return resolveClientApiBaseUrl(
-				configured,
-				typeof window !== "undefined" ? window.location.origin : undefined,
-			);
-		},
-		() => resolveClientApiBaseUrl(contextApiUrl),
+		() =>
+			resolve(
+				hasInitializedRuntimeApiUrl() ? getRuntimeApiUrl() : contextApiUrl,
+			),
+		() => resolve(contextApiUrl),
 	);
 }
 
+export function useApiBaseUrl(): string {
+	return useRuntimeEndpoint(resolveClientApiBaseUrl);
+}
+
 export function useWebdavEndpoint(): string {
-	const contextApiUrl = use(RuntimeConfigContext);
-	return useSyncExternalStore(
-		subscribeRuntimeConfig,
-		() => {
-			const configured = hasInitializedRuntimeApiUrl()
-				? getRuntimeApiUrl()
-				: contextApiUrl;
-			return resolveWebdavEndpoint(
-				configured,
-				typeof window !== "undefined" ? window.location.origin : undefined,
-			);
-		},
-		() => resolveWebdavEndpoint(contextApiUrl),
-	);
+	return useRuntimeEndpoint(resolveWebdavEndpoint);
+}
+
+export function useMcpEndpoint(): string {
+	return useRuntimeEndpoint(resolveMcpEndpoint);
 }
