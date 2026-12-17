@@ -2,6 +2,11 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { expect, type Page } from "@playwright/test";
+import { Queue } from "bullmq";
+import {
+	AI_QUEUE_NAME,
+	resolveQueueJobId,
+} from "../../../apps/server/src/queue-enqueue";
 
 import { rpc, uploadFileViaInput, waitForHydration } from "../helpers";
 import { buildDocxBuffer, buildMultiPagePdfBuffer } from "./doc-fixtures";
@@ -56,46 +61,48 @@ async function uploadDocuments(page: Page, rootId: string, rootName: string) {
 }
 
 async function verifyPages(client: Client, path: typeof docx | typeof pdf) {
-	const local = path === docx;
-	const source = local ? "local" : "index";
-	const first = await invoke(client, "read_file_text", { path, limit: 1 });
-	expect(first).toMatchObject({
-		path,
-		source,
-		unit: "chunk",
-		chunks: [
-			{
-				chunkIndex: 0,
-				content: expect.stringContaining(local ? "本地审批" : "CoverSection"),
-				locator: local
-					? { kind: "docx", paragraphStart: 1 }
-					: { kind: "pdf", pageStart: 1 },
-			},
-		],
-		nextOffset: 1,
-	});
-	const second = await invoke(client, "read_file_text", {
-		path,
-		offset: first.nextOffset,
-		limit: 1,
-	});
-	expect(second).toMatchObject({
-		path,
-		source,
-		unit: "chunk",
-		chunks: [
-			{
-				chunkIndex: 1,
-				content: expect.stringContaining(
-					local ? "第二段复核记录" : "RevenueAlpha",
-				),
-				locator: local
-					? { kind: "docx", paragraphEnd: 2 }
-					: { kind: "pdf", pageEnd: 2 },
-			},
-		],
-		nextOffset: null,
-	});
+	const { source, pages } =
+		path === docx
+			? {
+					source: "local",
+					pages: [
+						{ text: "本地审批", locator: { kind: "docx", paragraphStart: 1 } },
+						{
+							text: "第二段复核记录",
+							locator: { kind: "docx", paragraphEnd: 2 },
+						},
+					],
+				}
+			: {
+					source: "index",
+					pages: [
+						{ text: "CoverSection", locator: { kind: "pdf", pageStart: 1 } },
+						{ text: "RevenueAlpha", locator: { kind: "pdf", pageEnd: 2 } },
+					],
+				};
+	let offset: unknown = 0;
+	for (const [chunkIndex, expected] of pages.entries()) {
+		const page = await invoke(client, "read_file_text", {
+			path,
+			offset,
+			limit: 1,
+		});
+		expect(page).toMatchObject({
+			path,
+			source,
+			unit: "chunk",
+			chunks: [
+				{
+					chunkIndex,
+					content: expect.stringContaining(expected.text),
+					locator: expected.locator,
+				},
+			],
+			nextOffset: chunkIndex === 0 ? 1 : null,
+			overlapHint: expect.stringContaining("80"),
+		});
+		offset = page.nextOffset;
+	}
 }
 
 export async function verifyMcpDocuments(
@@ -104,7 +111,15 @@ export async function verifyMcpDocuments(
 	rootId: string,
 	rootName: string,
 ) {
+	const url = process.env.REDIS_URL;
+	if (!url) throw new Error("未配置测试栈 Redis");
 	const stub = await OpenAiStubServer.start();
+	const queue = new Queue(AI_QUEUE_NAME, { connection: { url } });
+	const job = (nodeId: unknown) => {
+		const id = resolveQueueJobId("ai.index", { nodeId });
+		if (!id) throw new Error("文档缺少有效的节点标识");
+		return queue.getJob(id);
+	};
 	const model = `mcp-embed-${rootId}`;
 	const configure = (enabled: boolean) =>
 		rpc(page, "/ai/updateConfig", {
@@ -135,6 +150,8 @@ export async function verifyMcpDocuments(
 		expect(await status(report.id, local.id)).toMatchObject({
 			summary: { enabled: false, unindexed: 2, totalChunks: 0 },
 		});
+		expect(await job(report.id)).toBeUndefined();
+		expect(await job(local.id)).toBeUndefined();
 		expect(stub.requests).toHaveLength(0);
 
 		expect(await configure(true)).toMatchObject({
@@ -151,6 +168,7 @@ export async function verifyMcpDocuments(
 		await expect
 			.poll(() => status(report.id), { timeout: 45_000 })
 			.toMatchObject({ summary: { ready: 1 } });
+		expect((await job(report.id))?.data).toMatchObject({ nodeId: report.id });
 		await verifyPages(client, pdf);
 		expect(stub.embeddingRequests.length).toBeGreaterThan(0);
 
@@ -197,7 +215,7 @@ export async function verifyMcpDocuments(
 		try {
 			await configure(false);
 		} finally {
-			await stub.close();
+			await Promise.all([queue.close(), stub.close()]);
 		}
 	}
 }

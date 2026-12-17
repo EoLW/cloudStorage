@@ -1,6 +1,6 @@
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Page } from "@playwright/test";
-import { expect, test } from "./fixtures";
+import { test as base, expect } from "./fixtures";
 import {
 	confirmDialog,
 	createFolder,
@@ -60,14 +60,25 @@ async function createSandbox(page: Page) {
 	return { proxy, rootName, rootId: writer.rootNodeId, writer };
 }
 
-test("同源代理读取本地 DOCX、按需索引 PDF 并在沙箱内检索", async ({ page }) => {
+const test = base.extend<{
+	sandbox: Awaited<ReturnType<typeof createSandbox>>;
+}>({
+	sandbox: async ({ page }, use) => {
+		const sandbox = await createSandbox(page);
+		try {
+			await use(sandbox);
+		} finally {
+			await sandbox.proxy.close();
+		}
+	},
+});
+
+test("同源代理读取本地 DOCX、按需索引 PDF 并在沙箱内检索", async ({
+	page,
+	sandbox: { proxy, rootId, rootName },
+}) => {
 	test.setTimeout(180_000);
-	const { proxy, rootId, rootName } = await createSandbox(page);
-	try {
-		await verifyMcpDocuments(page, proxy, rootId, rootName);
-	} finally {
-		await proxy.close();
-	}
+	await verifyMcpDocuments(page, proxy, rootId, rootName);
 });
 
 const writes = {
@@ -185,39 +196,33 @@ async function verifyAudit(page: Page, readerId: string, writerId: string) {
 
 test("直连只读双重限制、沙箱六项写入、配额与根保护、撤销及审计", async ({
 	page,
+	sandbox: { proxy, rootId, rootName, writer },
 }) => {
-	const { proxy, rootId, rootName, writer } = await createSandbox(page);
+	const reader = await issue(page, `浏览-${rootName}`);
+	expect(reader.rootNodeId).toBeNull();
+	const direct = await connect(`${DIRECT_API_URL}/mcp`, reader.token);
 	try {
-		const reader = await issue(page, `浏览-${rootName}`);
-		expect(reader.rootNodeId).toBeNull();
-		const direct = await connect(`${DIRECT_API_URL}/mcp`, reader.token);
-		try {
-			expect(
-				await invoke(direct, "get_file_info", { path: rootName }),
-			).toMatchObject({ id: rootId });
-			const visible = (await direct.listTools()).tools.map((t) => t.name);
-			const writable = (await proxy.listTools()).tools.map((t) => t.name);
-			for (const [name, args] of Object.entries(writes)) {
-				expect(visible).not.toContain(name);
-				expect(writable).toContain(name);
-				await rejectTool(direct, name, args, /只读/);
-			}
-			await verifyWrites(page, proxy, rootId);
-			await page
-				.getByRole("button", { name: `撤销凭据 ${reader.name}` })
-				.click();
-			await confirmDialog(page, "撤销");
-			await expect(
-				page.getByRole("listitem").filter({ hasText: reader.name }),
-			).toContainText("已撤销");
-			await expect(direct.ping()).rejects.toMatchObject({ code: 401 });
-			await proxy.ping();
-			await verifyAudit(page, reader.id, writer.id);
-		} finally {
-			await direct.close();
+		expect(
+			await invoke(direct, "get_file_info", { path: rootName }),
+		).toMatchObject({ id: rootId });
+		const visible = (await direct.listTools()).tools.map((t) => t.name);
+		const writable = (await proxy.listTools()).tools.map((t) => t.name);
+		for (const [name, args] of Object.entries(writes)) {
+			expect(visible).not.toContain(name);
+			expect(writable).toContain(name);
+			await rejectTool(direct, name, args, /只读/);
 		}
+		await verifyWrites(page, proxy, rootId);
+		await page.getByRole("button", { name: `撤销凭据 ${reader.name}` }).click();
+		await confirmDialog(page, "撤销");
+		await expect(
+			page.getByRole("listitem").filter({ hasText: reader.name }),
+		).toContainText("已撤销");
+		await expect(direct.ping()).rejects.toMatchObject({ code: 401 });
+		await proxy.ping();
+		await verifyAudit(page, reader.id, writer.id);
 	} finally {
-		await proxy.close();
+		await direct.close();
 	}
 });
 
@@ -236,31 +241,27 @@ async function trashRoot(page: Page, name: string) {
 
 test("原文件夹回收时暂停、恢复后续用，永久清除后同名新建不重绑", async ({
 	page,
+	sandbox: { proxy, rootId, rootName, writer },
 }) => {
-	const { proxy, rootId, rootName, writer } = await createSandbox(page);
-	try {
-		const info = () => invoke(proxy, "get_file_info");
-		expect(await info()).toMatchObject({ id: rootId, path: "" });
-		const first = await trashRoot(page, rootName);
-		await expect(proxy.ping()).rejects.toMatchObject({ code: 403 });
-		await first.getByLabel("恢复", { exact: true }).click();
-		await expect(first).toHaveCount(0);
-		expect(await info()).toMatchObject({ id: rootId, path: "" });
-		const second = await trashRoot(page, rootName);
-		await second.getByLabel("永久删除", { exact: true }).click();
-		await confirmDialog(page, "永久删除");
-		await expect(second).toHaveCount(0);
-		await page.goto("/files");
-		await createFolder(page, rootName);
-		await expect(proxy.listTools()).rejects.toMatchObject({ code: 403 });
-		await expect(
-			proxy.callTool({ name: "list_directory", arguments: {} }),
-		).rejects.toMatchObject({ code: 403 });
-		await page.goto("/settings/mcp");
-		await expect(
-			page.getByRole("listitem").filter({ hasText: writer.name }),
-		).toContainText("原目录永久清除已失效");
-	} finally {
-		await proxy.close();
-	}
+	const info = () => invoke(proxy, "get_file_info");
+	expect(await info()).toMatchObject({ id: rootId, path: "" });
+	const first = await trashRoot(page, rootName);
+	await expect(proxy.ping()).rejects.toMatchObject({ code: 403 });
+	await first.getByLabel("恢复", { exact: true }).click();
+	await expect(first).toHaveCount(0);
+	expect(await info()).toMatchObject({ id: rootId, path: "" });
+	const second = await trashRoot(page, rootName);
+	await second.getByLabel("永久删除", { exact: true }).click();
+	await confirmDialog(page, "永久删除");
+	await expect(second).toHaveCount(0);
+	await page.goto("/files");
+	await createFolder(page, rootName);
+	await expect(proxy.listTools()).rejects.toMatchObject({ code: 403 });
+	await expect(
+		proxy.callTool({ name: "list_directory", arguments: {} }),
+	).rejects.toMatchObject({ code: 403 });
+	await page.goto("/settings/mcp");
+	await expect(
+		page.getByRole("listitem").filter({ hasText: writer.name }),
+	).toContainText("原目录永久清除已失效");
 });
