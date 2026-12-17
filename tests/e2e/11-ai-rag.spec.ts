@@ -98,6 +98,8 @@ test.describe
 	.serial("Phase 1 AI 私有文档问答（RAG）全链路验收", () => {
 		let stub: OpenAiStubServer;
 		let fixtures: AiRagFixtureFiles;
+		const fixtureFolderName = `RagFixtures_${RUN_TAG}`;
+		let fixtureFolderId: string;
 		const scopedFolderName = `OrionScope_${RUN_TAG}`;
 		let scopedSessionId = "";
 
@@ -130,7 +132,10 @@ test.describe
 			await page
 				.locator('input[name="embeddingApiKey"]')
 				.fill("e2e-embed-secret");
-			await page.locator('input[name="embeddingModel"]').fill("e2e-embed-1024");
+			// 串行组重试时仍保留上一轮的索引，独立模型名避免相同内容直接复用向量。
+			await page
+				.locator('input[name="embeddingModel"]')
+				.fill(`e2e-embed-1024-${RUN_TAG}`);
 			await page.locator('input[name="embeddingDimensions"]').fill("1024");
 
 			// 实时探活：对话模型与向量化模型（验证延迟与 1024 维）
@@ -167,6 +172,13 @@ test.describe
 			await expect(
 				page.getByRole("heading", { name: "全部文件" }),
 			).toBeVisible();
+
+			// 隔离其他段落和上次重试留下的同名文件，后续菜单操作也只在本轮目录中进行。
+			await createFolder(page, fixtureFolderName);
+			await openFolder(page, fixtureFolderName);
+			const folderId = new URL(page.url()).searchParams.get("folder");
+			if (!folderId) throw new Error("未获取到本轮文档目录 ID");
+			fixtureFolderId = folderId;
 
 			stub.clearRequests();
 			await uploadAndClearQueue(page, [
@@ -214,7 +226,7 @@ test.describe
 			page,
 		}) => {
 			await ensureLoggedIn(page);
-			await page.goto("/files");
+			await page.goto(`/files?folder=${fixtureFolderId}`);
 
 			// 创建带作用域的子文件夹并上传文档
 			await createFolder(page, scopedFolderName);
@@ -222,8 +234,8 @@ test.describe
 			await uploadAndClearQueue(page, fixtures.scopedDocPath);
 			await waitForFileIndexed(page, "orion-plan.md");
 
-			// 回到根目录，通过文件夹操作菜单“在此范围提问”
-			await page.goto("/files");
+			// 回到上级目录，通过文件夹操作菜单“在此范围提问”
+			await page.goto(`/files?folder=${fixtureFolderId}`);
 			await expect(
 				page.getByText(scopedFolderName, { exact: true }),
 			).toBeVisible();
@@ -333,6 +345,14 @@ test.describe
 				timeout: 15_000,
 			});
 			await expect(drawer.getByText(/流式片段1：/)).toBeVisible();
+
+			// 确认关闭按钮随头部操作区排布，不遮挡相邻的历史会话按钮。
+			const close = drawer.getByRole("button", { name: "Close", exact: true });
+			await expect(close).toHaveCSS("position", "static");
+			await drawer.getByLabel("历史会话", { exact: true }).click();
+			await expect(drawer.getByText(scopedFolderName).first()).toBeVisible();
+			await close.click();
+			await expect(drawer).toBeHidden();
 		});
 
 		test("4. 验证短路拒答（不调用对话模型）与模型 [REFUSED] 拒答（不闪烁原始标记）", async ({
@@ -473,7 +493,7 @@ test.describe
 			page,
 		}) => {
 			await ensureLoggedIn(page);
-			await page.goto("/files");
+			await page.goto(`/files?folder=${fixtureFolderId}`);
 
 			// 将绑定作用域的文件夹移入回收站
 			await openContextMenu(page, scopedFolderName);
@@ -540,7 +560,7 @@ test.describe
 			// 获取一个已索引文件的 nodeId，并为其创建公开分享链接
 			const filesList = await rpc<{
 				items: Array<{ id: string; name: string }>;
-			}>(page, "/files/list", { parentId: null });
+			}>(page, "/files/list", { parentId: fixtureFolderId });
 			const mdNode = filesList.items.find((f) => f.name === "deploy-guide.md");
 			expect(mdNode?.id).toBeTruthy();
 

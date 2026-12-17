@@ -153,33 +153,6 @@ describe("Phase 1 AI RAG 前端缺陷回归属性测试", () => {
 		);
 	});
 
-	it("缺陷 4：Drawer.CloseTrigger 绑定 styles.closeTrigger 且显式声明 position: static，避免遮挡头部操作按钮", () => {
-		const drawerTsx = readFileSync(
-			resolve(WEB_SRC_DIR, "components/ai/ai-chat-drawer.tsx"),
-			"utf8",
-		);
-		const drawerCss = readFileSync(
-			resolve(WEB_SRC_DIR, "components/ai/ai-chat-drawer.module.css"),
-			"utf8",
-		);
-
-		const closeTriggers = drawerTsx.match(/<Drawer\.CloseTrigger\b[^>]*>/g);
-		expect(closeTriggers).not.toBeNull();
-		expect(closeTriggers?.length).toBeGreaterThanOrEqual(1);
-		for (const tag of closeTriggers ?? []) {
-			expect(tag).toContain("className={styles.closeTrigger}");
-		}
-
-		const closeTriggerRule = drawerCss.match(
-			/\.closeTrigger\s*\{([^}]*)\}/m,
-		)?.[1];
-		expect(closeTriggerRule).toBeDefined();
-		expect(closeTriggerRule).toMatch(/\bposition\s*:\s*static\s*;/);
-		expect(closeTriggerRule).not.toMatch(
-			/\bposition\s*:\s*(absolute|fixed)\s*;/,
-		);
-	});
-
 	it("缺陷 5：任意 AI 配置变更组合保存后，必同时失效 config、index-status 与 availability 三类缓存", async () => {
 		const configChangeArb = fc.record({
 			enabled: fc.boolean(),
