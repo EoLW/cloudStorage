@@ -16,6 +16,7 @@ import { credentialStatus } from "./credentials";
 import { registerReadTools } from "./read-tools";
 import { createSandbox } from "./sandbox";
 import { registerSearchTools } from "./search-tools";
+import { registerWriteTools } from "./write-tools";
 
 export type McpToolContext = {
 	context: Context & { user: ApiUser };
@@ -30,6 +31,7 @@ export type McpToolRegistrar = (
 const toolRegistrars: readonly McpToolRegistrar[] = [
 	registerReadTools,
 	registerSearchTools,
+	registerWriteTools,
 ];
 
 function unauthorized() {
