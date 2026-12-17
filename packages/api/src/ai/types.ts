@@ -283,6 +283,8 @@ export type AiRetrievalScope = {
 export type AiRetrieveInput = {
 	query: string;
 	scope: AiRetrievalScope;
+	/** 限定检索作用域的上界，每次召回都按当前父子关系求交集。 */
+	withinFolderId?: string;
 	topK?: number;
 	minSimilarity?: number;
 	signal?: AbortSignal;
