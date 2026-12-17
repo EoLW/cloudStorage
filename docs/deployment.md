@@ -20,7 +20,7 @@
 - **PostgreSQL**：已启动且具备可连接的数据库（默认库名 `cloudstorage`），且数据库主机必须已安装 **`pgvector >= 0.7.0`**（`vector` 扩展）与 **`pg_trgm`** 扩展（对齐 [ADR-0012](./adr/0012-single-node-deployment-for-v1.md) 补充要求与 [ADR-0019](./adr/0019-ai-rag-in-postgres-and-isolated-queue.md)）。
   - Ubuntu / Debian（以 PostgreSQL 16 为例）：`sudo apt install postgresql-16-pgvector postgresql-contrib`
   - 升级既有库内旧版扩展：`ALTER EXTENSION vector UPDATE;`
-  - 未启用 AI 功能时保持零外发请求与零常驻向量索引内存。
+  - 未启用 AI 功能时保持零外发请求与零常驻向量索引内存。扩展核验、模型配置和索引重建见 [AI 私有文档问答部署指南](./ai-rag.md)。
 - **Redis** 生产环境必须使用独立实例，配置 `maxmemory-policy noeviction`。BullMQ 队列与执行锁、限流状态和 WebDAV 锁保存在 Redis，上传租约保存在 PostgreSQL。
 - **PM2**：需运维人员预先全局安装（`install` 命令不会自动安装 PM2）
 

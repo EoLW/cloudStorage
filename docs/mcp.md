@@ -114,6 +114,31 @@ url = "https://drive.example.com/mcp"
 bearer_token_env_var = "CLOUDSTORAGE_MCP_TOKEN"
 ```
 
+### dsh（DeepSeek Harness）
+
+本机验证的 dsh `0.2.2-rc.3` 内置 MCP 客户端，可直接连接 Streamable HTTP。以 `web` profile 为例，将下面的 YAML 保存为本机的 `cloudstorage.yml`。把 URL 换成「复制地址」的结果，保留 `!!js` 表达式和其中的反引号。
+
+```yaml
+- insert:
+    - id: mcp-cloudstorage
+      name: "@deepseek-ai/dsh-mcp-client"
+      config:
+        serverName: cloudstorage
+        transport: streamable-http
+        url: https://drive.example.com/mcp
+        headers:
+          Authorization: !!js "`Bearer ${process.env.CLOUDSTORAGE_MCP_TOKEN}`"
+```
+
+在该文件所在目录打开 PowerShell 7.1 或更高版本，输入完整令牌（不含 `Bearer ` 前缀），并在同一终端启动 dsh。只加载可信的补丁，`!!js` 会执行 JavaScript 表达式。
+
+```powershell
+$env:CLOUDSTORAGE_MCP_TOKEN = Read-Host "粘贴 MCP 令牌" -MaskInput
+dsh web --patch ./cloudstorage.yml
+```
+
+`--patch` 仅对本次启动生效。若要每次启动都加载，改将上面的 `- insert:` 整项合并到 `$DSH_HOME/profiles/web/cordis.patch.yml` 的顶层列表（Windows 默认在 `%USERPROFILE%\.dsh\profiles\web\cordis.patch.yml`）。空列表 `[]` 可直接替换。重新提供环境变量后运行 `dsh web`，不要再叠加同一补丁。让客户端调用 `mcp__cloudstorage__list_directory` 核对授权范围。
+
 ### Claude Desktop
 
 [远程自定义连接器](https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp)从 Claude 的云端发起请求。仅在本机或内网可达的地址不能直接用于这种连接。云盘要求每个请求都带 Bearer 令牌，单填 URL 不足以完成鉴权。
@@ -208,7 +233,7 @@ bearer_token_env_var = "CLOUDSTORAGE_MCP_TOKEN"
 
 返回 `hits` 数组，每项包含 `path`、`excerpt`（摘录）、`locator`（定位信息）和 `score`（融合得分）。可用返回的 `path` 调用 `read_file_text` 核对上下文。
 
-**创始人管理员**在「AI 模型」（`/admin/ai`）启用 AI 并配置向量化模型即可，无需配置对话模型。只检索与当前向量化模型及维度匹配的就绪文档索引。AI 未就绪会使检索报错，普通浏览和读写仍可使用。
+**创始人管理员**在「AI 模型」（`/admin/ai`）启用 AI 并配置向量化模型即可，无需配置对话模型。只检索与当前向量化模型及维度匹配的就绪文档索引。AI 未就绪会使检索报错，普通浏览和读写仍可使用。模型探活、数据外发范围和存量文档重建见 [AI 私有文档问答部署与配置](./ai-rag.md)。
 
 ## 受控写入
 
