@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: resolved
 
 # Phase 2：无状态 Streamable HTTP MCP Server、路径沙箱与独立凭据
 
@@ -149,3 +149,5 @@ Phase 2 与 Phase 1 既有 AI 问答能力完全向后兼容。检索单独放�
 ## Comments
 
 - 2026-12-17：经主人确认测试接缝、默认值与按端到端行为纵向拆解为 6 张工单的方案后，按 `/to-spec` 发布。
+- 2026-12-18：工单 01–06 均已完成。合入读取、检索、受控写入和设置页，复核并修复沙箱并发移动、事务审计、目录复制配额、索引恢复、错误脱敏、目录分页和代理问题。本地提取上限按工单 02 固定为 5 MB，后台索引上限保持可调，检索与索引只要求向量化模型，问答仍须两种模型均就绪。
+- 独立空库执行 `bun run verify` 退出 0（6/6 步，825/825 项单测，构建 6/6）。独立全栈执行 `bun run verify:e2e -- 12-mcp-server` 退出 0（Chromium 3/3），实测覆盖原节点生命周期、双入口、读写、语义检索、关闭 AI 后无任务且模型零外发、撤销与审计。详见[工单 06](./issues/06-mcp-e2e-acceptance-and-scope-mapping.md)。
