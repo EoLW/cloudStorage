@@ -1,27 +1,13 @@
 import { addAbortSignal } from "node:stream";
-import {
-	AI_EMBEDDING_COLUMN_DIMENSIONS,
-	aiDocumentChunks,
-	aiDocumentIndexes,
-	and,
-	type Database,
-	type DriveNodeRow,
-	eq,
-	gte,
-	inArray,
-	lt,
-	or,
-	sql,
-} from "@cloudstorage/db";
-import { readAiConfigStored } from "../ai/config";
-import { enqueueNodeIndexJobs } from "../ai/enqueue";
+import type { DriveNodeRow } from "@cloudstorage/db";
 import {
 	AI_DEFAULT_CHUNK_OVERLAP,
+	type AiChunkPage,
 	classifyAiDocumentKind,
-	type ExtractedChunk,
+	createAiModule,
 	extractDocument,
-} from "../ai/extractors";
-import { AI_STALE_INDEXING_TIMEOUT_MS } from "../ai/indexer";
+	paginateChunks,
+} from "../ai";
 import { createObjectModule } from "../objects";
 import type { McpToolContext } from "./handler";
 
@@ -99,56 +85,13 @@ export async function readText(
 	return { text, unit, nextOffset: null };
 }
 
-type Chunk = Pick<ExtractedChunk, "chunkIndex" | "content" | "locator">;
-function chunkPage(source: "index" | "local", rows: Chunk[], limit: number) {
+function chunkPage(source: "index" | "local", page: AiChunkPage) {
 	return {
 		source,
 		unit: "chunk",
-		chunks: rows.slice(0, limit),
-		nextOffset: rows[limit]?.chunkIndex ?? null,
+		...page,
 		overlapHint: `相邻分块可能重叠（默认 ${AI_DEFAULT_CHUNK_OVERLAP} 字符），请保留分块边界。`,
 	};
-}
-
-async function indexedPage(
-	db: Database,
-	id: string,
-	offset: number,
-	limit: number,
-) {
-	const { chunkIndex, content, locator, nodeId } = aiDocumentChunks;
-	// 在同一个快照中读取状态和正文，避免 Worker 替换分块时读到不同版本。
-	const rows = await db
-		.select({
-			status: aiDocumentIndexes.status,
-			error: aiDocumentIndexes.error,
-			chunk: { chunkIndex, content, locator },
-			// 续读到了末尾与没有任何分块的处理不同。
-			hasChunks: sql<boolean>`exists (select 1 from ${aiDocumentChunks} where ${aiDocumentChunks.nodeId}=${aiDocumentIndexes.nodeId})`,
-		})
-		.from(aiDocumentIndexes)
-		.leftJoin(
-			aiDocumentChunks,
-			and(
-				eq(nodeId, aiDocumentIndexes.nodeId),
-				eq(aiDocumentIndexes.status, "ready"),
-				gte(chunkIndex, offset),
-			),
-		)
-		.where(eq(aiDocumentIndexes.nodeId, id))
-		.orderBy(chunkIndex)
-		.limit(limit + 1);
-	const index = rows[0];
-	if (index?.status === "ready" && index.hasChunks) {
-		return chunkPage(
-			"index",
-			rows.flatMap((row) => (row.chunk ? [row.chunk] : [])),
-			limit,
-		);
-	}
-	if (index?.status === "skipped")
-		return { status: "skipped", reason: index.error ?? "文档已跳过索引" };
-	return null;
 }
 
 async function readDocument(
@@ -158,16 +101,38 @@ async function readDocument(
 ) {
 	if (unit && unit !== "chunk") throw new Error("PDF 和 DOCX 请按分块读取");
 	if (limit > 50) throw new Error("每次最多读取 50 个分块");
-	const cached = () => indexedPage(tools.context.db, node.id, offset, limit);
-	const page = await cached();
-	if (page) return page;
-	if (node.size > LOCAL_MB * MB)
-		return (await requestIndex(tools, node)) ?? (await cached()) ?? pending;
+	const { context, sandbox, signal } = tools;
+	const ai = createAiModule({
+		db: context.db,
+		encryptionKey: context.env.STORAGE_ENCRYPTION_KEY,
+		queue: context.queue,
+		now: context.now,
+	});
+	const input = { nodeId: node.id, offset, limit };
+	const indexIfMissing =
+		node.size > LOCAL_MB * MB
+			? {
+					size: node.size,
+					async checkAccess() {
+						await sandbox.resolveId(node.id);
+						signal.throwIfAborted();
+					},
+				}
+			: undefined;
+	const page = await ai.readDocumentPage({ ...input, indexIfMissing });
+	if (page) {
+		if ("chunks" in page) return chunkPage("index", page);
+		if (page.status === "pending")
+			return { ...page, message: "后台正在处理文档索引，请稍后重试" };
+		return page;
+	}
 	return withExtractionPermit(async () => {
 		tools.signal.throwIfAborted();
 		// 排队期间文件可能已被移动、删除或完成索引。
-		const current = await tools.sandbox.resolveId(node.id);
-		return (await cached()) ?? extractLocal(tools, current.node, offset, limit);
+		const current = await sandbox.resolveId(node.id);
+		const cached = await ai.readDocumentPage(input);
+		if (cached) return "chunks" in cached ? chunkPage("index", cached) : cached;
+		return extractLocal(tools, current.node, offset, limit);
 	});
 }
 
@@ -213,62 +178,5 @@ async function extractLocal(
 	if (extraction.status === "failed") throw new Error(extraction.reason);
 	if (extraction.status === "skipped")
 		return { status: "skipped", reason: extraction.reason };
-	const rows = extraction.chunks
-		.slice(offset, offset + limit + 1)
-		.map(({ content, chunkIndex, locator }) => ({
-			content,
-			chunkIndex,
-			locator,
-		}));
-	return chunkPage("local", rows, limit);
-}
-
-const pending = {
-	status: "pending",
-	message: "后台正在处理文档索引，请稍后重试",
-};
-async function requestIndex(tools: McpToolContext, node: DriveNodeRow) {
-	const { db } = tools.context;
-	const config = await readAiConfigStored(db);
-	if (!config?.enabled) throw new Error("文件超过本地提取上限，AI 未启用");
-	const { embedding, retrieval } = config;
-	if (!embedding.model.trim() || !embedding.baseUrl.trim())
-		throw new Error("向量化模型尚未配置");
-	if (embedding.dimensions !== AI_EMBEDDING_COLUMN_DIMENSIONS)
-		throw new Error("向量化模型维度与数据库不符");
-	if (node.size > retrieval.maxFileSizeMb * MB)
-		throw new Error(`文件超过后台索引上限 ${retrieval.maxFileSizeMb} MB`);
-	await tools.sandbox.resolveId(node.id);
-	tools.signal.throwIfAborted();
-	const now = tools.context.now();
-	const { nodeId, status, updatedAt } = aiDocumentIndexes;
-	// 只有将状态改为 pending 的请求才入队，避免覆盖并发产生的 skipped 或就绪分块。
-	const [claimed] = await db
-		.insert(aiDocumentIndexes)
-		.values({ nodeId: node.id, status: "pending", updatedAt: now })
-		.onConflictDoUpdate({
-			target: nodeId,
-			set: { status: "pending", updatedAt: now, error: null },
-			setWhere: or(
-				eq(status, "failed"),
-				and(
-					eq(status, "ready"),
-					sql`not exists (select 1 from ${aiDocumentChunks} where ${aiDocumentChunks.nodeId}=${node.id})`,
-				),
-				and(
-					inArray(status, ["pending", "indexing"]),
-					lt(updatedAt, new Date(now.getTime() - AI_STALE_INDEXING_TIMEOUT_MS)),
-				),
-			),
-		})
-		.returning({ nodeId });
-	if (!claimed) return null;
-	const { failedCount } = await enqueueNodeIndexJobs(
-		db,
-		tools.context.queue,
-		[node.id],
-		{ logPrefix: "[mcp]" },
-	);
-	if (failedCount) throw new Error("后台索引任务入队失败，请重试");
-	return pending;
+	return chunkPage("local", paginateChunks(extraction.chunks, limit, offset));
 }

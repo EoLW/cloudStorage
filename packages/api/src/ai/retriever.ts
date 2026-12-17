@@ -15,10 +15,9 @@ import {
 } from "@cloudstorage/db";
 
 import type { OpenAiCompatibleClient } from "./client";
-import { readAiConfigStored, resolveRetrievalConfig } from "./config";
+import { readReadyRetrievalConfig } from "./config";
 import { AI_ERROR_CODES, AiError } from "./errors";
 import type {
-	AiConfigResolved,
 	AiRetrievalHit,
 	AiRetrievalScope,
 	AiRetrieveInput,
@@ -220,26 +219,6 @@ type CandidateRow = {
 	score: number;
 };
 
-export function assertAiReadyForRetrieval(
-	resolved: Pick<AiConfigResolved, "enabled" | "embedding">,
-): void {
-	if (!resolved.enabled) {
-		throw new AiError(AI_ERROR_CODES.AI_DISABLED, "AI 功能尚未启用");
-	}
-	if (!resolved.embedding.baseUrl.trim() || !resolved.embedding.model.trim()) {
-		throw new AiError(
-			AI_ERROR_CODES.AI_NOT_CONFIGURED,
-			"请先配置向量化模型的接口地址与模型标识",
-		);
-	}
-	if (resolved.embedding.dimensions !== AI_EMBEDDING_COLUMN_DIMENSIONS) {
-		throw new AiError(
-			AI_ERROR_CODES.AI_DIMENSION_MISMATCH,
-			`向量维度配置（${resolved.embedding.dimensions}）与数据库向量列（${AI_EMBEDDING_COLUMN_DIMENSIONS}）不一致`,
-		);
-	}
-}
-
 export function buildScopeFilterCondition(scope: AiRetrievalScope): SQL {
 	if (scope.scopeType === "workspace") {
 		return sql`true`;
@@ -435,9 +414,7 @@ export async function retrieveRelevantChunks(
 		};
 	}
 
-	const stored = await readAiConfigStored(deps.db);
-	const resolved = resolveRetrievalConfig(stored, deps.encryptionKey);
-	assertAiReadyForRetrieval(resolved);
+	const resolved = await readReadyRetrievalConfig(deps);
 
 	const embeddingModel = resolved.embedding.model.trim();
 	const topK = input.topK ?? resolved.retrieval.topK;

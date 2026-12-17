@@ -3,8 +3,11 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { PassThrough } from "node:stream";
-import { AI_CONFIG_SETTING_KEY } from "@cloudstorage/api/ai/config";
-import { registerDocumentExtractor } from "@cloudstorage/api/ai/extractors";
+import {
+	AI_CONFIG_SETTING_KEY,
+	AI_STALE_INDEXING_TIMEOUT_MS,
+	registerDocumentExtractor,
+} from "@cloudstorage/api/ai";
 import { createFileSpace } from "@cloudstorage/api/file-space";
 import { createAuth } from "@cloudstorage/auth";
 import {
@@ -22,7 +25,7 @@ import {
 	storageConnections,
 	user,
 } from "@cloudstorage/db";
-import { sha256Hex } from "@cloudstorage/storage";
+import { encryptSecret, sha256Hex } from "@cloudstorage/storage";
 import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -42,6 +45,7 @@ import {
 } from "../../../tests/e2e/helpers/doc-fixtures";
 import { createApp } from "../src/app";
 import type { Services } from "../src/services";
+import { handleWorkerJob } from "../src/worker";
 import {
 	createMemoryQueuePort,
 	createMemoryStorageService,
@@ -288,9 +292,11 @@ it("纯文本、Markdown 与代码按 Unicode 字符或行续读，保留换行�
 async function configure(
 	embedding: Record<string, unknown> = {},
 	enabled = true,
+	chat: Record<string, unknown> = {},
 ) {
 	const value = {
 		enabled,
+		chat,
 		embedding: {
 			model: "current",
 			baseUrl: "https://model.invalid",
@@ -521,6 +527,104 @@ it("超过 5 MB 不现场解析，AI 关闭、模型缺失、维度不符和超�
 		access.mockRestore();
 	}
 });
+
+it("向量化密钥失效时拒绝大文档索引，不抢占状态，修复后可立即入队", async () => {
+	const pdf = await file("invalid-key.pdf", Buffer.alloc(5 * MB + 1));
+	await configure({ apiKeyEncrypted: encryptSecret("test", "old-key") });
+	expect(await read(pdf.name)).toMatchObject({
+		isError: true,
+		content: [{ text: expect.stringContaining("向量化模型") }],
+	});
+	expect(queue.jobs).toEqual([]);
+	expect(
+		await db
+			.select()
+			.from(aiDocumentIndexes)
+			.where(eq(aiDocumentIndexes.nodeId, pdf.id)),
+	).toEqual([]);
+	await configure();
+	expect(await read(pdf.name)).toMatchObject({
+		structuredContent: { status: "pending" },
+	});
+	expect(queue.jobs).toHaveLength(1);
+});
+
+it("对话密钥失效时大文档仍能入队，Worker 仅调用向量化模型，随后直接回读索引", async () => {
+	const pdf = buildMultiPagePdfBuffer([["WorkerIndex"]]);
+	const node = await file(
+		"worker.pdf",
+		Buffer.concat([pdf, Buffer.alloc(5 * MB + 1 - pdf.length, 32)]),
+	);
+	await configure(
+		{
+			apiKeyEncrypted: encryptSecret(
+				"embedding-key",
+				env.STORAGE_ENCRYPTION_KEY,
+			),
+		},
+		true,
+		{ apiKeyEncrypted: "invalid" },
+	);
+	expect(await read(node.name)).toMatchObject({
+		structuredContent: { status: "pending" },
+	});
+	const [job] = queue.jobs;
+	if (!job) throw new Error("缺少索引任务");
+	expect(job).toMatchObject({ name: "ai.index", payload: { nodeId: node.id } });
+	const workerFetch = vi.fn(
+		async (_url: string | URL | Request, _init?: RequestInit) =>
+			Response.json({
+				model: "current",
+				data: [
+					{
+						index: 0,
+						embedding: Array(AI_EMBEDDING_COLUMN_DIMENSIONS).fill(1),
+					},
+				],
+			}),
+	);
+	await handleWorkerJob(
+		{ ...deps, aiFetch: workerFetch },
+		{ name: job.name, data: job.payload },
+	);
+	expect(workerFetch).toHaveBeenCalledTimes(1);
+	const [url, init] = workerFetch.mock.calls[0] ?? [];
+	expect(String(url)).toMatch(/\/embeddings$/);
+	expect(new Headers(init?.headers).get("authorization")).toBe(
+		"Bearer embedding-key",
+	);
+	expect(await read(node.name)).toMatchObject({
+		structuredContent: {
+			source: "index",
+			chunks: [
+				{ content: "WorkerIndex", locator: { kind: "pdf", pageStart: 1 } },
+			],
+			nextOffset: null,
+		},
+	});
+	expect(queue.jobs).toHaveLength(1);
+});
+
+it.each(["pending", "indexing"] as const)(
+	"大文档 %s 未超时不重复入队，超时后并发续读仅补投一次",
+	async (status) => {
+		const node = await file("stale.pdf", Buffer.alloc(5 * MB + 1));
+		await configure();
+		await db.insert(aiDocumentIndexes).values({ nodeId: node.id, status });
+		const pending = { structuredContent: { status: "pending" } };
+		expect(await read(node.name)).toMatchObject(pending);
+		expect(queue.jobs).toEqual([]);
+		await db
+			.update(aiDocumentIndexes)
+			.set({
+				updatedAt: new Date(Date.now() - AI_STALE_INDEXING_TIMEOUT_MS - 1000),
+			})
+			.where(eq(aiDocumentIndexes.nodeId, node.id));
+		for (const result of await Promise.all([read(node.name), read(node.name)]))
+			expect(result).toMatchObject(pending);
+		expect(queue.jobs).toHaveLength(1);
+	},
+);
 
 it("仅配置向量化模型时，5 MB 多一字节及后台上限等值按节点去重投递，失败可重试", async () => {
 	const pdf = await file("large.pdf", Buffer.alloc(5 * MB + 1));

@@ -13,13 +13,19 @@ import {
 	isNull,
 	lt,
 	ne,
+	or,
+	sql,
 } from "@cloudstorage/db";
 import { sha256Hex } from "@cloudstorage/storage";
 
 import type { QueuePort, StorageService } from "../context";
 import { createObjectModule, isObjectError } from "../objects";
 import type { OpenAiCompatibleClient } from "./client";
-import { readAiConfigStored, resolveAiConfig } from "./config";
+import {
+	DEFAULT_AI_CONFIG_STORED,
+	readAiConfigStored,
+	readReadyRetrievalConfig,
+} from "./config";
 import { enqueueNodeIndexJobs, markNodesPendingIndex } from "./enqueue";
 import { AI_ERROR_CODES, AiError, isAiError } from "./errors";
 import {
@@ -30,7 +36,6 @@ import {
 	isAiIndexEligibleNode,
 } from "./extractors";
 import type {
-	AiConfigResolved,
 	AiIndexNodeResult,
 	AiIndexRecentIssue,
 	AiIndexStatusOverview,
@@ -292,39 +297,93 @@ async function tryReuseCrossNodeChunks(
 	return { reused: false };
 }
 
-function assertAiReadyForIndexing(
-	deps: AiIndexerDeps,
-	resolved: AiConfigResolved,
-): void {
-	if (!resolved.enabled) {
-		throw new AiError(AI_ERROR_CODES.AI_DISABLED, "AI 文档问答功能尚未启用");
-	}
-	if (!resolved.embedding.baseUrl.trim() || !resolved.embedding.model.trim()) {
-		throw new AiError(
-			AI_ERROR_CODES.AI_NOT_CONFIGURED,
-			"请先完成向量化模型配置后再执行索引",
-		);
-	}
-	if (resolved.embedding.dimensions !== AI_EMBEDDING_COLUMN_DIMENSIONS) {
-		throw new AiError(
-			AI_ERROR_CODES.AI_DIMENSION_MISMATCH,
-			`向量维度配置（${resolved.embedding.dimensions}）与数据库向量列（${AI_EMBEDDING_COLUMN_DIMENSIONS}）不一致`,
-		);
-	}
-	if (!deps.queue) {
+type IndexQueueDeps = Pick<
+	AiIndexerDeps,
+	"db" | "encryptionKey" | "queue" | "now"
+>;
+
+function requireIndexQueue({ queue }: IndexQueueDeps) {
+	if (!queue) {
 		throw new AiError(
 			AI_ERROR_CODES.BAD_REQUEST,
 			"后台任务队列不可用，无法提交索引任务",
 		);
 	}
+	return queue;
+}
+
+function staleBefore(now: Date) {
+	return new Date(now.getTime() - AI_STALE_INDEXING_TIMEOUT_MS);
+}
+
+// Worker 启动回收和执行任务时，配置未就绪应静默退出，数据库异常仍交给队列处理。
+async function readWorkerConfig(deps: IndexQueueDeps) {
+	try {
+		return await readReadyRetrievalConfig(deps);
+	} catch (error) {
+		if (isAiError(error)) return null;
+		throw error;
+	}
+}
+
+export type IndexIfMissing = {
+	size: number;
+	checkAccess: () => Promise<void>;
+};
+
+export async function requestDocumentIndex(
+	deps: IndexQueueDeps,
+	nodeId: string,
+	{ size, checkAccess }: IndexIfMissing,
+) {
+	const { retrieval } = await readReadyRetrievalConfig(deps);
+	const queue = requireIndexQueue(deps);
+	if (size > retrieval.maxFileSizeMb * 1024 * 1024) {
+		throw new AiError(
+			AI_ERROR_CODES.BAD_REQUEST,
+			`文件超过后台索引上限 ${retrieval.maxFileSizeMb} MB`,
+		);
+	}
+
+	await checkAccess();
+	const now = deps.now();
+	const { status, updatedAt } = aiDocumentIndexes;
+	// 仅抢占失败、缺失分块或已超时的记录，保留并发写入的就绪分块和跳过原因。
+	const [claimed] = await deps.db
+		.insert(aiDocumentIndexes)
+		.values({ nodeId, status: "pending", updatedAt: now })
+		.onConflictDoUpdate({
+			target: aiDocumentIndexes.nodeId,
+			set: { status: "pending", updatedAt: now, error: null },
+			setWhere: or(
+				eq(status, "failed"),
+				and(
+					eq(status, "ready"),
+					sql`not exists (select 1 from ${aiDocumentChunks} where ${aiDocumentChunks.nodeId}=${nodeId})`,
+				),
+				and(
+					inArray(status, ["pending", "indexing"]),
+					lt(updatedAt, staleBefore(now)),
+				),
+			),
+		})
+		.returning({ nodeId: aiDocumentIndexes.nodeId });
+	if (!claimed) return false;
+	const { failedCount } = await enqueueNodeIndexJobs(deps.db, queue, [nodeId]);
+	if (failedCount)
+		throw new AiError(
+			AI_ERROR_CODES.BAD_REQUEST,
+			"后台索引任务入队失败，请重试",
+		);
+	return true;
 }
 
 export async function recoverStaleAiIndexingRecords(
-	deps: Pick<AiIndexerDeps, "db" | "queue" | "now">,
+	deps: IndexQueueDeps,
 	options?: { requeue?: boolean; nodeId?: string },
 ): Promise<AiRecoverStaleIndexingResult> {
 	const currentTime = deps.now();
-	const cutoff = new Date(currentTime.getTime() - AI_STALE_INDEXING_TIMEOUT_MS);
+	const cutoff = staleBefore(currentTime);
 
 	const conditions = [
 		eq(aiDocumentIndexes.status, "indexing"),
@@ -334,30 +393,22 @@ export async function recoverStaleAiIndexingRecords(
 		conditions.push(eq(aiDocumentIndexes.nodeId, options.nodeId));
 	}
 
-	const staleRows = await deps.db
-		.select({ nodeId: aiDocumentIndexes.nodeId })
-		.from(aiDocumentIndexes)
-		.where(and(...conditions));
-
-	if (staleRows.length === 0) {
+	const queue = options?.requeue === false ? undefined : deps.queue;
+	if (queue && !(await readWorkerConfig(deps))) {
 		return { recoveredNodeIds: [] };
 	}
 
-	const staleIds = staleRows.map((row) => row.nodeId);
-	await deps.db
+	const recovered = await deps.db
 		.update(aiDocumentIndexes)
 		.set({
 			status: "pending",
 			error: "索引任务执行超时，已自动回收等待重试",
 			updatedAt: currentTime,
 		})
-		.where(
-			and(
-				inArray(aiDocumentIndexes.nodeId, staleIds),
-				eq(aiDocumentIndexes.status, "indexing"),
-				lt(aiDocumentIndexes.updatedAt, cutoff),
-			),
-		);
+		.where(and(...conditions))
+		.returning({ nodeId: aiDocumentIndexes.nodeId });
+	if (!recovered.length) return { recoveredNodeIds: [] };
+	const staleIds = recovered.map((row) => row.nodeId);
 
 	const activeNodes = await deps.db
 		.select({ id: driveNodes.id })
@@ -371,13 +422,10 @@ export async function recoverStaleAiIndexingRecords(
 		);
 	const recoveredNodeIds = activeNodes.map((row) => row.id);
 
-	if (options?.requeue !== false && deps.queue && recoveredNodeIds.length > 0) {
-		const config = await readAiConfigStored(deps.db);
-		if (config?.enabled && config.embedding.model.trim()) {
-			await enqueueNodeIndexJobs(deps.db, deps.queue, recoveredNodeIds, {
-				logPrefix: "[ai-recovery]",
-			});
-		}
+	if (queue && recoveredNodeIds.length > 0) {
+		await enqueueNodeIndexJobs(deps.db, queue, recoveredNodeIds, {
+			logPrefix: "[ai-recovery]",
+		});
 	}
 
 	return { recoveredNodeIds };
@@ -392,22 +440,12 @@ export async function indexDocumentNode(
 		return { status: "aborted", reason: "missing_node_id" };
 	}
 
-	const stored = await readAiConfigStored(deps.db);
-	const resolved = resolveAiConfig(stored, deps.encryptionKey);
+	const resolved = await readWorkerConfig(deps);
+	if (!resolved) return { status: "aborted", reason: "ai_disabled" };
 	const embeddingModel = resolved.embedding.model.trim();
 	const embeddingBaseUrl = resolved.embedding.baseUrl.trim();
 
-	// 止损 1：AI 未启用或未完成向量模型配置时静默退出，绝不外发正文
-	if (
-		!resolved.enabled ||
-		!embeddingBaseUrl ||
-		!embeddingModel ||
-		resolved.embedding.dimensions !== AI_EMBEDDING_COLUMN_DIMENSIONS
-	) {
-		return { status: "aborted", reason: "ai_disabled" };
-	}
-
-	// 止损 2：目标节点不存在、已进入回收站或非文件节点时静默退出
+	// 目标节点不存在、已进入回收站或非文件节点时静默退出。
 	const [node] = await deps.db
 		.select()
 		.from(driveNodes)
@@ -725,12 +763,12 @@ export async function indexDocumentNode(
 }
 
 export async function getAiIndexStatusOverview(
-	deps: Pick<AiIndexerDeps, "db" | "encryptionKey">,
+	deps: Pick<AiIndexerDeps, "db">,
 	input?: { nodeIds?: string[] },
 ): Promise<AiIndexStatusOverview> {
-	const stored = await readAiConfigStored(deps.db);
-	const resolved = resolveAiConfig(stored, deps.encryptionKey);
-	const currentModel = resolved.embedding.model.trim();
+	const config =
+		(await readAiConfigStored(deps.db)) ?? DEFAULT_AI_CONFIG_STORED;
+	const currentModel = config.embedding.model.trim();
 
 	const rows = await deps.db
 		.select({
@@ -838,9 +876,9 @@ export async function getAiIndexStatusOverview(
 
 	return {
 		summary: {
-			enabled: resolved.enabled,
+			enabled: config.enabled,
 			embeddingModel: currentModel,
-			embeddingDimensions: resolved.embedding.dimensions,
+			embeddingDimensions: config.embedding.dimensions,
 			totalEligibleFiles,
 			ready,
 			pending,
@@ -861,9 +899,8 @@ export async function triggerSingleNodeIndex(
 	deps: AiIndexerDeps,
 	input: { nodeId: string; force?: boolean },
 ): Promise<AiTriggerNodeIndexResult> {
-	const stored = await readAiConfigStored(deps.db);
-	const resolved = resolveAiConfig(stored, deps.encryptionKey);
-	assertAiReadyForIndexing(deps, resolved);
+	const resolved = await readReadyRetrievalConfig(deps);
+	const queue = requireIndexQueue(deps);
 
 	const [node] = await deps.db
 		.select()
@@ -912,14 +949,6 @@ export async function triggerSingleNodeIndex(
 		}
 	}
 
-	const queue = deps.queue;
-	if (!queue) {
-		throw new AiError(
-			AI_ERROR_CODES.BAD_REQUEST,
-			"后台任务队列不可用，无法提交索引任务",
-		);
-	}
-
 	await markNodesPendingIndex(deps.db, [node.id], deps.now());
 	const { queuedCount, failedCount } = await enqueueNodeIndexJobs(
 		deps.db,
@@ -942,17 +971,8 @@ export async function rebuildWorkspaceIndexes(
 	deps: AiIndexerDeps,
 	input: { force?: boolean } = {},
 ): Promise<AiRebuildWorkspaceResult> {
-	const stored = await readAiConfigStored(deps.db);
-	const resolved = resolveAiConfig(stored, deps.encryptionKey);
-	assertAiReadyForIndexing(deps, resolved);
-
-	const queue = deps.queue;
-	if (!queue) {
-		throw new AiError(
-			AI_ERROR_CODES.BAD_REQUEST,
-			"后台任务队列不可用，无法提交索引任务",
-		);
-	}
+	const resolved = await readReadyRetrievalConfig(deps);
+	const queue = requireIndexQueue(deps);
 
 	const recovered = await recoverStaleAiIndexingRecords(deps, {
 		requeue: false,

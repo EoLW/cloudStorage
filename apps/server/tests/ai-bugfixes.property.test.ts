@@ -63,6 +63,7 @@ function makeQueryBuilder<T>(rows: T[]) {
 		innerJoin: () => builder,
 		leftJoin: () => builder,
 		where: () => builder,
+		returning: () => builder,
 		orderBy: () => builder,
 		limit: () => builder,
 	});
@@ -105,7 +106,7 @@ function createIndexerStubDb(options: {
 		}),
 		update: () => ({
 			set: () => ({
-				where: async () => [],
+				where: () => makeQueryBuilder([]),
 			}),
 		}),
 	};

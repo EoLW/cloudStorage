@@ -21,12 +21,13 @@ import {
 
 import type { OpenAiCompatibleClient } from "./client";
 import {
+	assertEmbeddingReady,
 	readAiConfigStored,
 	resolveAiConfig,
 	toPublicAiConfig,
 } from "./config";
 import { AI_ERROR_CODES, AiError, isAiError } from "./errors";
-import { assertAiReadyForRetrieval, retrieveRelevantChunks } from "./retriever";
+import { retrieveRelevantChunks } from "./retriever";
 import type {
 	AiChatAvailability,
 	AiChatMessage,
@@ -683,7 +684,7 @@ export async function startAiChatStream(
 
 	const stored = await readAiConfigStored(deps.db);
 	const resolved = resolveAiConfig(stored, deps.encryptionKey);
-	assertAiReadyForRetrieval(resolved);
+	assertEmbeddingReady(resolved);
 	if (!resolved.chat.baseUrl.trim() || !resolved.chat.model.trim()) {
 		throw new AiError(
 			AI_ERROR_CODES.AI_NOT_CONFIGURED,

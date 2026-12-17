@@ -15,6 +15,11 @@ import {
 	saveAiConfig,
 	toPublicAiConfig,
 } from "./config";
+import {
+	type AiDocumentPage,
+	type AiDocumentPageInput,
+	readDocumentPage,
+} from "./document-page";
 import { AI_ERROR_CODES, AiError, isAiError } from "./errors";
 import {
 	getAiIndexStatusOverview,
@@ -74,6 +79,12 @@ export {
 	DEFAULT_AI_CONFIG_STORED,
 	MASKED_API_KEY,
 } from "./config";
+export {
+	type AiChunkPage,
+	type AiDocumentPage,
+	type AiDocumentPageInput,
+	paginateChunks,
+} from "./document-page";
 export {
 	type AiIndexableNodeCandidate,
 	enqueueAiIndexForNodes,
@@ -168,6 +179,7 @@ export type AiModule = {
 		request: AiChatCompletionRequest,
 	): AsyncGenerator<AiChatStreamEvent, void, unknown>;
 	createEmbeddings(request: AiEmbeddingsRequest): Promise<AiEmbeddingsResponse>;
+	readDocumentPage(input: AiDocumentPageInput): Promise<AiDocumentPage | null>;
 	indexNode(input: {
 		nodeId: string;
 		force?: boolean;
@@ -218,6 +230,8 @@ export function createAiModule(deps: AiModuleDeps): AiModule {
 		fetch: deps.fetch,
 		sleep: deps.sleep,
 	});
+
+	const indexer = { ...deps, client, now };
 
 	async function getResolvedConfig(): Promise<AiConfigResolved> {
 		const stored = await readAiConfigStored(deps.db);
@@ -392,59 +406,13 @@ export function createAiModule(deps: AiModuleDeps): AiModule {
 		chatCompletion: (request) => client.chatCompletion(request),
 		chatCompletionStream: (request) => client.chatCompletionStream(request),
 		createEmbeddings: (request) => client.createEmbeddings(request),
-		indexNode: (input) =>
-			indexDocumentNode(
-				{
-					db: deps.db,
-					encryptionKey: deps.encryptionKey,
-					client,
-					storage: deps.storage,
-					queue: deps.queue,
-					now,
-				},
-				input,
-			),
+		readDocumentPage: (input) => readDocumentPage(indexer, input),
+		indexNode: (input) => indexDocumentNode(indexer, input),
 		recoverStaleIndexing: (options) =>
-			recoverStaleAiIndexingRecords(
-				{
-					db: deps.db,
-					queue: deps.queue,
-					now,
-				},
-				options,
-			),
-		getIndexStatus: (input) =>
-			getAiIndexStatusOverview(
-				{
-					db: deps.db,
-					encryptionKey: deps.encryptionKey,
-				},
-				input,
-			),
-		triggerNodeIndex: (input) =>
-			triggerSingleNodeIndex(
-				{
-					db: deps.db,
-					encryptionKey: deps.encryptionKey,
-					client,
-					storage: deps.storage,
-					queue: deps.queue,
-					now,
-				},
-				input,
-			),
-		rebuildWorkspace: (input) =>
-			rebuildWorkspaceIndexes(
-				{
-					db: deps.db,
-					encryptionKey: deps.encryptionKey,
-					client,
-					storage: deps.storage,
-					queue: deps.queue,
-					now,
-				},
-				input,
-			),
+			recoverStaleAiIndexingRecords(indexer, options),
+		getIndexStatus: (input) => getAiIndexStatusOverview(indexer, input),
+		triggerNodeIndex: (input) => triggerSingleNodeIndex(indexer, input),
+		rebuildWorkspace: (input) => rebuildWorkspaceIndexes(indexer, input),
 		retrieve: (input) =>
 			retrieveRelevantChunks(
 				{
