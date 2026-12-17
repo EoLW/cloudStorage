@@ -18,6 +18,10 @@ import {
 	aiDrawerCoordinatorReducer,
 	INITIAL_AI_DRAWER_STATE,
 } from "@/lib/ai-drawer-state";
+import {
+	INITIAL_AI_CHAT_STAGE_MESSAGE,
+	refreshAiSessionAfterStream,
+} from "@/lib/ai-session-refresh";
 import { aiChatStreamUrl, api, errorMessage } from "@/lib/api";
 import type {
 	AiChatAvailability,
@@ -176,7 +180,7 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 				sessionId: targetSessionId,
 				userQuestion: question,
 				stage: null,
-				stageMessage: "正在准备问答",
+				stageMessage: INITIAL_AI_CHAT_STAGE_MESSAGE,
 				content: "",
 				citations: [],
 				aborted: false,
@@ -330,17 +334,9 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 
 				if (resolvedSessionId) {
 					const sid = resolvedSessionId;
-					await queryClient.cancelQueries({
-						queryKey: ["ai", "session", sid],
-					});
-					await Promise.all([
-						queryClient.invalidateQueries({ queryKey: ["ai", "sessions"] }),
-						queryClient.fetchQuery({
-							queryKey: ["ai", "session", sid],
-							queryFn: () => api.ai.getSession({ sessionId: sid }),
-							staleTime: 0,
-						}),
-					]);
+					await refreshAiSessionAfterStream(queryClient, sid, (sessionId) =>
+						api.ai.getSession({ sessionId }),
+					);
 				}
 
 				if (finishedWithDone) {
@@ -366,14 +362,11 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 					const sid = streamingSessionIdRef.current;
 					if (sid) {
 						await new Promise((resolve) => setTimeout(resolve, 250));
-						const [, refreshed] = await Promise.all([
-							queryClient.invalidateQueries({ queryKey: ["ai", "sessions"] }),
-							queryClient.fetchQuery({
-								queryKey: ["ai", "session", sid],
-								queryFn: () => api.ai.getSession({ sessionId: sid }),
-								staleTime: 0,
-							}),
-						]);
+						const refreshed = await refreshAiSessionAfterStream(
+							queryClient,
+							sid,
+							(sessionId) => api.ai.getSession({ sessionId }),
+						);
 						if (!hasPartialText) {
 							setStreamState(null);
 						} else {

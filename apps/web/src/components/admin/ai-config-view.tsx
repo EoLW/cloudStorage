@@ -15,11 +15,12 @@ import { PlugZap, RefreshCw, RotateCcw, Save, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
+import { invalidateAiConfigCaches } from "@/lib/ai-config-cache";
 import { api, errorMessage } from "@/lib/api";
 
 import styles from "./ai-config-view.module.css";
 
-const LOCKED_EMBEDDING_DIMENSION = 1536;
+const LOCKED_EMBEDDING_DIMENSION = 1024;
 
 type ProbeResultState = {
 	ok: boolean;
@@ -52,7 +53,7 @@ export function AiConfigView() {
 	const [embeddingBaseUrl, setEmbeddingBaseUrl] = useState("");
 	const [embeddingApiKey, setEmbeddingApiKey] = useState("");
 	const [embeddingModel, setEmbeddingModel] = useState("");
-	const [embeddingDimensions, setEmbeddingDimensions] = useState("1536");
+	const [embeddingDimensions, setEmbeddingDimensions] = useState("1024");
 	const [embeddingTimeoutMs, setEmbeddingTimeoutMs] = useState("30000");
 
 	const [topK, setTopK] = useState("8");
@@ -128,7 +129,9 @@ export function AiConfigView() {
 					baseUrl: embeddingBaseUrl.trim(),
 					apiKey: embeddingApiKey.trim() || undefined,
 					model: embeddingModel.trim(),
-					dimensions: Math.round(parseNumberInput(embeddingDimensions, 1536)),
+					dimensions: Math.round(
+						parseNumberInput(embeddingDimensions, LOCKED_EMBEDDING_DIMENSION),
+					),
 					timeoutMs: Math.round(parseNumberInput(embeddingTimeoutMs, 30_000)),
 				},
 				retrieval: {
@@ -143,11 +146,7 @@ export function AiConfigView() {
 				setRebuildHint("向量化模型已变更，现有文档索引将不再参与检索。");
 			}
 			toast.success("AI 模型配置已保存");
-			await Promise.all([
-				queryClient.invalidateQueries({ queryKey: ["ai", "config"] }),
-				queryClient.invalidateQueries({ queryKey: ["ai", "index-status"] }),
-				queryClient.invalidateQueries({ queryKey: ["ai", "availability"] }),
-			]);
+			await invalidateAiConfigCaches(queryClient);
 		} catch (error) {
 			setSaveError(errorMessage(error));
 		} finally {
@@ -193,7 +192,9 @@ export function AiConfigView() {
 					baseUrl: embeddingBaseUrl.trim(),
 					apiKey: embeddingApiKey.trim() || undefined,
 					model: embeddingModel.trim(),
-					dimensions: Math.round(parseNumberInput(embeddingDimensions, 1536)),
+					dimensions: Math.round(
+						parseNumberInput(embeddingDimensions, LOCKED_EMBEDDING_DIMENSION),
+					),
 					timeoutMs: Math.round(parseNumberInput(embeddingTimeoutMs, 30_000)),
 				},
 			});

@@ -422,6 +422,76 @@ function aiChatPreFlightErrorResponse(
 	}
 }
 
+export const AI_CHAT_SSE_GENERIC_ERROR_MESSAGE =
+	"问答服务暂时不可用，请稍后重试";
+
+export interface AiChatSsePumpOptions {
+	events: AsyncIterable<AiChatSseEvent>;
+	streamAbort: AbortController;
+	enqueue: (chunk: Uint8Array) => void;
+	close: () => void;
+	isClosed: () => boolean;
+	markClosed: () => void;
+	onCleanup?: () => void;
+}
+
+/**
+ * 将问答事件流编码并写入 SSE 输出；写入失败（如客户端断连）时立即中止上游，
+ * 非 AiError 未知异常统一脱敏，避免泄露底层错误细节。
+ */
+export async function pumpAiChatSseEvents(
+	options: AiChatSsePumpOptions,
+): Promise<void> {
+	const encoder = new TextEncoder();
+	try {
+		for await (const event of options.events) {
+			if (options.isClosed() || options.streamAbort.signal.aborted) {
+				break;
+			}
+			try {
+				options.enqueue(encoder.encode(formatSseEventFrame(event)));
+			} catch {
+				options.markClosed();
+				options.streamAbort.abort(new Error("stream_closed"));
+				break;
+			}
+		}
+	} catch (error) {
+		if (!options.isClosed() && !options.streamAbort.signal.aborted) {
+			const isKnownAiError = isAiError(error);
+			if (!isKnownAiError) {
+				console.error("[ai-chat-sse] 流式响应推送发生未知异常", error);
+			}
+			const code = isKnownAiError ? error.code : "INTERNAL_SERVER_ERROR";
+			const message =
+				isKnownAiError && error.message
+					? error.message
+					: AI_CHAT_SSE_GENERIC_ERROR_MESSAGE;
+			try {
+				options.enqueue(
+					encoder.encode(
+						formatSseEventFrame({
+							type: "error",
+							code,
+							message,
+						}),
+					),
+				);
+			} catch {
+				// 流已关闭时忽略
+			}
+		}
+	} finally {
+		options.markClosed();
+		options.onCleanup?.();
+		try {
+			options.close();
+		} catch {
+			// 已关闭或已取消时忽略
+		}
+	}
+}
+
 export function registerDataPlane(app: Hono, deps: Services): void {
 	app.post("/data/ai/chat/stream", async (c) => {
 		const auth = await adminContext(deps, c);
@@ -505,61 +575,23 @@ export function registerDataPlane(app: Hono, deps: Services): void {
 					heartbeatTimer.unref?.();
 				}
 
-				pumpPromise = (async () => {
-					try {
-						for await (const event of chatTurn.events) {
-							if (streamClosed || streamAbort.signal.aborted) {
-								break;
-							}
-							try {
-								controller.enqueue(encoder.encode(formatSseEventFrame(event)));
-							} catch {
-								streamClosed = true;
-								streamAbort.abort(new Error("stream_closed"));
-								break;
-							}
-						}
-					} catch (error) {
-						if (!streamClosed && !streamAbort.signal.aborted) {
-							const isKnownAiError = isAiError(error);
-							if (!isKnownAiError) {
-								console.error("[ai-chat-sse] 流式响应推送发生未知异常", error);
-							}
-							const code = isKnownAiError
-								? error.code
-								: "INTERNAL_SERVER_ERROR";
-							const message =
-								isKnownAiError && error.message
-									? error.message
-									: "问答服务暂时不可用，请稍后重试";
-							try {
-								controller.enqueue(
-									encoder.encode(
-										formatSseEventFrame({
-											type: "error",
-											code,
-											message,
-										}),
-									),
-								);
-							} catch {
-								// 流已关闭时忽略
-							}
-						}
-					} finally {
+				pumpPromise = pumpAiChatSseEvents({
+					events: chatTurn.events,
+					streamAbort,
+					enqueue: (chunk) => controller.enqueue(chunk),
+					close: () => controller.close(),
+					isClosed: () => streamClosed,
+					markClosed: () => {
 						streamClosed = true;
+					},
+					onCleanup: () => {
 						if (heartbeatTimer !== undefined) {
 							clearInterval(heartbeatTimer);
 							heartbeatTimer = undefined;
 						}
 						rawSignal?.removeEventListener("abort", onRawAbort);
-						try {
-							controller.close();
-						} catch {
-							// 已关闭或已取消时忽略
-						}
-					}
-				})();
+					},
+				});
 			},
 			async cancel() {
 				streamClosed = true;
