@@ -7,7 +7,7 @@
 | PM2 进程名            | 入口文件                              | 默认端口                  | 职责                                                                                                                     |
 | --------------------- | ------------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `cloudstorage-web`    | `apps/web/scripts/run-next.mjs start` | `WEB_PORT`（默认 `3001`） | Next.js 管理中心、公开分享页、内置 `/api/*` 兜底转发                                                                     |
-| `cloudstorage-server` | `apps/server/dist/index.mjs`          | `PORT`（默认 `3000`）     | Hono HTTP 服务：`/rpc/*`、`/data/*`、`/webdav/*`、`/health`、`/api-reference`                                            |
+| `cloudstorage-server` | `apps/server/dist/index.mjs`          | `PORT`（默认 `3000`）     | Hono HTTP 服务：`/rpc/*`、`/data/*`、`/webdav/*`、`/mcp`、`/health`、`/api-reference`                                    |
 | `cloudstorage-worker` | `apps/server/dist/worker.mjs`         | 无监听端口                | BullMQ 双队列后台任务：主队列（邮件验证码、缩略图、ZIP 打包/解压、同步任务、清理）与独立低并发 AI 队列 `cloudstorage-ai` |
 
 > 三个进程均为单实例 `fork` 模式（`instances: 1`）。本地 **存储连接** 读写的是**服务端所在主机**的磁盘（默认 `<项目根目录>/storage` 或服务端 `.env` 中的 `STORAGE_ROOT`，而非访问云盘的客户端电脑本地磁盘），因此不进行多节点横向扩展或 PM2 `cluster` 多实例部署。
@@ -255,6 +255,8 @@ server {
     }
 }
 ```
+
+配置好代理后，按 [MCP 配置与使用](./mcp.md) 签发凭据、连接客户端并验证访问范围。
 
 ### WebDAV 接入地址与 `Destination` 头说明
 
