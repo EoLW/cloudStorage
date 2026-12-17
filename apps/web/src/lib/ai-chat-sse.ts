@@ -123,7 +123,13 @@ export function createSseEventParser(): SseEventParser {
 export async function consumeSseStream(
 	body: ReadableStream<Uint8Array>,
 	onEvent: (event: AiChatSseEvent) => void,
+	requireTerminal = false,
 ): Promise<void> {
+	let terminal = false;
+	function emit(event: AiChatSseEvent) {
+		if (event.type === "done" || event.type === "error") terminal = true;
+		onEvent(event);
+	}
 	const reader = body.getReader();
 	const decoder = new TextDecoder("utf-8");
 	const parser = createSseEventParser();
@@ -137,19 +143,20 @@ export async function consumeSseStream(
 			if (value && value.byteLength > 0) {
 				const text = decoder.decode(value, { stream: true });
 				for (const event of parser.push(text)) {
-					onEvent(event);
+					emit(event);
 				}
 			}
 		}
 		const tail = decoder.decode();
 		if (tail) {
 			for (const event of parser.push(tail)) {
-				onEvent(event);
+				emit(event);
 			}
 		}
 		for (const event of parser.flush()) {
-			onEvent(event);
+			emit(event);
 		}
+		if (requireTerminal && !terminal) throw new Error("连接已中断");
 	} finally {
 		reader.releaseLock();
 	}

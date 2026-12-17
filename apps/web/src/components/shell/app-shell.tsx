@@ -25,7 +25,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
 import { AiChatDrawer } from "@/components/ai/ai-chat-drawer";
-import { useAiChat } from "@/components/ai/ai-chat-provider";
+import { useAiControls } from "@/components/ai/ai-chat-provider";
 import { useSession } from "@/components/session-provider";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { useUploads } from "@/components/upload/upload-provider";
@@ -149,7 +149,8 @@ function Topbar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
 	const router = useRouter();
 	const [query, setQuery] = useState("");
 	const { openDialog } = useUploads();
-	const { aiDrawerOpen, isStreaming, toggleAiDrawer } = useAiChat();
+	const { aiDrawerOpen, isStreaming, toggleAiDrawer, stopStreaming } =
+		useAiControls();
 	const isFilesPage = pathname === "/files";
 
 	const section = useMemo(() => {
@@ -222,30 +223,32 @@ function Topbar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
 				</Button>
 
 				{isFilesPage ? (
-					<Tooltip>
-						<Tooltip.Trigger>
-							<Button
-								aria-label={aiDrawerOpen ? "关闭 AI 问答" : "打开 AI 问答"}
-								aria-pressed={aiDrawerOpen}
-								className="relative"
-								onPress={toggleAiDrawer}
-								size="sm"
-								variant={aiDrawerOpen ? "primary" : "secondary"}
-							>
-								<Sparkles className="size-4" />
-								<span className="hidden sm:inline">AI 问答</span>
-								{isStreaming && !aiDrawerOpen ? (
-									<span
-										aria-hidden="true"
-										className="bg-accent absolute -top-0.5 -right-0.5 size-2 rounded-full"
-									/>
-								) : null}
-							</Button>
-						</Tooltip.Trigger>
-						<Tooltip.Content>
-							{isStreaming ? "AI 正在生成回答" : "AI 文档问答"}
-						</Tooltip.Content>
-					</Tooltip>
+					<Button
+						aria-label={aiDrawerOpen ? "关闭 AI 问答" : "打开 AI 问答"}
+						aria-pressed={aiDrawerOpen}
+						className="relative"
+						onPress={toggleAiDrawer}
+						size="sm"
+						variant={aiDrawerOpen ? "primary" : "secondary"}
+					>
+						<Sparkles className="size-4" />
+						<span className="hidden sm:inline">AI 问答</span>
+						{isStreaming && !aiDrawerOpen ? (
+							<span
+								aria-hidden="true"
+								className="bg-accent absolute -top-0.5 -right-0.5 size-2 rounded-full"
+							/>
+						) : null}
+					</Button>
+				) : isStreaming ? (
+					<Button
+						aria-label="停止生成"
+						size="sm"
+						variant="danger-soft"
+						onPress={stopStreaming}
+					>
+						停止生成
+					</Button>
 				) : null}
 
 				<Tooltip>

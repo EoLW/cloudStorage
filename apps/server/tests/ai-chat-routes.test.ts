@@ -837,6 +837,18 @@ describe("AI 数据面 SSE 与控制面私有会话管理（真实 PostgreSQL + 
 			)?.id ?? "",
 		);
 
+		const firstPage = await callRpc<{
+			items: { id: string }[];
+			nextOffset: number;
+		}>("ai/listSessions", cookieA, { limit: 1 });
+		expect(firstPage.body.nextOffset).toBe(1);
+		const secondPage = await callRpc<{ items: { id: string }[] }>(
+			"ai/listSessions",
+			cookieA,
+			{ limit: 1, offset: firstPage.body.nextOffset },
+		);
+		expect(secondPage.body.items).toHaveLength(1);
+		expect(secondPage.body.items[0]?.id).not.toBe(firstPage.body.items[0]?.id);
 		// 私有隔离：B 列表为空、无法读取或删除 A 的会话、也无法向 A 的会话追问
 		const listB = await callRpc<{ items: unknown[] }>(
 			"ai/listSessions",

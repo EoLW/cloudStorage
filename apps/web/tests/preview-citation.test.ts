@@ -7,15 +7,13 @@ import { describe, expect, it } from "vitest";
 
 import {
 	buildPdfPreviewTarget,
-	buildTextPreviewLines,
+	buildTextPreviewBlocks,
 	createMarkdownHeadingId,
 	createMarkdownSanitizeSchema,
-	extractMarkdownHeadingsWithIds,
 	MARKDOWN_HEADING_ID_REGEX,
 	MAX_INDEXED_TEXT_PREVIEW_BYTES,
 	MAX_TEXT_PREVIEW_BYTES,
 	rehypeMarkdownHeadingAnchors,
-	resolveMarkdownCitationTarget,
 	resolveTextPreviewMode,
 	sanitizeDocxHtml,
 } from "../src/lib/preview-citation";
@@ -139,59 +137,37 @@ describe("preview-citation: Markdown deterministic heading anchors & sanitizatio
 	].join("\n");
 
 	it("generates deterministic heading IDs and distinguishes duplicate leaf headings by headingPath", () => {
-		const headings = extractMarkdownHeadingsWithIds(sampleMarkdown);
-		expect(headings.map((h) => h.headingPath)).toEqual([
-			["架构设计"],
-			["架构设计", "概览"],
-			["运维手册"],
-			["运维手册", "概览"],
-			["运维手册", "概览", "**数据库**与 `pgvector` 扩展"],
-		]);
-		for (const heading of headings) {
-			expect(heading.id).toMatch(MARKDOWN_HEADING_ID_REGEX);
-		}
-		expect(headings[1]?.id).not.toBe(headings[3]?.id);
-
-		const target = resolveMarkdownCitationTarget(sampleMarkdown, {
-			kind: "markdown",
-			headingPath: ["运维手册", "概览"],
-			lineStart: 9,
-			lineEnd: 10,
-			excerpt: "第二部分概览内容。",
-		});
-		expect(target).toEqual({
-			targetId: headings[3]?.id,
-			matchedBy: "headingPath",
-		});
-
-		// 行内 Markdown 标记（加粗/行内代码）在定位时仍能对齐
-		const inlineFormattedTarget = resolveMarkdownCitationTarget(
-			sampleMarkdown,
-			{
-				kind: "markdown",
-				headingPath: ["运维手册", "概览", "数据库与 pgvector 扩展"],
-				lineStart: 12,
-				lineEnd: 12,
-				excerpt: "启用 pgvector 与 pg_trgm。",
-			},
+		const renderAt = (lineStart: number) =>
+			renderToStaticMarkup(
+				createElement(
+					ReactMarkdown,
+					{
+						rehypePlugins: [
+							() =>
+								rehypeMarkdownHeadingAnchors({
+									kind: "markdown",
+									lineStart,
+									lineEnd: lineStart,
+									headingPath: [],
+									excerpt: "",
+								}),
+							[rehypeSanitize, createMarkdownSanitizeSchema(defaultSchema)],
+						],
+					},
+					sampleMarkdown,
+				),
+			);
+		const html = renderAt(9);
+		const first = createMarkdownHeadingId(["架构设计", "概览"]);
+		expect(first).toMatch(MARKDOWN_HEADING_ID_REGEX);
+		expect(html).toContain(first);
+		expect(html).toContain('<h2 id="md-heading-citation">概览</h2>');
+		expect(renderAt(12)).toContain(
+			'<h3 id="md-heading-citation"><strong>数据库</strong>',
 		);
-		expect(inlineFormattedTarget).toEqual({
-			targetId: headings[4]?.id,
-			matchedBy: "headingPath",
-		});
-
-		// 当 headingPath 为空时按行号回退至最近所属标题
-		const lineFallback = resolveMarkdownCitationTarget(sampleMarkdown, {
-			kind: "markdown",
-			headingPath: [],
-			lineStart: 9,
-			lineEnd: 10,
-			excerpt: "第二部分概览内容。",
-		});
-		expect(lineFallback).toEqual({
-			targetId: headings[3]?.id,
-			matchedBy: "lineFallback",
-		});
+		expect(renderAt(15)).not.toContain(
+			'<h2 id="md-heading-citation">代码块内的假标题',
+		);
 	});
 
 	it("preserves whitelisted deterministic heading IDs through rehype-sanitize while blocking XSS payloads", () => {
@@ -234,6 +210,39 @@ describe("preview-citation: Markdown deterministic heading anchors & sanitizatio
 	});
 });
 
+it("大量短行按命中区间分段，保留空行和上下文", () => {
+	const before = "a\n".repeat(100000);
+	expect(
+		buildTextPreviewBlocks(`${before}首行\r\n末行\n剩余`, {
+			kind: "text",
+			lineStart: 100001,
+			lineEnd: 100002,
+			excerpt: "",
+		}),
+	).toEqual({ before, hit: "首行\n末行\n", after: "剩余" });
+});
+it("按渲染树源行定位下划线标题下包含实体的标题", () => {
+	const html = renderToStaticMarkup(
+		createElement(
+			ReactMarkdown,
+			{
+				rehypePlugins: [
+					() =>
+						rehypeMarkdownHeadingAnchors({
+							kind: "markdown",
+							headingPath: ["部署 &amp; 配置"],
+							lineStart: 5,
+							lineEnd: 6,
+							excerpt: "",
+						}),
+					[rehypeSanitize, createMarkdownSanitizeSchema(defaultSchema)],
+				],
+			},
+			"手册\n===\n\n## 部署 &amp; 配置\n正文",
+		),
+	);
+	expect(html).toContain('<h2 id="md-heading-citation">部署 &amp; 配置</h2>');
+});
 describe("preview-citation: PDF, TXT/code lines, and >2MB graceful fallback", () => {
 	it("builds PDF #page=N anchor URL and forces iframe remount key when page changes", () => {
 		const page3 = buildPdfPreviewTarget("/data/files/n1/content", "n1", {
@@ -270,29 +279,18 @@ describe("preview-citation: PDF, TXT/code lines, and >2MB graceful fallback", ()
 
 	it("splits text/code lines with CRLF normalization and highlights hit line range", () => {
 		const text = "line 1\r\nline 2\r\nline 3\nline 4\nline 5";
-		const result = buildTextPreviewLines(text, {
+		const result = buildTextPreviewBlocks(text, {
 			kind: "text",
 			lineStart: 2,
 			lineEnd: 4,
 			excerpt: "line 2",
 		});
 
-		expect(result.firstMatchLine).toBe(2);
-		expect(result.lines).toHaveLength(5);
-		expect(result.lines.map((l) => l.highlighted)).toEqual([
-			false,
-			true,
-			true,
-			true,
-			false,
-		]);
-		expect(result.lines.map((l) => l.isFirstMatch)).toEqual([
-			false,
-			true,
-			false,
-			false,
-			false,
-		]);
+		expect(result).toEqual({
+			before: "line 1\n",
+			hit: "line 2\nline 3\nline 4\n",
+			after: "line 5",
+		});
 	});
 
 	it("selects oversized-citation fallback for indexed 2MB..20MB text/code files with citation, and preserves standard limits otherwise", () => {

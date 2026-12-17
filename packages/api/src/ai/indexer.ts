@@ -374,7 +374,7 @@ export async function recoverStaleAiIndexingRecords(
 	if (options?.requeue !== false && deps.queue && recoveredNodeIds.length > 0) {
 		const config = await readAiConfigStored(deps.db);
 		if (config?.enabled && config.embedding.model.trim()) {
-			await enqueueNodeIndexJobs(deps.queue, recoveredNodeIds, {
+			await enqueueNodeIndexJobs(deps.db, deps.queue, recoveredNodeIds, {
 				logPrefix: "[ai-recovery]",
 			});
 		}
@@ -749,7 +749,13 @@ export async function getAiIndexStatusOverview(
 		})
 		.from(driveNodes)
 		.leftJoin(aiDocumentIndexes, eq(driveNodes.id, aiDocumentIndexes.nodeId))
-		.where(and(eq(driveNodes.type, "file"), isNull(driveNodes.deletedAt)));
+		.where(
+			and(
+				eq(driveNodes.type, "file"),
+				isNull(driveNodes.deletedAt),
+				input?.nodeIds ? inArray(driveNodes.id, input.nodeIds) : undefined,
+			),
+		);
 
 	const requestedIds = input?.nodeIds ? new Set(input.nodeIds) : null;
 	const items: Record<string, AiNodeIndexStatusItem> = {};
@@ -915,12 +921,21 @@ export async function triggerSingleNodeIndex(
 	}
 
 	await markNodesPendingIndex(deps.db, [node.id], deps.now());
-	const queuedCount = await enqueueNodeIndexJobs(queue, [node.id], {
-		force: Boolean(input.force),
-		logPrefix: "[ai-trigger]",
-	});
+	const { queuedCount, failedCount } = await enqueueNodeIndexJobs(
+		deps.db,
+		queue,
+		[node.id],
+		{
+			force: Boolean(input.force),
+			logPrefix: "[ai-trigger]",
+		},
+	);
 
-	return { nodeId: node.id, status: "pending", enqueued: queuedCount > 0 };
+	return {
+		nodeId: node.id,
+		status: failedCount ? "failed" : "pending",
+		enqueued: queuedCount > 0,
+	};
 }
 
 export async function rebuildWorkspaceIndexes(
@@ -987,16 +1002,21 @@ export async function rebuildWorkspaceIndexes(
 	}
 
 	let queuedCount = 0;
+	let failedCount = 0;
 	if (targetNodeIds.length > 0) {
 		await markNodesPendingIndex(deps.db, targetNodeIds, deps.now());
-		queuedCount = await enqueueNodeIndexJobs(queue, targetNodeIds, {
+		const receipt = await enqueueNodeIndexJobs(deps.db, queue, targetNodeIds, {
 			force,
 			logPrefix: "[ai-rebuild]",
 		});
+		queuedCount = receipt.queuedCount;
+		failedCount = receipt.failedCount;
+		skippedInProgressCount += receipt.existingCount;
 	}
 
 	return {
 		queuedCount,
+		failedCount,
 		skippedAlreadyReadyCount,
 		skippedInProgressCount,
 		totalEligible: eligible.length,

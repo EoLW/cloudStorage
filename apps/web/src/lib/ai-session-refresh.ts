@@ -19,13 +19,14 @@ export interface AiSessionQueryClientLike {
  */
 export async function refreshAiSessionAfterStream<TSession>(
 	queryClient: AiSessionQueryClientLike,
+	userId: string,
 	sessionId: string,
 	fetchSession: (sessionId: string) => Promise<TSession>,
 ): Promise<TSession> {
-	const sessionKey = ["ai", "session", sessionId] as const;
+	const sessionKey = ["ai", "session", userId, sessionId] as const;
 	await queryClient.cancelQueries({ queryKey: sessionKey });
 	const [, refreshed] = await Promise.all([
-		queryClient.invalidateQueries({ queryKey: ["ai", "sessions"] }),
+		queryClient.invalidateQueries({ queryKey: ["ai", "sessions", userId] }),
 		queryClient.fetchQuery({
 			queryKey: sessionKey,
 			queryFn: () => fetchSession(sessionId),

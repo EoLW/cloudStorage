@@ -1,7 +1,7 @@
 "use client";
 
 import { Alert, Breadcrumbs, Button, Modal, Skeleton } from "@heroui/react";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { Check, ChevronRight, FileText, Folder, Globe } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
@@ -36,20 +36,24 @@ export function ScopePickerDialog({
 		}
 	}, [open, currentScope]);
 
-	const listQuery = useQuery({
+	const listQuery = useInfiniteQuery({
 		queryKey: ["files", "ai-scope-picker", folderId],
-		queryFn: () =>
+		initialPageParam: undefined as string | undefined,
+		queryFn: ({ pageParam }) =>
 			api.files.list({
 				parentId: folderId,
+				cursor: pageParam,
 				type: "all",
 				sort: "name",
 				direction: "asc",
 				limit: 200,
 			}),
 		enabled: open,
+		getNextPageParam: (last) => last.nextCursor,
 	});
 
-	const breadcrumb: Crumb[] = listQuery.data?.breadcrumb ?? [
+	const items = listQuery.data?.pages.flatMap((page) => page.items) ?? [];
+	const breadcrumb: Crumb[] = listQuery.data?.pages[0]?.breadcrumb ?? [
 		{ id: null, name: "全部文件" },
 	];
 	const currentFolder = breadcrumb[breadcrumb.length - 1];
@@ -134,8 +138,8 @@ export function ScopePickerDialog({
 									<Skeleton className="h-9 rounded-lg" />
 									<Skeleton className="h-9 rounded-lg" />
 								</div>
-							) : listQuery.data && listQuery.data.items.length > 0 ? (
-								listQuery.data.items.map((node) => {
+							) : items.length > 0 ? (
+								items.map((node) => {
 									const isFolder = node.type === "folder";
 									const isSelected = selectedFile?.id === node.id;
 									return (
@@ -178,13 +182,26 @@ export function ScopePickerDialog({
 									此目录为空，可直接限定当前文件夹。
 								</p>
 							)}
+							{listQuery.hasNextPage ? (
+								<Button
+									isPending={listQuery.isFetchingNextPage}
+									onPress={() => void listQuery.fetchNextPage()}
+								>
+									加载更多
+								</Button>
+							) : null}
 						</div>
 					</Modal.Body>
 					<Modal.Footer>
 						<Button slot="close" variant="secondary">
 							取消
 						</Button>
-						<Button onPress={handleConfirm}>{confirmLabel}</Button>
+						<Button
+							isDisabled={listQuery.isLoading || listQuery.isError}
+							onPress={handleConfirm}
+						>
+							{confirmLabel}
+						</Button>
 					</Modal.Footer>
 				</Modal.Dialog>
 			</Modal.Container>

@@ -40,7 +40,7 @@ export type QueuePort = {
 		name: QueueJobName,
 		payload: Record<string, unknown>,
 		options?: { jobId?: string; delayMs?: number },
-	): Promise<void>;
+	): Promise<void | "existing">;
 	health(): Promise<boolean>;
 };
 

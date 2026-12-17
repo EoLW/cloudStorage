@@ -46,6 +46,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 		} finally {
 			queryClient.setQueryData(sessionQueryKey, null);
 			queryClient.removeQueries({ queryKey: ["uploads"] });
+			queryClient.removeQueries({ queryKey: ["ai"] });
 			router.replace(href("/login"));
 		}
 	}, [queryClient, router]);

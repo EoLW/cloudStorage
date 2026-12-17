@@ -798,6 +798,8 @@ describe("多轮问答编排、查询改写、抗注入与流式校验（真实 
 			userId: adminId,
 			sessionId: run2.session.id,
 		});
+		const history = await ai.listChatSessions({ userId: adminId });
+		expect(history.some((item) => item.id === run2.session.id)).toBe(false);
 		expect(detail2.messages).toHaveLength(0);
 	});
 

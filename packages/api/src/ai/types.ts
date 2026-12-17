@@ -264,6 +264,7 @@ export type AiTriggerNodeIndexResult = {
 
 export type AiRebuildWorkspaceResult = {
 	queuedCount: number;
+	failedCount: number;
 	skippedAlreadyReadyCount: number;
 	skippedInProgressCount: number;
 	totalEligible: number;

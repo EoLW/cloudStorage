@@ -158,8 +158,8 @@ class BullQueueAdapter implements QueuePort {
 		name: QueueJobName,
 		payload: Record<string, unknown>,
 		options?: { jobId?: string; delayMs?: number },
-	): Promise<void> {
-		await this.port.enqueue(name, payload, options);
+	) {
+		return this.port.enqueue(name, payload, options);
 	}
 
 	async health(): Promise<boolean> {

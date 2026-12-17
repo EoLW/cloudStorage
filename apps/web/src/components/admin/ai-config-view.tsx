@@ -12,10 +12,10 @@ import {
 } from "@heroui/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlugZap, RefreshCw, RotateCcw, Save, Sparkles } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-
 import { invalidateAiConfigCaches } from "@/lib/ai-config-cache";
+import { showIndexReceipt } from "@/lib/ai-index-feedback";
 import { api, errorMessage } from "@/lib/api";
 
 import styles from "./ai-config-view.module.css";
@@ -77,6 +77,16 @@ export function AiConfigView() {
 	>(null);
 	const [retryingNodeId, setRetryingNodeId] = useState<string | null>(null);
 
+	const chatRevision = useRef(0);
+	const embeddingRevision = useRef(0);
+	function clearChatProbe() {
+		chatRevision.current++;
+		setChatProbeResult(null);
+	}
+	function clearEmbeddingProbe() {
+		embeddingRevision.current++;
+		setEmbeddingProbeResult(null);
+	}
 	const configQuery = useQuery({
 		queryKey: ["ai", "config"],
 		queryFn: () => api.ai.getConfig(),
@@ -96,6 +106,10 @@ export function AiConfigView() {
 	useEffect(() => {
 		const data = configQuery.data;
 		if (!data) return;
+		chatRevision.current++;
+		embeddingRevision.current++;
+		setChatProbeResult(null);
+		setEmbeddingProbeResult(null);
 		setEnabled(data.enabled);
 		setChatBaseUrl(data.chat.baseUrl);
 		setChatApiKey("");
@@ -113,8 +127,24 @@ export function AiConfigView() {
 	}, [configQuery.data]);
 
 	const savedConfig = configQuery.data;
+	if (configQuery.isError)
+		return (
+			<Alert status="danger">
+				<Alert.Content>
+					<Alert.Title>无法读取 AI 配置</Alert.Title>
+					<Alert.Description>请重新加载配置后再编辑。</Alert.Description>
+					<Button
+						onPress={() => void configQuery.refetch()}
+						isPending={configQuery.isFetching}
+					>
+						重新加载
+					</Button>
+				</Alert.Content>
+			</Alert>
+		);
 
 	async function handleSave() {
+		if (!savedConfig || columnDimMismatch) return;
 		setSaveError(null);
 		setRebuildHint(null);
 		setSaving(true);
@@ -158,6 +188,7 @@ export function AiConfigView() {
 	}
 
 	async function handleProbeChat() {
+		const revision = ++chatRevision.current;
 		setProbingChat(true);
 		setChatProbeResult(null);
 		try {
@@ -170,11 +201,13 @@ export function AiConfigView() {
 					timeoutMs: Math.round(parseNumberInput(chatTimeoutMs, 30_000)),
 				},
 			});
+			if (revision !== chatRevision.current) return;
 			setChatProbeResult(result);
 			if (result.ok) {
 				toast.success("对话模型连通正常");
 			}
 		} catch (error) {
+			if (revision !== chatRevision.current) return;
 			setChatProbeResult({
 				ok: false,
 				latencyMs: 0,
@@ -186,6 +219,7 @@ export function AiConfigView() {
 	}
 
 	async function handleProbeEmbedding() {
+		const revision = ++embeddingRevision.current;
 		setProbingEmbedding(true);
 		setEmbeddingProbeResult(null);
 		try {
@@ -202,6 +236,7 @@ export function AiConfigView() {
 					timeoutMs: Math.round(parseNumberInput(embeddingTimeoutMs, 30_000)),
 				},
 			});
+			if (revision !== embeddingRevision.current) return;
 			setEmbeddingProbeResult(result);
 			if (result.ok) {
 				toast.success(
@@ -211,6 +246,7 @@ export function AiConfigView() {
 				);
 			}
 		} catch (error) {
+			if (revision !== embeddingRevision.current) return;
 			setEmbeddingProbeResult({
 				ok: false,
 				latencyMs: 0,
@@ -225,12 +261,17 @@ export function AiConfigView() {
 		setRebuildingMode(force ? "force" : "incremental");
 		try {
 			const result = await api.ai.rebuildWorkspace({ force });
-			setRebuildHint(null);
-			toast.success(
-				result.queuedCount > 0
-					? `已入队 ${result.queuedCount} 份文档索引任务`
-					: "所有支持文档均已是当前模型最新索引",
-			);
+			const summary = [
+				`新入队 ${result.queuedCount} 份`,
+				`处理中 ${result.skippedInProgressCount} 份`,
+				`已就绪 ${result.skippedAlreadyReadyCount} 份`,
+			].join(" · ");
+			if (result.failedCount > 0)
+				toast.error(`${summary} · ${result.failedCount} 份提交失败，请重试`);
+			else {
+				setRebuildHint(null);
+				toast.success(summary);
+			}
 			await queryClient.invalidateQueries({ queryKey: ["ai", "index-status"] });
 		} catch (error) {
 			toast.error(errorMessage(error));
@@ -243,7 +284,7 @@ export function AiConfigView() {
 		setRetryingNodeId(nodeId);
 		try {
 			const result = await api.ai.indexNode({ nodeId });
-			toast.success(result.enqueued ? "已重新加入索引队列" : "索引已就绪");
+			showIndexReceipt(result);
 			await queryClient.invalidateQueries({ queryKey: ["ai", "index-status"] });
 		} catch (error) {
 			toast.error(errorMessage(error));
@@ -364,7 +405,10 @@ export function AiConfigView() {
 							<TextField
 								name="chatBaseUrl"
 								value={chatBaseUrl}
-								onChange={setChatBaseUrl}
+								onChange={(value) => {
+									clearChatProbe();
+									setChatBaseUrl(value);
+								}}
 							>
 								<Label>接口地址</Label>
 								<Input
@@ -377,7 +421,10 @@ export function AiConfigView() {
 								name="chatApiKey"
 								type="password"
 								value={chatApiKey}
-								onChange={setChatApiKey}
+								onChange={(value) => {
+									clearChatProbe();
+									setChatApiKey(value);
+								}}
 							>
 								<Label>API 密钥</Label>
 								<Input
@@ -395,7 +442,10 @@ export function AiConfigView() {
 							<TextField
 								name="chatModel"
 								value={chatModel}
-								onChange={setChatModel}
+								onChange={(value) => {
+									clearChatProbe();
+									setChatModel(value);
+								}}
 							>
 								<Label>模型标识</Label>
 								<Input fullWidth placeholder="deepseek-chat" />
@@ -405,7 +455,10 @@ export function AiConfigView() {
 								name="chatTimeoutMs"
 								type="number"
 								value={chatTimeoutMs}
-								onChange={setChatTimeoutMs}
+								onChange={(value) => {
+									clearChatProbe();
+									setChatTimeoutMs(value);
+								}}
 							>
 								<Label>超时时间（ms）</Label>
 								<Input fullWidth min={1000} max={300000} type="number" />
@@ -460,7 +513,10 @@ export function AiConfigView() {
 							<TextField
 								name="embeddingBaseUrl"
 								value={embeddingBaseUrl}
-								onChange={setEmbeddingBaseUrl}
+								onChange={(value) => {
+									clearEmbeddingProbe();
+									setEmbeddingBaseUrl(value);
+								}}
 							>
 								<Label>接口地址</Label>
 								<Input
@@ -473,7 +529,10 @@ export function AiConfigView() {
 								name="embeddingApiKey"
 								type="password"
 								value={embeddingApiKey}
-								onChange={setEmbeddingApiKey}
+								onChange={(value) => {
+									clearEmbeddingProbe();
+									setEmbeddingApiKey(value);
+								}}
 							>
 								<Label>API 密钥</Label>
 								<Input
@@ -491,7 +550,10 @@ export function AiConfigView() {
 							<TextField
 								name="embeddingModel"
 								value={embeddingModel}
-								onChange={setEmbeddingModel}
+								onChange={(value) => {
+									clearEmbeddingProbe();
+									setEmbeddingModel(value);
+								}}
 							>
 								<Label>模型标识</Label>
 								<Input
@@ -505,7 +567,10 @@ export function AiConfigView() {
 									name="embeddingDimensions"
 									type="number"
 									value={embeddingDimensions}
-									onChange={setEmbeddingDimensions}
+									onChange={(value) => {
+										clearEmbeddingProbe();
+										setEmbeddingDimensions(value);
+									}}
 								>
 									<Label>向量维度</Label>
 									<Input fullWidth min={64} max={4096} type="number" />
@@ -515,7 +580,10 @@ export function AiConfigView() {
 									name="embeddingTimeoutMs"
 									type="number"
 									value={embeddingTimeoutMs}
-									onChange={setEmbeddingTimeoutMs}
+									onChange={(value) => {
+										clearEmbeddingProbe();
+										setEmbeddingTimeoutMs(value);
+									}}
 								>
 									<Label>超时时间（ms）</Label>
 									<Input fullWidth min={1000} max={300000} type="number" />
@@ -527,7 +595,10 @@ export function AiConfigView() {
 							<Switch
 								aria-label="请求体附带 dimensions 参数"
 								isSelected={embeddingSendDimensions}
-								onChange={setEmbeddingSendDimensions}
+								onChange={(value) => {
+									clearEmbeddingProbe();
+									setEmbeddingSendDimensions(value);
+								}}
 							>
 								<Switch.Content>
 									<Switch.Control>
@@ -644,7 +715,11 @@ export function AiConfigView() {
 					</div>
 
 					<div className={styles.actionsBar}>
-						<Button isPending={saving} onPress={() => void handleSave()}>
+						<Button
+							isDisabled={!savedConfig || columnDimMismatch}
+							isPending={saving}
+							onPress={() => void handleSave()}
+						>
 							<Save className="size-4" />
 							保存设置
 						</Button>

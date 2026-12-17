@@ -12,10 +12,11 @@ import {
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
-
-import { useAiChat } from "@/components/ai/ai-chat-provider";
+import { useAiControls } from "@/components/ai/ai-chat-provider";
 import { AiIndexBadge } from "@/components/drive/ai-index-badge";
 import { FileGlyph } from "@/components/drive/file-icon";
+import { resolveAiIndexBadgePresentation } from "@/lib/ai-index-badge-presentation";
+import { showIndexReceipt } from "@/lib/ai-index-feedback";
 import { api, downloadUrl, errorMessage, folderZipUrl } from "@/lib/api";
 import { isAiIndexableFile } from "@/lib/file-kinds";
 import { formatBytes, formatDateTime } from "@/lib/format";
@@ -42,7 +43,7 @@ export function DetailsDrawer({
 }) {
 	const pathname = usePathname();
 	const queryClient = useQueryClient();
-	const { askInScope } = useAiChat();
+	const { askInScope } = useAiControls();
 	const isFilesPage = pathname === "/files";
 	const [triggeringIndex, setTriggeringIndex] = useState(false);
 	const detailQuery = useQuery({
@@ -68,18 +69,17 @@ export function DetailsDrawer({
 	const aiEnabled = aiStatusQuery.data?.summary.enabled ?? false;
 	const aiStatusItem = nodeId ? aiStatusQuery.data?.items[nodeId] : undefined;
 
+	const presentation = resolveAiIndexBadgePresentation({
+		item: aiStatusItem,
+		aiEnabled,
+		hasTrigger: true,
+	});
 	async function triggerIndex() {
 		if (!detail) return;
 		setTriggeringIndex(true);
 		try {
 			const result = await api.ai.indexNode({ nodeId: detail.node.id });
-			toast.success(
-				result.enqueued
-					? "已加入文档索引队列"
-					: result.status === "ready"
-						? "文档索引已就绪"
-						: "正在建立文档索引",
-			);
+			showIndexReceipt(result);
 			await queryClient.invalidateQueries({ queryKey: ["ai", "index-status"] });
 		} catch (error) {
 			toast.error(errorMessage(error));
@@ -224,14 +224,7 @@ export function DetailsDrawer({
 									) : null}
 								</div>
 
-								{indexable &&
-								aiEnabled &&
-								aiStatusItem?.status !== "pending" &&
-								aiStatusItem?.status !== "indexing" &&
-								!(
-									aiStatusItem?.status === "ready" &&
-									aiStatusItem.currentModelMatched
-								) ? (
+								{indexable && presentation.canTrigger ? (
 									<Button
 										fullWidth
 										isPending={triggeringIndex}
@@ -240,9 +233,7 @@ export function DetailsDrawer({
 										variant="tertiary"
 									>
 										<RotateCw className="size-3.5" />
-										{aiStatusItem?.status === "failed"
-											? "重试文档索引"
-											: "建立文档索引"}
+										{presentation.actionLabel}
 									</Button>
 								) : null}
 

@@ -1,6 +1,10 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	useInfiniteQuery,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
 import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import {
@@ -14,6 +18,7 @@ import {
 	useState,
 } from "react";
 import { toast } from "sonner";
+import { useSession } from "@/components/session-provider";
 import { consumeSseStream, parseAiChatErrorResponse } from "@/lib/ai-chat-sse";
 import {
 	type AiChatScopeSelection,
@@ -24,7 +29,7 @@ import {
 	INITIAL_AI_CHAT_STAGE_MESSAGE,
 	refreshAiSessionAfterStream,
 } from "@/lib/ai-session-refresh";
-import { aiChatStreamUrl, api, errorMessage } from "@/lib/api";
+import { aiChatStreamUrl, api } from "@/lib/api";
 import type {
 	AiChatAvailability,
 	AiChatCitation,
@@ -76,6 +81,14 @@ type AiChatContextValue = {
 	sessionDetailLoading: boolean;
 	streamState: AiChatStreamState | null;
 	isStreaming: boolean;
+	saving: boolean;
+	input: string;
+	setInput: (text: string) => void;
+	showHistory: boolean;
+	setShowHistory: React.Dispatch<React.SetStateAction<boolean>>;
+	hasMoreSessions: boolean;
+	loadingMore: boolean;
+	loadMoreSessions: () => void;
 	sendQuestion: (question: string) => Promise<void>;
 	stopStreaming: () => void;
 	deleteSession: (sessionId: string) => Promise<void>;
@@ -84,9 +97,54 @@ type AiChatContextValue = {
 
 const AiChatContext = createContext<AiChatContextValue | null>(null);
 
+type DriveControls = Pick<
+	AiChatContextValue,
+	| "aiDrawerOpen"
+	| "detailsNodeId"
+	| "toggleAiDrawer"
+	| "openDetailsDrawer"
+	| "closeDetailsDrawer"
+	| "askInScope"
+	| "isStreaming"
+	| "stopStreaming"
+>;
+const DriveControlsContext = createContext<DriveControls | null>(null);
+export function useAiControls() {
+	const controls = useContext(DriveControlsContext);
+	if (!controls) throw new Error("缺少问答操作上下文");
+	return controls;
+}
 export function AiChatProvider({ children }: { children: React.ReactNode }) {
+	const { user } = useSession();
+	return user ? (
+		<PrivateChat key={user.id} userId={user.id}>
+			{children}
+		</PrivateChat>
+	) : null;
+}
+function PrivateChat({
+	children,
+	userId,
+}: {
+	children: React.ReactNode;
+	userId: string;
+}) {
 	const pathname = usePathname();
 	const queryClient = useQueryClient();
+	const [input, setInput] = useState("");
+	const [saving, setSaving] = useState(false);
+	const [showHistory, setShowHistory] = useState(false);
+	const mounted = useRef(true);
+	const selectionVersion = useRef(0);
+	useEffect(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+			abortControllerRef.current?.abort();
+			queryClient.removeQueries({ queryKey: ["ai", "sessions", userId] });
+			queryClient.removeQueries({ queryKey: ["ai", "session", userId] });
+		};
+	}, [userId, queryClient]);
 	const [coordinator, dispatch] = useReducer(
 		aiDrawerCoordinatorReducer,
 		INITIAL_AI_DRAWER_STATE,
@@ -116,16 +174,19 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 		retry: false,
 	});
 
-	const sessionsQuery = useQuery({
-		queryKey: ["ai", "sessions"],
-		queryFn: () => api.ai.listSessions({ limit: 50 }),
+	const sessionsQuery = useInfiniteQuery({
+		queryKey: ["ai", "sessions", userId],
+		initialPageParam: 0,
+		queryFn: ({ pageParam }) =>
+			api.ai.listSessions({ limit: 50, offset: pageParam }),
+		getNextPageParam: (last) => last.nextOffset,
 		enabled: aiDrawerOpen || Boolean(coordinator.activeSessionId),
 		staleTime: 10_000,
 		retry: false,
 	});
 
 	const sessionDetailQuery = useQuery({
-		queryKey: ["ai", "session", coordinator.activeSessionId],
+		queryKey: ["ai", "session", userId, coordinator.activeSessionId],
 		queryFn: () =>
 			api.ai.getSession({ sessionId: coordinator.activeSessionId as string }),
 		enabled: Boolean(coordinator.activeSessionId),
@@ -150,13 +211,21 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 		[],
 	);
 	const askInScope = useCallback((scope: AiChatScopeSelection) => {
+		selectionVersion.current++;
+		setShowHistory(false);
+		setInput("");
+		setStreamState((prev) => (prev?.active ? prev : null));
 		dispatch({ type: "ask-in-scope", scope });
 	}, []);
 	const startNewSession = useCallback((scope?: AiChatScopeSelection) => {
+		selectionVersion.current++;
+		setInput("");
 		dispatch({ type: "start-new-session", scope });
 		setStreamState((prev) => (prev?.active ? prev : null));
 	}, []);
 	const selectSession = useCallback((sessionId: string) => {
+		selectionVersion.current++;
+		setInput("");
 		dispatch({ type: "select-session", sessionId });
 		setStreamState((prev) => (prev?.active ? prev : null));
 	}, []);
@@ -178,7 +247,10 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 				return;
 			}
 
+			setInput("");
+			setShowHistory(false);
 			const targetSessionId = coordinator.activeSessionId;
+			const view = selectionVersion.current;
 			const controller = new AbortController();
 			abortControllerRef.current = controller;
 			streamingSessionIdRef.current = targetSessionId;
@@ -197,6 +269,7 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 			});
 
 			let resolvedSessionId = targetSessionId;
+			let finishedWithDone = false;
 
 			try {
 				const body = targetSessionId
@@ -220,11 +293,15 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 
 				if (!response.ok) {
 					const httpError = await parseAiChatErrorResponse(response);
+					if (view === selectionVersion.current)
+						setInput((prev) => prev || question);
 					if (httpError.readOnly && targetSessionId) {
 						await Promise.all([
-							queryClient.invalidateQueries({ queryKey: ["ai", "sessions"] }),
 							queryClient.invalidateQueries({
-								queryKey: ["ai", "session", targetSessionId],
+								queryKey: ["ai", "sessions", userId],
+							}),
+							queryClient.invalidateQueries({
+								queryKey: ["ai", "session", userId, targetSessionId],
 							}),
 						]);
 					}
@@ -246,166 +323,172 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 					throw new Error("服务端未返回流式响应");
 				}
 
-				let finishedWithDone = false;
-
-				await consumeSseStream(response.body, (event) => {
-					switch (event.type) {
-						case "session": {
-							resolvedSessionId = event.session.id;
-							streamingSessionIdRef.current = event.session.id;
-							if (event.created || targetSessionId === null) {
-								dispatch({
-									type: "select-session",
-									sessionId: event.session.id,
+				await consumeSseStream(
+					response.body,
+					(event) => {
+						switch (event.type) {
+							case "session": {
+								resolvedSessionId = event.session.id;
+								streamingSessionIdRef.current = event.session.id;
+								if (
+									view === selectionVersion.current &&
+									(event.created || targetSessionId === null)
+								) {
+									dispatch({
+										type: "select-session",
+										sessionId: event.session.id,
+									});
+								}
+								setStreamState((prev) =>
+									prev
+										? {
+												...prev,
+												sessionId: event.session.id,
+											}
+										: prev,
+								);
+								void queryClient.invalidateQueries({
+									queryKey: ["ai", "sessions", userId],
 								});
+								break;
 							}
-							setStreamState((prev) =>
-								prev
-									? {
-											...prev,
-											sessionId: event.session.id,
-										}
-									: prev,
-							);
-							void queryClient.invalidateQueries({
-								queryKey: ["ai", "sessions"],
-							});
-							break;
+							case "status": {
+								setStreamState((prev) =>
+									prev
+										? {
+												...prev,
+												stage: event.stage,
+												stageMessage: event.message,
+											}
+										: prev,
+								);
+								break;
+							}
+							case "citations": {
+								setStreamState((prev) =>
+									prev
+										? {
+												...prev,
+												citations: event.citations,
+											}
+										: prev,
+								);
+								break;
+							}
+							case "delta": {
+								accumulatedContentRef.current += event.text;
+								setStreamState((prev) =>
+									prev
+										? {
+												...prev,
+												content: prev.content + event.text,
+											}
+										: prev,
+								);
+								break;
+							}
+							case "done": {
+								finishedWithDone = true;
+								setSaving(true);
+								resolvedSessionId = event.sessionId;
+								streamingSessionIdRef.current = event.sessionId;
+								accumulatedContentRef.current = event.content;
+								setStreamState((prev) =>
+									prev
+										? {
+												...prev,
+												active: false,
+												sessionId: event.sessionId,
+												content: event.content,
+												citations: event.citations,
+												aborted: event.status === "aborted",
+											}
+										: prev,
+								);
+								break;
+							}
+							case "error": {
+								setSaving(true);
+								setStreamState((prev) =>
+									prev
+										? {
+												...prev,
+												active: false,
+												error: event.message,
+											}
+										: prev,
+								);
+								break;
+							}
 						}
-						case "status": {
-							setStreamState((prev) =>
-								prev
-									? {
-											...prev,
-											stage: event.stage,
-											stageMessage: event.message,
-										}
-									: prev,
-							);
-							break;
-						}
-						case "citations": {
-							setStreamState((prev) =>
-								prev
-									? {
-											...prev,
-											citations: event.citations,
-										}
-									: prev,
-							);
-							break;
-						}
-						case "delta": {
-							accumulatedContentRef.current += event.text;
-							setStreamState((prev) =>
-								prev
-									? {
-											...prev,
-											content: prev.content + event.text,
-										}
-									: prev,
-							);
-							break;
-						}
-						case "done": {
-							finishedWithDone = true;
-							resolvedSessionId = event.sessionId;
-							streamingSessionIdRef.current = event.sessionId;
-							accumulatedContentRef.current = event.content;
-							setStreamState((prev) =>
-								prev
-									? {
-											...prev,
-											active: false,
-											sessionId: event.sessionId,
-											content: event.content,
-											citations: event.citations,
-											aborted: event.status === "aborted",
-										}
-									: prev,
-							);
-							break;
-						}
-						case "error": {
-							setStreamState((prev) =>
-								prev
-									? {
-											...prev,
-											active: false,
-											error: event.message,
-										}
-									: prev,
-							);
-							break;
-						}
-					}
-				});
-
+					},
+					true,
+				);
+				if (!mounted.current) return;
 				if (resolvedSessionId) {
 					const sid = resolvedSessionId;
-					await refreshAiSessionAfterStream(queryClient, sid, (sessionId) =>
-						api.ai.getSession({ sessionId }),
+					await refreshAiSessionAfterStream(
+						queryClient,
+						userId,
+						sid,
+						(sessionId) => api.ai.getSession({ sessionId }),
 					);
 				}
 
 				if (finishedWithDone) {
 					setStreamState(null);
 				}
-			} catch (error) {
-				if (controller.signal.aborted) {
-					const hasPartialText =
-						accumulatedContentRef.current.trim().length > 0;
-					setStreamState((prev) =>
-						prev
-							? {
-									...prev,
-									active: false,
-									aborted: true,
-									stage: null,
-									stageMessage: "",
-								}
-							: prev,
-					);
-
-					// 给服务端短暂窗口将已中止的非空回答落库，再刷新会话历史保持同步
-					const sid = streamingSessionIdRef.current;
-					if (sid) {
-						await new Promise((resolve) => setTimeout(resolve, 250));
-						const refreshed = await refreshAiSessionAfterStream(
-							queryClient,
-							sid,
-							(sessionId) => api.ai.getSession({ sessionId }),
-						);
-						if (!hasPartialText) {
-							setStreamState(null);
-						} else {
-							const lastMsg =
-								refreshed?.messages[refreshed.messages.length - 1];
-							if (
-								lastMsg?.role === "assistant" &&
-								lastMsg.status === "aborted"
-							) {
-								setStreamState(null);
-							}
-						}
-					} else if (!hasPartialText) {
-						setStreamState(null);
-					}
-					return;
-				}
-
+			} catch {
+				if (!mounted.current) return;
+				setSaving(true);
+				const aborted = controller.signal.aborted;
+				const partial = accumulatedContentRef.current.trim().length > 0;
+				if (view === selectionVersion.current && !partial)
+					setInput((prev) => prev || question);
 				setStreamState((prev) =>
 					prev
 						? {
 								...prev,
 								active: false,
-								error: errorMessage(error),
+								aborted,
+								stage: null,
+								stageMessage: "",
+								error: aborted
+									? null
+									: finishedWithDone
+										? "回答已完成，历史刷新失败，请重新打开会话"
+										: "连接中断，回答可能不完整，请手动重试",
 							}
 						: null,
 				);
+				if (aborted && !partial) setStreamState(null);
+				if (resolvedSessionId && !finishedWithDone) {
+					try {
+						if (aborted)
+							await new Promise((resolve) => setTimeout(resolve, 250));
+						if (!mounted.current) return;
+						const detail = await refreshAiSessionAfterStream(
+							queryClient,
+							userId,
+							resolvedSessionId,
+							(sessionId) => api.ai.getSession({ sessionId }),
+						);
+						const last = detail.messages.at(-1);
+						if (
+							aborted &&
+							last?.role === "assistant" &&
+							last.status === "aborted" &&
+							last.content === accumulatedContentRef.current
+						)
+							setStreamState(null);
+					} catch {
+						toast.error("同步问答历史失败，请重新打开会话");
+					}
+				}
 			} finally {
 				if (abortControllerRef.current === controller) {
 					abortControllerRef.current = null;
+					setSaving(false);
 					streamingSessionIdRef.current = null;
 				}
 			}
@@ -414,6 +497,7 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 			coordinator.activeSessionId,
 			coordinator.draftScope.scopeNodeId,
 			coordinator.draftScope.scopeType,
+			userId,
 			queryClient,
 		],
 	);
@@ -423,17 +507,17 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 			if (streamingSessionIdRef.current === sessionId) {
 				abortControllerRef.current?.abort();
 			}
-			try {
-				await api.ai.deleteSession({ sessionId });
-				dispatch({ type: "session-deleted", sessionId });
-				queryClient.removeQueries({ queryKey: ["ai", "session", sessionId] });
-				await queryClient.invalidateQueries({ queryKey: ["ai", "sessions"] });
-				toast.success("已删除问答会话");
-			} catch (error) {
-				toast.error(errorMessage(error));
-			}
+			await api.ai.deleteSession({ sessionId });
+			dispatch({ type: "session-deleted", sessionId });
+			queryClient.removeQueries({
+				queryKey: ["ai", "session", userId, sessionId],
+			});
+			await queryClient.invalidateQueries({
+				queryKey: ["ai", "sessions", userId],
+			});
+			toast.success("已删除问答会话");
 		},
-		[queryClient],
+		[queryClient, userId],
 	);
 
 	const openCitationPreview = useCallback(async (citation: AiChatCitation) => {
@@ -443,11 +527,43 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 				node: detail.node,
 				citation,
 			});
-		} catch {
-			toast.error("该引用文件已移入回收站或被删除，无法预览");
+		} catch (error) {
+			const code = (error as { code?: string })?.code;
+			toast.error(
+				code === "NOT_FOUND" || code === "GONE"
+					? "引用文件已删除，请检查回收站"
+					: "无法读取引用文件，请检查网络和登录状态后重试",
+			);
 		}
 	}, []);
 
+	const isStreaming = Boolean(streamState?.active);
+	const controls = useMemo(
+		() => ({
+			aiDrawerOpen,
+			detailsNodeId,
+			toggleAiDrawer,
+			openDetailsDrawer,
+			closeDetailsDrawer,
+			askInScope,
+			isStreaming,
+			stopStreaming,
+		}),
+		[
+			aiDrawerOpen,
+			detailsNodeId,
+			toggleAiDrawer,
+			openDetailsDrawer,
+			closeDetailsDrawer,
+			askInScope,
+			isStreaming,
+			stopStreaming,
+		],
+	);
+	const sessions = useMemo(
+		() => sessionsQuery.data?.pages.flatMap((page) => page.items) ?? [],
+		[sessionsQuery.data],
+	);
 	const value = useMemo<AiChatContextValue>(
 		() => ({
 			aiDrawerOpen,
@@ -465,7 +581,15 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 			draftScope: coordinator.draftScope,
 			availability: availabilityQuery.data,
 			availabilityLoading: availabilityQuery.isLoading,
-			sessions: sessionsQuery.data?.items ?? [],
+			sessions,
+			saving,
+			input,
+			setInput,
+			showHistory,
+			setShowHistory,
+			hasMoreSessions: sessionsQuery.hasNextPage,
+			loadingMore: sessionsQuery.isFetchingNextPage,
+			loadMoreSessions: () => void sessionsQuery.fetchNextPage(),
 			sessionsLoading: sessionsQuery.isLoading,
 			sessionDetail: sessionDetailQuery.data,
 			sessionDetailLoading: sessionDetailQuery.isLoading,
@@ -492,7 +616,13 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 			coordinator.draftScope,
 			availabilityQuery.data,
 			availabilityQuery.isLoading,
-			sessionsQuery.data?.items,
+			sessions,
+			saving,
+			input,
+			showHistory,
+			sessionsQuery.hasNextPage,
+			sessionsQuery.isFetchingNextPage,
+			sessionsQuery.fetchNextPage,
 			sessionsQuery.isLoading,
 			sessionDetailQuery.data,
 			sessionDetailQuery.isLoading,
@@ -505,20 +635,22 @@ export function AiChatProvider({ children }: { children: React.ReactNode }) {
 	);
 
 	return (
-		<AiChatContext.Provider value={value}>
-			{children}
-			<PreviewDialog
-				citation={previewTarget?.citation ?? null}
-				locator={previewTarget?.citation.locator ?? null}
-				node={previewTarget?.node ?? null}
-				onOpenChange={(open) => {
-					if (!open) {
-						setPreviewTarget(null);
-					}
-				}}
-				open={Boolean(previewTarget)}
-			/>
-		</AiChatContext.Provider>
+		<DriveControlsContext.Provider value={controls}>
+			<AiChatContext.Provider value={value}>
+				{children}
+				<PreviewDialog
+					citation={previewTarget?.citation ?? null}
+					locator={previewTarget?.citation.locator ?? null}
+					node={previewTarget?.node ?? null}
+					onOpenChange={(open) => {
+						if (!open) {
+							setPreviewTarget(null);
+						}
+					}}
+					open={Boolean(previewTarget)}
+				/>
+			</AiChatContext.Provider>
+		</DriveControlsContext.Provider>
 	);
 }
 

@@ -78,23 +78,19 @@ export function AiIndexBadge({
 				</Tooltip.Content>
 			</Tooltip>
 			{!compact && presentation.canTrigger ? (
-				<Tooltip delay={150}>
-					<Tooltip.Trigger>
-						<button
-							aria-label={presentation.actionLabel}
-							className={styles.indexActionButton}
-							disabled={triggering}
-							onClick={(event) => {
-								event.stopPropagation();
-								onTrigger?.();
-							}}
-							type="button"
-						>
-							<RotateCw className={presentation.actionIconClassName} />
-						</button>
-					</Tooltip.Trigger>
-					<Tooltip.Content>{presentation.actionLabel}</Tooltip.Content>
-				</Tooltip>
+				<button
+					title={presentation.actionLabel}
+					aria-label={presentation.actionLabel}
+					className={styles.indexActionButton}
+					disabled={triggering}
+					onClick={(event) => {
+						event.stopPropagation();
+						onTrigger?.();
+					}}
+					type="button"
+				>
+					<RotateCw className={presentation.actionIconClassName} />
+				</button>
 			) : null}
 		</div>
 	);

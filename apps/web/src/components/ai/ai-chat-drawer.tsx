@@ -1,6 +1,6 @@
 "use client";
 
-import { Alert, Button, Chip, Skeleton, Spinner, Tooltip } from "@heroui/react";
+import { Alert, Button, Chip, Skeleton, Spinner } from "@heroui/react";
 import {
 	FileText,
 	Folder,
@@ -18,6 +18,7 @@ import {
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
+import { ConfirmDialog } from "@/components/drive/confirm-dialog";
 import { useSession } from "@/components/session-provider";
 import {
 	formatCitationLocator,
@@ -163,6 +164,14 @@ export function AiChatDrawer() {
 		availabilityLoading,
 		sessions,
 		sessionsLoading,
+		saving,
+		input,
+		setInput,
+		showHistory,
+		setShowHistory,
+		hasMoreSessions,
+		loadingMore,
+		loadMoreSessions,
 		sessionDetail,
 		sessionDetailLoading,
 		streamState,
@@ -176,8 +185,6 @@ export function AiChatDrawer() {
 		openCitationPreview,
 	} = useAiChat();
 
-	const [input, setInput] = useState("");
-	const [showHistory, setShowHistory] = useState(false);
 	const [scopePickerOpen, setScopePickerOpen] = useState(false);
 	const [deletingId, setDeletingId] = useState<string | null>(null);
 	const bodyRef = useRef<HTMLDivElement>(null);
@@ -195,6 +202,11 @@ export function AiChatDrawer() {
 			}
 		: draftScope;
 
+	const persistedError =
+		streamState?.error &&
+		messages.at(-1)?.status === "error" &&
+		messages.at(-2)?.content === streamState.userQuestion &&
+		messages.at(-1)?.content === (streamState.content || streamState.error);
 	const showStreamInCurrentView =
 		streamState !== null && streamState.sessionId === activeSessionId;
 
@@ -222,25 +234,17 @@ export function AiChatDrawer() {
 			!canSubmitAiQuestion({
 				available,
 				readOnly: isReadOnly,
-				streaming: isStreaming,
+				streaming:
+					isStreaming || saving || Boolean(activeSessionId && !currentSession),
 				question: input,
 			})
 		) {
 			return;
 		}
 		const nextQuestion = input.trim();
-		setInput("");
+
 		setShowHistory(false);
 		await sendQuestion(nextQuestion);
-	}
-
-	async function handleDeleteSession(sessionId: string) {
-		setDeletingId(sessionId);
-		try {
-			await deleteSession(sessionId);
-		} finally {
-			setDeletingId(null);
-		}
 	}
 
 	if (!aiDrawerOpen) {
@@ -263,43 +267,34 @@ export function AiChatDrawer() {
 					<div className={styles.headerActions}>
 						{available ? (
 							<>
-								<Tooltip>
-									<Tooltip.Trigger>
-										<Button
-											isIconOnly
-											aria-label="新建会话"
-											onPress={() => {
-												setShowHistory(false);
-												startNewSession();
-											}}
-											size="sm"
-											variant="ghost"
-										>
-											<Plus className="size-4" />
-										</Button>
-									</Tooltip.Trigger>
-									<Tooltip.Content>新建会话</Tooltip.Content>
-								</Tooltip>
-								<Tooltip>
-									<Tooltip.Trigger>
-										<Button
-											isIconOnly
-											aria-label="历史会话"
-											aria-pressed={showHistory}
-											onPress={() => setShowHistory((prev) => !prev)}
-											size="sm"
-											variant={showHistory ? "secondary" : "ghost"}
-										>
-											<History className="size-4" />
-										</Button>
-									</Tooltip.Trigger>
-									<Tooltip.Content>历史会话</Tooltip.Content>
-								</Tooltip>
+								<Button
+									isIconOnly
+									aria-label="新建会话"
+									onPress={() => {
+										setShowHistory(false);
+										startNewSession();
+									}}
+									size="sm"
+									variant="ghost"
+								>
+									<Plus className="size-4" />
+								</Button>
+
+								<Button
+									isIconOnly
+									aria-label="历史会话"
+									aria-pressed={showHistory}
+									onPress={() => setShowHistory((prev) => !prev)}
+									size="sm"
+									variant={showHistory ? "secondary" : "ghost"}
+								>
+									<History className="size-4" />
+								</Button>
 							</>
 						) : null}
 						<Button
 							isIconOnly
-							aria-label="Close"
+							aria-label="关闭 AI 问答"
 							className={styles.closeTrigger}
 							onPress={closeAiDrawer}
 							size="sm"
@@ -399,8 +394,11 @@ export function AiChatDrawer() {
 											<Button
 												isIconOnly
 												aria-label={`删除会话 ${session.title}`}
-												isPending={deletingId === session.id}
-												onPress={() => void handleDeleteSession(session.id)}
+												isDisabled={
+													(isStreaming || saving) &&
+													streamState?.sessionId === session.id
+												}
+												onPress={() => setDeletingId(session.id)}
 												size="sm"
 												variant="ghost"
 											>
@@ -409,6 +407,16 @@ export function AiChatDrawer() {
 										</div>
 									);
 								})}
+								{hasMoreSessions ? (
+									<Button
+										size="sm"
+										variant="secondary"
+										isPending={loadingMore}
+										onPress={loadMoreSessions}
+									>
+										加载更多会话
+									</Button>
+								) : null}
 							</div>
 						)}
 					</div>
@@ -426,7 +434,7 @@ export function AiChatDrawer() {
 								{currentSession ? (
 									<Lock
 										aria-label="作用域已锁定"
-										className="text-muted size-3 shrink-0"
+										className="text-muted size-3.5 shrink-0"
 									/>
 								) : null}
 							</div>
@@ -517,9 +525,10 @@ export function AiChatDrawer() {
 
 									{showStreamInCurrentView && streamState ? (
 										<>
-											{messages[messages.length - 1]?.role !== "user" ||
-											messages[messages.length - 1]?.content !==
-												streamState.userQuestion ? (
+											{!persistedError &&
+											(messages[messages.length - 1]?.role !== "user" ||
+												messages[messages.length - 1]?.content !==
+													streamState.userQuestion) ? (
 												<div className={styles.messageRow}>
 													<div className={styles.messageUser}>
 														{streamState.userQuestion}
@@ -554,15 +563,26 @@ export function AiChatDrawer() {
 														<Alert status="danger">
 															<Alert.Indicator />
 															<Alert.Content>
-																<Alert.Title>问答失败</Alert.Title>
+																<Alert.Title>问答异常</Alert.Title>
 																<Alert.Description>
 																	{streamState.error}
+																	{!isReadOnly && !saving ? (
+																		<Button
+																			size="sm"
+																			variant="secondary"
+																			onPress={() =>
+																				setInput(streamState.userQuestion)
+																			}
+																		>
+																			重新填写问题
+																		</Button>
+																	) : null}
 																</Alert.Description>
 															</Alert.Content>
 														</Alert>
 													) : null}
 
-													{streamState.content ? (
+													{!persistedError && streamState.content ? (
 														<CitationTextBody
 															citations={streamState.citations}
 															content={streamState.content}
@@ -573,7 +593,9 @@ export function AiChatDrawer() {
 													) : null}
 
 													<CitationSourcesList
-														citations={streamState.citations}
+														citations={
+															persistedError ? [] : streamState.citations
+														}
 														onOpenCitation={(citation) =>
 															void openCitationPreview(citation)
 														}
@@ -591,7 +613,11 @@ export function AiChatDrawer() {
 								<textarea
 									aria-label="输入问题"
 									className={styles.textarea}
-									disabled={isReadOnly || isStreaming}
+									disabled={
+										isReadOnly ||
+										isStreaming ||
+										Boolean(activeSessionId && !currentSession)
+									}
 									onChange={(event) => setInput(event.target.value)}
 									onKeyDown={(event) => {
 										if (
@@ -628,7 +654,10 @@ export function AiChatDrawer() {
 											!canSubmitAiQuestion({
 												available,
 												readOnly: isReadOnly,
-												streaming: isStreaming,
+												streaming:
+													isStreaming ||
+													saving ||
+													Boolean(activeSessionId && !currentSession),
 												question: input,
 											})
 										}
@@ -636,7 +665,7 @@ export function AiChatDrawer() {
 										size="sm"
 									>
 										<SendHorizontal className="size-4" />
-										发送
+										{saving ? "保存中" : "发送"}
 									</Button>
 								)}
 							</div>
@@ -645,6 +674,19 @@ export function AiChatDrawer() {
 				)}
 			</aside>
 
+			<ConfirmDialog
+				open={deletingId !== null}
+				onOpenChange={(open) => {
+					if (!open) setDeletingId(null);
+				}}
+				title="删除问答会话"
+				description="该会话的全部消息和引用将永久删除，无法恢复。"
+				confirmLabel="永久删除"
+				danger
+				onConfirm={async () => {
+					if (deletingId) await deleteSession(deletingId);
+				}}
+			/>
 			<ScopePickerDialog
 				currentScope={draftScope}
 				onOpenChange={setScopePickerOpen}

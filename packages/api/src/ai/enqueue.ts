@@ -50,20 +50,25 @@ export async function markNodesPendingIndex(
 }
 
 export async function enqueueNodeIndexJobs(
+	db: Database,
 	queue: Pick<QueuePort, "enqueue">,
 	nodeIds: string[],
 	options?: { force?: boolean; logPrefix?: string },
-): Promise<number> {
+) {
 	const jobName = options?.force ? "ai.reindex" : "ai.index";
 	const logPrefix = options?.logPrefix ?? "[ai]";
 	let queuedCount = 0;
+	let existingCount = 0;
+	const failedIds: string[] = [];
 
 	for (const nodeId of nodeIds) {
 		try {
 			const payload = options?.force ? { nodeId, force: true } : { nodeId };
-			await queue.enqueue(jobName, payload);
-			queuedCount += 1;
+			const result = await queue.enqueue(jobName, payload);
+			if (result === "existing") existingCount++;
+			else queuedCount++;
 		} catch (error) {
+			failedIds.push(nodeId);
 			console.error(
 				`${logPrefix} AI 文档索引任务入队失败（nodeId=${nodeId}）`,
 				error instanceof Error ? error.message : String(error),
@@ -71,7 +76,23 @@ export async function enqueueNodeIndexJobs(
 		}
 	}
 
-	return queuedCount;
+	if (failedIds.length) {
+		// 不覆盖已经被 Worker 接手或完成的任务。
+		await db
+			.update(aiDocumentIndexes)
+			.set({
+				status: "failed",
+				error: "未能提交文档索引任务，请重试",
+				updatedAt: new Date(),
+			})
+			.where(
+				and(
+					inArray(aiDocumentIndexes.nodeId, failedIds),
+					eq(aiDocumentIndexes.status, "pending"),
+				),
+			);
+	}
+	return { queuedCount, existingCount, failedCount: failedIds.length };
 }
 
 /**
@@ -94,7 +115,7 @@ export async function enqueueAiIndexForNodes(
 		if (!config?.enabled || !config.embedding.model.trim()) return;
 
 		await markNodesPendingIndex(db, eligibleIds, now());
-		await enqueueNodeIndexJobs(queue, eligibleIds, {
+		await enqueueNodeIndexJobs(db, queue, eligibleIds, {
 			logPrefix: "[file-space]",
 		});
 	} catch (error) {
@@ -168,7 +189,7 @@ export async function enqueueAiIndexForRestoredNodes(
 		if (missingOrStaleIds.length === 0) return;
 
 		await markNodesPendingIndex(db, missingOrStaleIds, now());
-		await enqueueNodeIndexJobs(queue, missingOrStaleIds, {
+		await enqueueNodeIndexJobs(db, queue, missingOrStaleIds, {
 			logPrefix: "[file-space]",
 		});
 	} catch (error) {

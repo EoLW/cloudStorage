@@ -1354,7 +1354,7 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 		});
 		expect(singleRes).toEqual({
 			nodeId: doc.node.id,
-			status: "pending",
+			status: "failed",
 			enqueued: false,
 		});
 
@@ -1365,6 +1365,7 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 			});
 			expect(rebuildRes.totalEligible).toBeGreaterThanOrEqual(1);
 			expect(rebuildRes.queuedCount).toBe(0);
+			expect(rebuildRes.failedCount).toBeGreaterThan(0);
 		} finally {
 			const existingMap = new Map(
 				existingIndexesSnapshot.map((row) => [row.nodeId, row]),

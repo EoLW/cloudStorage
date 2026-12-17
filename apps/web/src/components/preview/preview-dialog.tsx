@@ -24,11 +24,10 @@ import { type FileKind, getFileKind, isTextLike } from "@/lib/file-kinds";
 import { formatBytes } from "@/lib/format";
 import {
 	buildPdfPreviewTarget,
-	buildTextPreviewLines,
+	buildTextPreviewBlocks,
 	createMarkdownSanitizeSchema,
 	MAX_OFFICE_PREVIEW_BYTES,
 	rehypeMarkdownHeadingAnchors,
-	resolveMarkdownCitationTarget,
 	resolveTextPreviewMode,
 	type SanitizedDocxNode,
 	sanitizeDocxHtml,
@@ -191,6 +190,7 @@ export function PreviewDialog({
 				if (kind === "docx") {
 					const mammoth = await import("mammoth");
 					const result = await mammoth.convertToHtml({ arrayBuffer: buffer });
+					if (controller.signal.aborted) return;
 					setState({ status: "ready", html: result.value });
 					return;
 				}
@@ -246,7 +246,7 @@ export function PreviewDialog({
 				>
 					<header className={styles.header}>
 						<div className={styles.title}>
-							{node ? <FileKindIcon className="size-5" node={node} /> : null}
+							{node ? <FileKindIcon className="size-6" node={node} /> : null}
 							<div>
 								<strong title={title}>{title}</strong>
 								<span>{node ? kindLabel(kind) : ""}</span>
@@ -316,7 +316,7 @@ export function PreviewDialog({
 							imageError ? (
 								<div className={styles.fallback}>
 									<div className={styles.fallbackIcon}>
-										<FileWarning className="size-7" />
+										<FileWarning className="size-6" />
 									</div>
 									<div>
 										<strong>图片加载失败</strong>
@@ -362,7 +362,7 @@ export function PreviewDialog({
 							</video>
 						) : kind === "audio" ? (
 							<div className={styles.audioWrap}>
-								<FileKindIcon className="size-12" node={node} />
+								<FileKindIcon className="size-6" node={node} />
 								<audio
 									className={styles.audio}
 									controls
@@ -438,7 +438,7 @@ export function PreviewDialog({
 						) : (
 							<div className={styles.fallback}>
 								<div className={styles.fallbackIcon}>
-									<FileWarning className="size-7" />
+									<FileWarning className="size-6" />
 								</div>
 								<div>
 									<strong>该格式暂不支持在线预览</strong>
@@ -491,7 +491,7 @@ function PreviewAsync({
 				<div className={styles.oversizedCard}>
 					<div className={styles.oversizedCardHeader}>
 						<div className={styles.oversizedCardIcon}>
-							<FileText className="size-5" />
+							<FileText className="size-6" />
 						</div>
 						<div>
 							<strong>文件超过 2 MB 在线全文预览上限</strong>
@@ -583,9 +583,9 @@ function MarkdownBody({
 		[mod],
 	);
 
-	const citationTarget = useMemo(
-		() => resolveMarkdownCitationTarget(text, locator),
-		[locator, text],
+	const headingPlugin = useMemo(
+		() => () => rehypeMarkdownHeadingAnchors(locator),
+		[locator],
 	);
 
 	useEffect(() => {
@@ -598,7 +598,8 @@ function MarkdownBody({
 		)) {
 			prev.removeAttribute("data-citation-active");
 		}
-		const targetId = citationTarget.targetId;
+		const targetId =
+			locator?.kind === "markdown" ? "md-heading-citation" : null;
 		if (!targetId) {
 			return;
 		}
@@ -612,7 +613,7 @@ function MarkdownBody({
 				break;
 			}
 		}
-	}, [citationTarget.targetId, mod]);
+	}, [locator, mod, text]);
 
 	if (!mod || !sanitizeSchema) {
 		return (
@@ -627,10 +628,7 @@ function MarkdownBody({
 	return (
 		<article className={styles.markdown} ref={articleRef}>
 			<ReactMarkdown
-				rehypePlugins={[
-					rehypeMarkdownHeadingAnchors,
-					[rehypeSanitize, sanitizeSchema],
-				]}
+				rehypePlugins={[headingPlugin, [rehypeSanitize, sanitizeSchema]]}
 				remarkPlugins={[remarkGfm]}
 			>
 				{text}
@@ -647,45 +645,35 @@ function CodeTextBody({
 	locator: AiChunkLocator | null;
 }) {
 	const containerRef = useRef<HTMLDivElement | null>(null);
-	const { lines, firstMatchLine } = useMemo(
-		() => buildTextPreviewLines(text, locator),
-		[locator, text],
+	const { before, hit, after } = useMemo(
+		() => buildTextPreviewBlocks(text, locator),
+		[text, locator],
 	);
-
 	useEffect(() => {
-		if (firstMatchLine === null) {
-			return;
-		}
-		const target = containerRef.current?.querySelector<HTMLElement>(
-			'[data-citation-first="true"]',
-		);
-		target?.scrollIntoView({ behavior: "smooth", block: "center" });
-	}, [firstMatchLine]);
-
+		if (hit !== null)
+			containerRef.current
+				?.querySelector<HTMLElement>('[data-citation-first="true"]')
+				?.scrollIntoView({ behavior: "smooth", block: "center" });
+	}, [hit]);
 	return (
 		<div
 			className={styles.codeLines}
 			data-testid="code-preview-content"
 			ref={containerRef}
 		>
-			{lines.map((line) => (
-				<div
-					key={line.lineNumber}
-					className={
-						line.highlighted
-							? `${styles.codeLine} ${styles.codeLineHit}`
-							: styles.codeLine
-					}
-					data-citation-first={line.isFirstMatch ? "true" : undefined}
-					data-citation-hit={line.highlighted ? "true" : undefined}
-					data-line-number={line.lineNumber}
-				>
-					<span aria-hidden="true" className={styles.lineNumber}>
-						{line.lineNumber}
-					</span>
-					<span className={styles.lineText}>{line.text || "\u00a0"}</span>
-				</div>
-			))}
+			<pre className={styles.lineText}>
+				{before}
+				{hit !== null ? (
+					<mark
+						className={styles.codeLineHit}
+						data-citation-first="true"
+						data-citation-hit="true"
+					>
+						{hit}
+					</mark>
+				) : null}
+				{after}
+			</pre>
 		</div>
 	);
 }

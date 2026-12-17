@@ -85,7 +85,7 @@ export async function enqueueWithTerminalCleanup(
 	name: QueueJobName,
 	payload: Record<string, unknown>,
 	options?: { jobId?: string; delayMs?: number },
-): Promise<void> {
+): Promise<void | "existing"> {
 	try {
 		await withTimeout(
 			Promise.resolve(queue.waitUntilReady()),
@@ -97,6 +97,12 @@ export async function enqueueWithTerminalCleanup(
 			const existing = await withTimeout(queue.getJob(jobId), 5000, "任务入队");
 			if (existing) {
 				const state = await withTimeout(existing.getState(), 5000, "任务入队");
+				if (
+					isAiQueueJob(name) &&
+					!shouldRemoveExistingJob(state) &&
+					state !== "unknown"
+				)
+					return "existing";
 				if (shouldRemoveExistingJob(state)) {
 					await withTimeout(
 						Promise.resolve(existing.remove()),
@@ -153,10 +159,10 @@ export function createRoutedQueuePort(queues: {
 			name: QueueJobName,
 			payload: Record<string, unknown>,
 			options?: { jobId?: string; delayMs?: number },
-		): Promise<void> {
+		): Promise<void | "existing"> {
 			const target = isAiQueueJob(name) ? queues.aiQueue : queues.mainQueue;
 			const jobId = resolveQueueJobId(name, payload, options?.jobId);
-			await enqueueWithTerminalCleanup(target, name, payload, {
+			return enqueueWithTerminalCleanup(target, name, payload, {
 				...options,
 				jobId,
 			});

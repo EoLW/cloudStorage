@@ -124,7 +124,9 @@ describe("AI 独立队列路由、去重与双 Worker 停机", () => {
 		expect(aiQueue.added[0]?.options.jobId).toBe("ai_index_node_dup_1");
 
 		// 仍在 waiting 时重复入队：保持原生去重，不删除在途任务，不堆积重复任务
-		await port.enqueue("ai.index", { nodeId: "node_dup_1" });
+		expect(await port.enqueue("ai.index", { nodeId: "node_dup_1" })).toBe(
+			"existing",
+		);
 		expect(aiQueue.removedIds).toEqual([]);
 		expect(aiQueue.added).toHaveLength(1);
 

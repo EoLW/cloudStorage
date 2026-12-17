@@ -91,7 +91,7 @@ export function getFileKind(
 		return "folder";
 	}
 	const ext = extensionOf(node);
-	const mime = node.mimeType ?? "";
+	const mime = (node.mimeType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
 
 	if (IMAGE_EXT.has(ext) || mime.startsWith("image/")) {
 		return ext === "svg" ? "image" : "image";
@@ -105,19 +105,23 @@ export function getFileKind(
 	if (AUDIO_EXT.has(ext) || mime.startsWith("audio/")) {
 		return "audio";
 	}
-	if (ext === "md" || ext === "markdown") {
+	if (ext === "md" || ext === "markdown" || mime === "text/markdown") {
 		return "markdown";
 	}
-	if (ext === "docx") {
+	if (ext === "docx" || mime === DOCX_MIME_TYPE) {
 		return "docx";
 	}
 	if (ext === "xlsx" || ext === "xlsm") {
 		return "xlsx";
 	}
-	if (CODE_EXT.has(ext)) {
+	if (CODE_EXT.has(ext) || node.name.trim().toLowerCase() === "dockerfile") {
 		return "code";
 	}
-	if (TEXT_EXT.has(ext) || mime.startsWith("text/")) {
+	if (
+		TEXT_EXT.has(ext) ||
+		mime.startsWith("text/") ||
+		AI_EXTRA_TEXT_MIME_TYPES.has(mime)
+	) {
 		return "text";
 	}
 	if (ARCHIVE_EXT.has(ext)) {
@@ -179,21 +183,7 @@ export function isAiIndexableFile(
 		return false;
 	}
 	const kind = getFileKind(node);
-	if (
-		kind === "markdown" ||
-		kind === "text" ||
-		kind === "code" ||
-		kind === "pdf" ||
-		kind === "docx"
-	) {
-		return true;
-	}
-	const mime = (node.mimeType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
-	return (
-		node.name.trim().toLowerCase() === "dockerfile" ||
-		mime === DOCX_MIME_TYPE ||
-		AI_EXTRA_TEXT_MIME_TYPES.has(mime)
-	);
+	return isTextLike(node) || kind === "pdf" || kind === "docx";
 }
 
 export const IMAGE_MIME_BY_EXT: Record<string, string> = {

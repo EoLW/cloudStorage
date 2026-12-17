@@ -317,6 +317,9 @@ test.describe
 				.getByRole("link", { name: "收藏" })
 				.click();
 			await page.waitForURL(/\/favorites/);
+			await expect(
+				page.getByRole("button", { name: "停止生成" }),
+			).toBeVisible();
 			await expect(drawer).toBeHidden({ timeout: 10_000 });
 			await expect(
 				page.locator('button[aria-label="打开 AI 问答"]'),
@@ -346,8 +349,16 @@ test.describe
 			});
 			await expect(drawer.getByText(/流式片段1：/)).toBeVisible();
 
+			await input.fill("下一问草稿");
+			await expect(
+				drawer.getByRole("button", { name: "发送问题" }),
+			).toBeEnabled();
+			await expect(input).toHaveValue("下一问草稿");
 			// 确认关闭按钮随头部操作区排布，不遮挡相邻的历史会话按钮。
-			const close = drawer.getByRole("button", { name: "Close", exact: true });
+			const close = drawer.getByRole("button", {
+				name: "关闭 AI 问答",
+				exact: true,
+			});
 			await expect(close).toHaveCSS("position", "static");
 			await drawer.getByLabel("历史会话", { exact: true }).click();
 			await expect(drawer.getByText(scopedFolderName).first()).toBeVisible();
@@ -641,6 +652,31 @@ test.describe
 			).toBeVisible();
 
 			await adminContext.close();
+			// 同一标签页登出再登录，不能复用前一位管理员的问答历史。
+			await page.goto("/files");
+			const founderDrawer = await openAiDrawer(page);
+			await founderDrawer.getByLabel("历史会话").click();
+			await expect(
+				founderDrawer.getByText(scopedFolderName).first(),
+			).toBeVisible();
+			await page.getByRole("button", { name: "账户菜单" }).click();
+			await page.getByRole("menuitem", { name: "退出登录" }).click();
+			await page.waitForURL(/\/login/);
+			await page.getByLabel("用户名或邮箱").fill(normalEmail);
+			await page.getByLabel("密码", { exact: true }).fill(normalPass);
+			await page.getByRole("button", { name: "登录", exact: true }).click();
+			await page.waitForURL("**/files");
+			const switched = await openAiDrawer(page);
+			await switched.getByLabel("历史会话").click();
+			await expect(switched.getByText(scopedFolderName)).toHaveCount(0);
+			await expect(
+				switched.getByText(/部署指南中的混合检索要求/).first(),
+			).toBeVisible();
+			await switched.getByRole("button", { name: /删除会话/ }).click();
+			const confirm = page.getByRole("dialog", { name: "删除问答会话" });
+			await expect(confirm.getByText(/无法恢复/)).toBeVisible();
+			await confirm.getByRole("button", { name: "永久删除" }).click();
+			await expect(switched.getByText("暂无历史会话")).toBeVisible();
 
 			// 7c. 匿名分享访问者页面 /s/<token> 无任何 AI 入口且接口 401
 			const anonContext = await browser.newContext();

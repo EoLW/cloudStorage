@@ -54,6 +54,8 @@ export function TrashView() {
 	function invalidate() {
 		void queryClient.invalidateQueries({ queryKey: ["trash"] });
 		void queryClient.invalidateQueries({ queryKey: ["files"] });
+		void queryClient.invalidateQueries({ queryKey: ["ai", "sessions"] });
+		void queryClient.invalidateQueries({ queryKey: ["ai", "session"] });
 		void queryClient.invalidateQueries({ queryKey: ["shares"] });
 	}
 

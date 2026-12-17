@@ -189,6 +189,7 @@ export type AiModule = {
 	retrieve(input: AiRetrieveInput): Promise<AiRetrieveResult>;
 	getChatAvailability(): Promise<AiChatAvailability>;
 	listChatSessions(input: {
+		offset?: number;
 		userId: string;
 		limit?: number;
 	}): Promise<AiChatSessionSummary[]>;

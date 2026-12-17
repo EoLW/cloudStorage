@@ -66,51 +66,33 @@ export function buildPdfPreviewTarget(
 	};
 }
 
-export type TextPreviewLine = {
-	lineNumber: number;
-	text: string;
-	highlighted: boolean;
-	isFirstMatch: boolean;
-};
-
-/**
- * 将文本 / 代码按行切分，并按引用行区间（1-based 闭区间）计算高亮标记。
- */
-export function buildTextPreviewLines(
+export function buildTextPreviewBlocks(
 	rawText: string,
 	locator: AiChunkLocator | null,
-): {
-	lines: TextPreviewLine[];
-	firstMatchLine: number | null;
-} {
-	const normalized = rawText.replace(/\r\n?/g, "\n");
-	const rawLines = normalized.split("\n");
-	const range =
-		locator && (locator.kind === "text" || locator.kind === "markdown")
-			? {
-					start: Math.max(1, locator.lineStart),
-					end: Math.max(locator.lineStart, locator.lineEnd),
-				}
-			: null;
-
-	let firstMatchLine: number | null = null;
-	const lines: TextPreviewLine[] = rawLines.map((text, index) => {
-		const lineNumber = index + 1;
-		const highlighted =
-			range !== null && lineNumber >= range.start && lineNumber <= range.end;
-		const isFirstMatch = highlighted && firstMatchLine === null;
-		if (isFirstMatch) {
-			firstMatchLine = lineNumber;
+) {
+	const text = rawText.replace(/\r\n?/g, "\n");
+	if (locator?.kind !== "text" && locator?.kind !== "markdown")
+		return { before: text, hit: null, after: "" };
+	let start = 0;
+	for (let i = 1; i < locator.lineStart; i++) {
+		const pos = text.indexOf("\n", start);
+		if (pos === -1) return { before: text, hit: null, after: "" };
+		start = pos + 1;
+	}
+	let end = start;
+	for (let i = locator.lineStart; i <= locator.lineEnd; i++) {
+		const pos = text.indexOf("\n", end);
+		if (pos === -1) {
+			end = text.length;
+			break;
 		}
-		return {
-			lineNumber,
-			text,
-			highlighted,
-			isFirstMatch,
-		};
-	});
-
-	return { lines, firstMatchLine };
+		end = pos + 1;
+	}
+	return {
+		before: text.slice(0, start),
+		hit: text.slice(start, end),
+		after: text.slice(end),
+	};
 }
 
 // ============================================================================
@@ -183,181 +165,8 @@ export function createMarkdownHeadingId(
 	return occurrence > 1 ? `${base}-${occurrence}` : base;
 }
 
-export type MarkdownHeadingEntry = {
-	level: number;
-	title: string;
-	headingPath: string[];
-	lineNumber: number;
-	id: string;
-};
-
-function parseFenceDelimiter(
-	line: string,
-): { marker: "`" | "~"; len: number } | null {
-	const match = line.match(/^\s*(`{3,}|~{3,})/);
-	const delimiter = match?.[1];
-	if (!delimiter) return null;
-	return {
-		marker: delimiter[0] === "~" ? "~" : "`",
-		len: delimiter.length,
-	};
-}
-
-function parseAtxHeading(
-	line: string,
-): { level: number; title: string } | null {
-	const match = line.match(/^(#{1,6})\s+(.+?)\s*$/);
-	if (!match?.[1] || !match[2]) return null;
-	const level = match[1].length;
-	const title = match[2].replace(/\s+#+\s*$/, "").trim();
-	if (!title) return null;
-	return { level, title };
-}
-
-/**
- * 从 Markdown 原文提取所有 ATX 标题、行号及其确定性锚点 ID（与服务端分块器规则一致）。
- */
-export function extractMarkdownHeadingsWithIds(
-	markdown: string,
-): MarkdownHeadingEntry[] {
-	const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
-	const stack: Array<{ level: number; title: string }> = [];
-	const occurrences = new Map<string, number>();
-	const entries: MarkdownHeadingEntry[] = [];
-	let activeFence: { marker: "`" | "~"; len: number } | null = null;
-
-	for (let i = 0; i < lines.length; i += 1) {
-		const line = lines[i] ?? "";
-		const fence = parseFenceDelimiter(line);
-		if (fence) {
-			if (!activeFence) {
-				activeFence = fence;
-			} else if (
-				activeFence.marker === fence.marker &&
-				fence.len >= activeFence.len &&
-				/^\s*(`+|~+)\s*$/.test(line)
-			) {
-				activeFence = null;
-			}
-		}
-
-		if (activeFence) {
-			continue;
-		}
-
-		const heading = parseAtxHeading(line);
-		if (!heading) {
-			continue;
-		}
-
-		while (
-			stack.length > 0 &&
-			(stack[stack.length - 1]?.level ?? 0) >= heading.level
-		) {
-			stack.pop();
-		}
-		stack.push(heading);
-
-		const headingPath = stack.map((item) => item.title);
-		const normalizedKey = headingPath
-			.map(normalizeMarkdownHeadingText)
-			.filter(Boolean)
-			.join(" / ");
-		const count = (occurrences.get(normalizedKey) ?? 0) + 1;
-		occurrences.set(normalizedKey, count);
-
-		entries.push({
-			level: heading.level,
-			title: heading.title,
-			headingPath,
-			lineNumber: i + 1,
-			id: createMarkdownHeadingId(headingPath, count),
-		});
-	}
-
-	return entries;
-}
-
-export type MarkdownCitationTarget = {
-	targetId: string | null;
-	matchedBy: "headingPath" | "leafHeading" | "lineFallback" | null;
-};
-
-/**
- * 按引用定位解析 Markdown 目标标题锚点：
- * 1. 优先精确匹配 `headingPath`；
- * 2. 次选匹配末级标题；
- * 3. 最后按 `lineStart` 回退至最近所属标题。
- */
-export function resolveMarkdownCitationTarget(
-	markdown: string,
-	locator: AiChunkLocator | null,
-): MarkdownCitationTarget {
-	if (locator?.kind !== "markdown") {
-		return { targetId: null, matchedBy: null };
-	}
-
-	const headings = extractMarkdownHeadingsWithIds(markdown);
-	if (headings.length === 0) {
-		return { targetId: null, matchedBy: null };
-	}
-
-	const targetPath = locator.headingPath
-		.map(normalizeMarkdownHeadingText)
-		.filter(Boolean);
-
-	if (targetPath.length > 0) {
-		const targetPathKey = targetPath.join(" / ");
-		const exactCandidates = headings.filter(
-			(item) =>
-				item.headingPath
-					.map(normalizeMarkdownHeadingText)
-					.filter(Boolean)
-					.join(" / ") === targetPathKey,
-		);
-		if (exactCandidates.length > 0) {
-			const best = exactCandidates.reduce((prev, curr) =>
-				Math.abs(curr.lineNumber - locator.lineStart) <
-				Math.abs(prev.lineNumber - locator.lineStart)
-					? curr
-					: prev,
-			);
-			return { targetId: best.id, matchedBy: "headingPath" };
-		}
-
-		const leafTarget = targetPath[targetPath.length - 1];
-		if (leafTarget) {
-			const leafCandidates = headings.filter(
-				(item) => normalizeMarkdownHeadingText(item.title) === leafTarget,
-			);
-			if (leafCandidates.length > 0) {
-				const best = leafCandidates.reduce((prev, curr) =>
-					Math.abs(curr.lineNumber - locator.lineStart) <
-					Math.abs(prev.lineNumber - locator.lineStart)
-						? curr
-						: prev,
-				);
-				return { targetId: best.id, matchedBy: "leafHeading" };
-			}
-		}
-	}
-
-	// 行号兜底：找到不晚于 lineStart 的最近标题；若在首标题之前则取首标题
-	let fallbackHeading: MarkdownHeadingEntry | null = null;
-	for (const item of headings) {
-		if (item.lineNumber <= locator.lineStart) {
-			fallbackHeading = item;
-		} else {
-			break;
-		}
-	}
-	const chosen = fallbackHeading ?? headings[0] ?? null;
-	return chosen
-		? { targetId: chosen.id, matchedBy: "lineFallback" }
-		: { targetId: null, matchedBy: null };
-}
-
 type HastNodeLike = {
+	position?: { start?: { line?: number } };
 	type?: string;
 	tagName?: string;
 	value?: string;
@@ -378,11 +187,12 @@ function extractHastText(node: HastNodeLike): string {
 /**
  * Rehype 插件：为 Markdown 渲染树中的 `h1`–`h6` 节点赋予确定性锚点 ID。
  */
-export function rehypeMarkdownHeadingAnchors() {
+export function rehypeMarkdownHeadingAnchors(locator?: AiChunkLocator | null) {
 	return (tree: HastNodeLike) => {
 		const stack: Array<{ level: number; title: string }> = [];
 		const occurrences = new Map<string, number>();
 
+		let activeHeading: HastNodeLike | null = null;
 		function visit(node: HastNodeLike) {
 			if (node.type === "element" && typeof node.tagName === "string") {
 				const level = HEADING_TAG_LEVELS[node.tagName.toLowerCase()];
@@ -408,6 +218,13 @@ export function rehypeMarkdownHeadingAnchors() {
 						node.properties = {};
 					}
 					node.properties.id = createMarkdownHeadingId(headingPath, count);
+					// 使用实际渲染树的源行，涵盖实体、行内标记及下划线标题。
+					if (
+						locator?.kind === "markdown" &&
+						(node.position?.start?.line ?? Number.POSITIVE_INFINITY) <=
+							locator.lineStart
+					)
+						activeHeading = node;
 				}
 			}
 
@@ -419,6 +236,8 @@ export function rehypeMarkdownHeadingAnchors() {
 		}
 
 		visit(tree);
+		const hit = activeHeading as HastNodeLike | null;
+		if (hit?.properties) hit.properties.id = "md-heading-citation";
 	};
 }
 

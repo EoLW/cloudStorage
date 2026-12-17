@@ -46,9 +46,10 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-
-import { useAiChat } from "@/components/ai/ai-chat-provider";
+import { useAiControls } from "@/components/ai/ai-chat-provider";
 import { useUploads } from "@/components/upload/upload-provider";
+import { resolveAiIndexBadgePresentation } from "@/lib/ai-index-badge-presentation";
+import { showIndexReceipt } from "@/lib/ai-index-feedback";
 import { api, dataUrl, errorMessage } from "@/lib/api";
 import type { FileNode } from "@/lib/api-types";
 import { isAiIndexableFile, isPreviewable } from "@/lib/file-kinds";
@@ -244,7 +245,7 @@ export function FileBrowser({
 	const queryClient = useQueryClient();
 	const { openDialog, setDefaultTarget, enqueueSelection } = useUploads();
 	const { detailsNodeId, openDetailsDrawer, closeDetailsDrawer, askInScope } =
-		useAiChat();
+		useAiControls();
 
 	const [view, setView] = useState<FileListView>("list");
 	const [sort, setSort] = useState<SortKey>(
@@ -515,6 +516,8 @@ export function FileBrowser({
 
 	function invalidateAll() {
 		void queryClient.invalidateQueries({ queryKey: ["files"] });
+		void queryClient.invalidateQueries({ queryKey: ["ai", "sessions"] });
+		void queryClient.invalidateQueries({ queryKey: ["ai", "session"] });
 		void queryClient.invalidateQueries({ queryKey: ["recent"] });
 		void queryClient.invalidateQueries({ queryKey: ["favorites"] });
 		void queryClient.invalidateQueries({ queryKey: ["search"] });
@@ -529,13 +532,7 @@ export function FileBrowser({
 		});
 		try {
 			const result = await api.ai.indexNode({ nodeId: node.id });
-			if (result.enqueued) {
-				toast.success(`「${node.name}」已加入文档索引队列`);
-			} else if (result.status === "ready") {
-				toast.success(`「${node.name}」文档索引已就绪`);
-			} else {
-				toast.info(`「${node.name}」正在后台建立索引`);
-			}
+			showIndexReceipt(result);
 			await queryClient.invalidateQueries({ queryKey: ["ai", "index-status"] });
 		} catch (indexError) {
 			toast.error(errorMessage(indexError));
@@ -752,21 +749,17 @@ export function FileBrowser({
 			...(!multi && aiIndexEnabled && isAiIndexableFile(node)
 				? (() => {
 						const indexItem = aiIndexItems?.[node.id];
-						const status = indexItem?.status ?? "unindexed";
+						const presentation = resolveAiIndexBadgePresentation({
+							item: indexItem,
+							aiEnabled: aiIndexEnabled,
+							hasTrigger: true,
+						});
 						const inProgress =
-							status === "pending" ||
-							status === "indexing" ||
+							indexItem?.status === "pending" ||
+							indexItem?.status === "indexing" ||
 							aiIndexingNodeIds.has(node.id);
-						if (status === "ready" && indexItem?.currentModelMatched) {
-							return [];
-						}
-						const label = inProgress
-							? "文档索引中"
-							: status === "failed"
-								? "重试文档索引"
-								: status === "ready"
-									? "重新建立文档索引"
-									: "建立文档索引";
+						if (!presentation.canTrigger && !inProgress) return [];
+						const label = inProgress ? "文档索引中" : presentation.actionLabel;
 						return [
 							{
 								id: "ai-index",

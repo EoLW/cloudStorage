@@ -208,6 +208,7 @@ export const aiRouter = {
 			z
 				.object({
 					limit: z.number().int().min(1).max(100).optional(),
+					offset: z.number().int().nonnegative().optional(),
 				})
 				.optional(),
 		)
@@ -215,8 +216,15 @@ export const aiRouter = {
 			const items = await aiFromContext(context).listChatSessions({
 				userId: context.user.id,
 				limit: input?.limit,
+				offset: input?.offset,
 			});
-			return { items };
+			return {
+				items,
+				nextOffset:
+					items.length === (input?.limit ?? 50)
+						? (input?.offset ?? 0) + items.length
+						: null,
+			};
 		}),
 
 	getSession: protectedProcedure

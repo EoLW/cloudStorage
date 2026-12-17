@@ -58,6 +58,28 @@ const SAMPLE_CITATIONS: AiChatCitation[] = [
 ];
 
 describe("ai-chat-sse", () => {
+	it("传输提前结束时保留已接收文本并报告异常", async () => {
+		const text: string[] = [];
+		await expect(
+			consumeSseStream(
+				new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.enqueue(
+							new TextEncoder().encode(
+								'event: delta\ndata: {"text":"部分回答"}\n\n',
+							),
+						);
+						controller.close();
+					},
+				}),
+				(event) => {
+					if (event.type === "delta") text.push(event.text);
+				},
+				true,
+			),
+		).rejects.toThrow("连接已中断");
+		expect(text).toEqual(["部分回答"]);
+	});
 	it("parses chunked SSE frames, ignores keepalive comments, and supports CRLF", () => {
 		const parser = createSseEventParser();
 		const events: AiChatSseEvent[] = [];

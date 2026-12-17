@@ -481,6 +481,7 @@ export function createOpenAiCompatibleClient(
 				request.signal.addEventListener("abort", onAbort, { once: true });
 			}
 
+			let completed = false;
 			try {
 				while (true) {
 					if (request.signal?.aborted) {
@@ -489,7 +490,16 @@ export function createOpenAiCompatibleClient(
 					}
 
 					const { done, value } = await reader.read();
-					if (done) break;
+					if (request.signal?.aborted)
+						throw new AiError(AI_ERROR_CODES.AI_ABORTED, "请求已取消");
+					if (done) {
+						if (!completed && buffer.trim() !== "data: [DONE]")
+							throw new AiError(
+								AI_ERROR_CODES.AI_UPSTREAM_ERROR,
+								"模型连接提前结束，回答可能不完整，请手动重试",
+							);
+						break;
+					}
 
 					buffer += decoder.decode(value, { stream: true });
 					const lines = buffer.split(/\r?\n/);
@@ -499,11 +509,18 @@ export function createOpenAiCompatibleClient(
 						const trimmed = line.trim();
 						if (!trimmed?.startsWith("data:")) continue;
 						const data = trimmed.slice(5).trim();
-						if (!data || data === "[DONE]") continue;
+						if (data === "[DONE]") {
+							completed = true;
+							break;
+						}
+						if (!data) continue;
 
 						let chunk: {
 							model?: string;
-							choices?: Array<{ delta?: { content?: string | null } }>;
+							choices?: Array<{
+								finish_reason?: string | null;
+								delta?: { content?: string | null };
+							}>;
 							usage?: unknown;
 						};
 						try {
@@ -519,6 +536,7 @@ export function createOpenAiCompatibleClient(
 						if (parsedUsage) {
 							usage = parsedUsage;
 						}
+						if (chunk.choices?.[0]?.finish_reason) completed = true;
 						const deltaText = chunk.choices?.[0]?.delta?.content;
 						if (typeof deltaText === "string" && deltaText.length > 0) {
 							yield { type: "delta", text: deltaText };

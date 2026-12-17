@@ -1,6 +1,6 @@
 .panel {
 	position: fixed;
-	top: 61px;
+	top: var(--drive-topbar-height);
 	right: 0;
 	bottom: 0;
 	width: min(460px, 96vw);
@@ -8,7 +8,7 @@
 	flex-direction: column;
 	background: var(--surface);
 	border-left: 1px solid var(--border);
-	box-shadow: -8px 0 28px -12px rgba(0, 0, 0, 0.22);
+	box-shadow: var(--overlay-shadow);
 	z-index: 25;
 }
 
@@ -105,7 +105,7 @@
 	place-items: center;
 	width: 2.75rem;
 	height: 2.75rem;
-	border-radius: 0.9rem;
+	border-radius: calc(var(--radius) * 0.9);
 	background: color-mix(in oklch, var(--accent) 13%, transparent);
 	color: var(--accent);
 }
@@ -191,7 +191,8 @@
 	align-self: flex-end;
 	max-width: 86%;
 	padding: 0.6rem 0.85rem;
-	border-radius: 0.9rem 0.9rem 0.25rem 0.9rem;
+	border-radius: calc(var(--radius) * 0.9) calc(var(--radius) * 0.9)
+		calc(var(--radius) * 0.25) calc(var(--radius) * 0.9);
 	background: color-mix(in oklch, var(--accent) 14%, var(--surface));
 	border: 1px solid color-mix(in oklch, var(--accent) 26%, var(--border));
 	color: var(--foreground);
@@ -205,7 +206,8 @@
 	align-self: flex-start;
 	width: 100%;
 	padding: 0.75rem 0.85rem;
-	border-radius: 0.9rem 0.9rem 0.9rem 0.25rem;
+	border-radius: calc(var(--radius) * 0.9) calc(var(--radius) * 0.9)
+		calc(var(--radius) * 0.9) calc(var(--radius) * 0.25);
 	background: var(--surface);
 	border: 1px solid var(--border);
 	color: var(--foreground);
@@ -284,7 +286,7 @@
 	width: 100%;
 	padding: 0.45rem 0.55rem;
 	border: 1px solid var(--separator);
-	border-radius: 0.55rem;
+	border-radius: calc(var(--radius) * 0.55);
 	background: color-mix(in oklch, var(--surface-secondary) 60%, var(--surface));
 	color: var(--foreground);
 	text-align: left;
@@ -418,7 +420,7 @@
 	width: 100%;
 	padding: 0.5rem 0.65rem;
 	border: none;
-	border-radius: 0.55rem;
+	border-radius: calc(var(--radius) * 0.55);
 	background: transparent;
 	color: var(--foreground);
 	font-size: 0.84rem;

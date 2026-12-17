@@ -501,15 +501,24 @@ export async function getAiChatAvailability(
 
 export async function listUserChatSessions(
 	deps: Pick<AiChatDeps, "db">,
-	input: { userId: string; limit?: number },
+	input: { userId: string; limit?: number; offset?: number },
 ): Promise<AiChatSessionSummary[]> {
 	const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
 	const sessions = await deps.db
 		.select()
 		.from(aiChatSessions)
-		.where(eq(aiChatSessions.userId, input.userId))
-		.orderBy(desc(aiChatSessions.updatedAt), desc(aiChatSessions.createdAt))
-		.limit(limit);
+		.where(
+			and(
+				eq(aiChatSessions.userId, input.userId),
+				inArray(
+					aiChatSessions.id,
+					deps.db.select({ id: aiChatMessages.sessionId }).from(aiChatMessages),
+				),
+			),
+		)
+		.orderBy(desc(aiChatSessions.updatedAt), desc(aiChatSessions.id))
+		.limit(limit)
+		.offset(input.offset ?? 0);
 
 	if (sessions.length === 0) return [];
 

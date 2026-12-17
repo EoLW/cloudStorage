@@ -98,7 +98,7 @@ describe("Phase 1 AI RAG 前端缺陷回归属性测试", () => {
 					// 模拟 SSE 早发 session 事件时，React Query 发起的旧 getSession 查询（在途）
 					const earlyFetchPromise = queryClient
 						.fetchQuery({
-							queryKey: ["ai", "session", sessionId],
+							queryKey: ["ai", "session", "admin-a", sessionId],
 							queryFn: () => earlyDeferred.promise,
 							staleTime: 30_000,
 						})
@@ -112,6 +112,7 @@ describe("Phase 1 AI RAG 前端缺陷回归属性测试", () => {
 					let freshStarted = false;
 					const refreshPromise = refreshAiSessionAfterStream(
 						queryClient,
+						"admin-a",
 						sessionId,
 						() => {
 							freshStarted = true;
@@ -142,6 +143,7 @@ describe("Phase 1 AI RAG 前端缺陷回归属性测试", () => {
 						queryClient.getQueryData<FakeSessionDetail>([
 							"ai",
 							"session",
+							"admin-a",
 							sessionId,
 						]),
 					).toEqual(freshResult);

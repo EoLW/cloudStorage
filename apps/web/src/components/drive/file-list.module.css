@@ -140,7 +140,7 @@
 	width: 1.5rem;
 	height: 1.5rem;
 	border: 0;
-	border-radius: 0.4rem;
+	border-radius: calc(var(--radius) * 0.4);
 	background: transparent;
 	color: var(--muted);
 	cursor: pointer;
@@ -174,7 +174,7 @@
 	width: 1.85rem;
 	height: 1.85rem;
 	border: 0;
-	border-radius: 0.45rem;
+	border-radius: calc(var(--radius) * 0.45);
 	background: transparent;
 	color: var(--muted);
 	cursor: pointer;
