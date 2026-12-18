@@ -39,9 +39,20 @@ export function ContextMenu({
 				onClose();
 			}
 		};
+		// 打开前已发生的滚动，其 scroll 事件可能在菜单挂载后的同一渲染帧才派发；
+		// 等过了当前渲染帧再响应滚动关闭，避免这类过期事件立刻关掉刚打开的菜单。
+		let scrollCloseArmed = false;
+		const frame = requestAnimationFrame(() => {
+			scrollCloseArmed = true;
+		});
+		const handleScroll = () => {
+			if (scrollCloseArmed) {
+				onClose();
+			}
+		};
 		document.addEventListener("mousedown", handlePointer);
 		document.addEventListener("keydown", handleKey);
-		document.addEventListener("scroll", onClose, true);
+		document.addEventListener("scroll", handleScroll, true);
 		window.addEventListener("resize", onClose);
 
 		const first = menuRef.current?.querySelector<HTMLButtonElement>(
@@ -50,9 +61,10 @@ export function ContextMenu({
 		first?.focus();
 
 		return () => {
+			cancelAnimationFrame(frame);
 			document.removeEventListener("mousedown", handlePointer);
 			document.removeEventListener("keydown", handleKey);
-			document.removeEventListener("scroll", onClose, true);
+			document.removeEventListener("scroll", handleScroll, true);
 			window.removeEventListener("resize", onClose);
 		};
 	}, [onClose]);

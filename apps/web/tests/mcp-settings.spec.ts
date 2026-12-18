@@ -6,7 +6,7 @@ function credential(status: Credential["status"]): Credential {
 	return {
 		id: status,
 		name: `设备-${status}`,
-		tokenPrefix: "mcp_aB345678",
+		tokenPrefix: "mcp_fake0000",
 		permission: scoped ? "readWrite" : "read",
 		scopedToRoot: scoped,
 		rootNodeId: status === "trashed" ? "folder" : null,
@@ -107,7 +107,7 @@ test("五种状态与绑定范围独立展示，永久清除后仍显示原文�
 			.getByRole("listitem")
 			.filter({ hasText: `设备-${status}` });
 		await expect(row).toContainText(label);
-		await expect(row).toContainText("mcp_aB345678…");
+		await expect(row).toContainText("mcp_fake0000…");
 		await expect(row).toContainText("最后使用");
 		await expect(row).toContainText("创建于");
 		const scoped = status === "invalid" || status === "trashed";
@@ -144,7 +144,7 @@ test("签发文件夹读写凭据后只在本次弹窗复制真实令牌", async
 			},
 		});
 	});
-	const token = "mcp_aB345678_secret";
+	const token = "mcp_fake0000_test_token";
 	await page.route("**/rpc/mcp/createCredential", async (route) => {
 		const input = route.request().postDataJSON().json;
 		const created = {
