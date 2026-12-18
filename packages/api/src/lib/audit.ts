@@ -41,22 +41,31 @@ export type AuditInput = {
 	actorName?: string | null;
 };
 
+// 必需的审计记录与领域变更共用事务，写入失败交给调用方回滚。
+export async function insertAudit(
+	db: Pick<Context["db"], "insert">,
+	context: Context,
+	input: AuditInput,
+): Promise<void> {
+	await db.insert(auditLogs).values({
+		id: newId("audit"),
+		actorId: input.actorId ?? context.user?.id ?? null,
+		actorName: input.actorName ?? context.user?.name ?? null,
+		action: input.action,
+		resourceType: input.resourceType ?? null,
+		resourceId: input.resourceId ?? null,
+		metadata: sanitizeMetadata(input.metadata),
+		ip: context.ip,
+		requestId: context.requestId,
+	});
+}
+
 export async function writeAudit(
 	context: Context,
 	input: AuditInput,
 ): Promise<void> {
 	try {
-		await context.db.insert(auditLogs).values({
-			id: newId("audit"),
-			actorId: input.actorId ?? context.user?.id ?? null,
-			actorName: input.actorName ?? context.user?.name ?? null,
-			action: input.action,
-			resourceType: input.resourceType ?? null,
-			resourceId: input.resourceId ?? null,
-			metadata: sanitizeMetadata(input.metadata),
-			ip: context.ip,
-			requestId: context.requestId,
-		});
+		await insertAudit(context.db, context, input);
 	} catch (error) {
 		console.error("[audit] 写入审计日志失败", (error as Error).message);
 	}

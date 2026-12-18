@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { bunExecutable, runCommand } from "../../scripts/lib/exec";
 import { evaluatePostgresExtensions } from "../../scripts/lib/preflight";
 import {
 	cleanEnv,
@@ -9,6 +10,7 @@ import {
 	runToolJson,
 	useTempDir,
 } from "./harness";
+import { withRedisProbe } from "./redis-fixture";
 
 interface DoctorCheck {
 	id: string;
@@ -50,6 +52,36 @@ const REQUIRED_ENV_LINES = [
 
 describe("doctor 环境自检命令", () => {
 	const temp = useTempDir("cloudstorage-doctor-");
+
+	it.each([
+		["noeviction", "ok", "maxmemory-policy noeviction"],
+		["allkeys-lru", "warn", "allkeys-lru"],
+		[null, "warn", "策略未知（权限受限，请人工确认设为 noeviction）"],
+	])("Redis 策略 %s 独立报告，不影响连通性", async (policy, status, detail) => {
+		const commands = await withRedisProbe(policy, async (url) => {
+			const run = await runCommand(
+				bunExecutable(),
+				["scripts/doctor.ts", "--json"],
+				{
+					cwd: REPO_ROOT,
+					env: cleanEnv({ CLOUDSTORAGE_ROOT: temp.path, REDIS_URL: url }),
+					mode: "capture",
+					timeoutMs: 15_000,
+				},
+			);
+			const { checks } = parseLastJsonLine<DoctorJson>(run.stdout);
+			expect(checks.find((item) => item.id === "cache")?.status).toBe("ok");
+			const check = checks.find((item) => item.id === "redis_policy");
+			expect(check).toMatchObject({ critical: false, status });
+			expect(check?.detail).toContain(detail);
+			if (policy === "allkeys-lru") {
+				expect(check?.detail).toMatch(/BullMQ.*执行锁.*WebDAV.*淘汰/);
+				expect(check?.fix).toContain("CONFIG SET maxmemory-policy noeviction");
+				expect(check?.fix).toMatch(/redis\.conf.*Docker Compose/);
+			} else expect(check?.fix).toBeUndefined();
+		});
+		expect(commands).toEqual(["PING", "INFO MEMORY"]);
+	});
 
 	it("拒绝未知参数：--json 下输出单行 JSON 并以 2 退出", () => {
 		const run = runTool("scripts/doctor.ts", ["--bogus", "--json"], {

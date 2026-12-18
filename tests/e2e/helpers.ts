@@ -153,18 +153,24 @@ export async function ensureLoggedIn(page: Page) {
 	await page.getByLabel("用户名或邮箱").fill(FOUNDER.username);
 	await page.getByLabel("密码", { exact: true }).fill(FOUNDER.password);
 	await page.getByRole("button", { name: "登录", exact: true }).click();
-	await page.waitForTimeout(1200);
-	if (
-		await page
-			.getByText("用户名或密码错误")
-			.isVisible()
-			.catch(() => false)
-	) {
+	// 等登录结果明确后再判断是否需要初始密码，冷启动时页面跳转可能较慢。
+	const invalid = page.getByText("用户名或密码错误");
+	await expect
+		.poll(
+			async () => {
+				if (/\/(files|change-password)/.test(new URL(page.url()).pathname))
+					return true;
+				return invalid.isVisible();
+			},
+			{ timeout: 30_000 },
+		)
+		.toBe(true);
+	if (await invalid.isVisible()) {
 		await page
 			.getByLabel("密码", { exact: true })
 			.fill(FOUNDER.initialPassword);
 		await page.getByRole("button", { name: "登录", exact: true }).click();
-		await page.waitForTimeout(1200);
+		await page.waitForURL(/\/(files|change-password)/, { timeout: 30_000 });
 	}
 	if (page.url().includes("/change-password")) {
 		await page.getByLabel("当前密码").fill(FOUNDER.initialPassword);

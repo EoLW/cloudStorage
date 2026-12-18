@@ -26,6 +26,7 @@ import {
 	enqueueAiIndexForRestoredNodes,
 } from "./ai";
 import type { QueuePort, StorageService } from "./context";
+import { buildCopyPlan } from "./lib/copy-plan";
 import { badRequest, conflict, forbidden, notFound } from "./lib/errors";
 import {
 	appendUniqueSuffix,
@@ -34,7 +35,7 @@ import {
 	normalizeNameKey,
 	validateNodeName,
 } from "./lib/names";
-import { findActiveChildByName } from "./lib/nodes";
+import { assertUploadAllowed, findActiveChildByName } from "./lib/nodes";
 import { collectSubtreeNodeIds, isThumbnailEligible } from "./objects";
 
 export type FileSpaceDeps = {
@@ -42,6 +43,12 @@ export type FileSpaceDeps = {
 	storage: Pick<StorageService, "adapterFor" | "removeThumbnail">;
 	queue: Pick<QueuePort, "enqueue">;
 	now?: () => Date;
+};
+
+export type FileSpaceWritePolicy = {
+	/** null 表示从文件空间根校验。 */
+	rootId: string | null;
+	onMutation: (tx: Pick<Database, "insert">, nodeId: string) => Promise<void>;
 };
 
 export type ActorInfo = {
@@ -322,79 +329,67 @@ async function assertNotDescendant(
 	}
 }
 
-type CopyPlanNode = {
-	newId: string;
-	source: DriveNodeRow;
-	parentNewId: string | null;
-	objectCopy?: {
-		sourceConnectionId: string;
-		sourceObjectKey: string;
-		newObjectKey: string;
-		size: number;
-		checksum: string | null;
-	};
-	children: CopyPlanNode[];
-};
-
-async function buildCopyPlan(
-	executor: DbExecutor,
-	source: DriveNodeRow,
-	parentNewId: string | null,
-): Promise<CopyPlanNode> {
-	const copiedId = newId("node");
-	if (source.type === "file") {
-		const placements = await executor
-			.select()
-			.from(objectPlacements)
-			.where(
-				and(
-					eq(objectPlacements.nodeId, source.id),
-					eq(objectPlacements.status, "active"),
-				),
-			)
-			.limit(1);
-		const active = placements[0];
-		return {
-			newId: copiedId,
-			source,
-			parentNewId,
-			objectCopy: active
-				? {
-						sourceConnectionId: active.connectionId,
-						sourceObjectKey: active.objectKey,
-						newObjectKey: generateObjectKey(source.extension),
-						size: Number(active.size),
-						checksum: active.checksum,
-					}
-				: undefined,
-			children: [],
-		};
-	}
-
-	const children = await getActiveChildren(executor, source.id);
-	const childPlans: CopyPlanNode[] = [];
-	for (const child of children) {
-		childPlans.push(await buildCopyPlan(executor, child, copiedId));
-	}
-	return {
-		newId: copiedId,
-		source,
-		parentNewId,
-		children: childPlans,
-	};
-}
-
-function flattenCopyPlan(plan: CopyPlanNode): CopyPlanNode[] {
-	const result: CopyPlanNode[] = [plan];
-	for (const child of plan.children) {
-		result.push(...flattenCopyPlan(child));
-	}
-	return result;
-}
-
-export function createFileSpace(deps: FileSpaceDeps) {
+function createFileWriter(deps: FileSpaceDeps, policy?: FileSpaceWritePolicy) {
 	const { db, storage, queue } = deps;
 	const now = deps.now ?? (() => new Date());
+
+	// 同一快照内锁定活跃父链。并发移出或删除的行若在快照后发生变化，
+	// 加锁或更新（包括覆盖和软删的后代）将使事务回滚。
+	const writeOptions = policy
+		? { isolationLevel: "repeatable read" as const }
+		: undefined;
+
+	async function lockScope(
+		tx: Pick<Database, "execute">,
+		sources: string[],
+		parentId?: string | null,
+	) {
+		if (!policy) return;
+		const { rootId } = policy;
+		const denied = () => forbidden("节点不存在或不在授权范围内");
+		if (rootId !== null && (parentId === null || sources.includes(rootId)))
+			throw denied();
+		const ids = parentId == null ? sources : [...sources, parentId];
+		if (!ids.length) return;
+
+		// 整批收集复制计划及父链，按固定顺序加锁。UNION 去重并终止异常环。
+		const { rows } = await tx.execute<{
+			id: string;
+			parentId: string | null;
+			type: string;
+		}>(sql`
+			WITH RECURSIVE chain AS (
+				SELECT id, parent_id FROM drive_nodes
+				WHERE id IN (SELECT jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))
+				AND deleted_at IS NULL
+				UNION
+				SELECT p.id, p.parent_id FROM drive_nodes p
+				JOIN chain c ON p.id = c.parent_id
+				WHERE c.id IS DISTINCT FROM ${rootId}
+				AND p.deleted_at IS NULL AND p.type = 'folder'
+			)
+			SELECT n.id, n.parent_id AS "parentId", n.type
+			FROM drive_nodes n JOIN chain c ON c.id = n.id
+			ORDER BY n.id FOR NO KEY UPDATE OF n
+		`);
+		const nodes = new Map(rows.map((row) => [row.id, row]));
+		if (rootId !== null && nodes.get(rootId)?.type !== "folder") throw denied();
+		if (parentId != null && nodes.get(parentId)?.type !== "folder")
+			throw denied();
+		const verified = new Set<string | null>([rootId]);
+		for (const id of ids) {
+			let cursor: string | null = id;
+			const path = new Set<string>();
+			while (!verified.has(cursor)) {
+				if (cursor === null || path.has(cursor)) throw denied();
+				path.add(cursor);
+				const node = nodes.get(cursor);
+				if (!node) throw denied();
+				cursor = node.parentId;
+			}
+			for (const item of path) verified.add(item);
+		}
+	}
 
 	async function enqueueThumbnailIfEligible(
 		nodeId: string,
@@ -428,15 +423,23 @@ export function createFileSpace(deps: FileSpaceDeps) {
 
 	async function createFolder(input: CreateFolderInput): Promise<DriveNodeRow> {
 		await assertWritable();
+		if (!policy) return insertFolder(db, input);
+		return db.transaction(async (tx) => {
+			await lockScope(tx, [], input.parentId ?? null);
+			return insertFolder(tx, input);
+		}, writeOptions);
+	}
+
+	async function insertFolder(tx: DbExecutor, input: CreateFolderInput) {
 		const { name, normalized } = validateNodeName(input.name);
 		const parentId = input.parentId ?? null;
-		if (parentId) await getActiveFolder(db, parentId);
-		const existing = await findActiveChildByName(db, parentId, name);
+		if (parentId) await getActiveFolder(tx, parentId);
+		const existing = await findActiveChildByName(tx, parentId, name);
 		if (existing) {
 			throw conflict("同一文件夹内已存在同名文件或文件夹");
 		}
 		const timestamp = now();
-		const inserted = await db
+		const inserted = await tx
 			.insert(driveNodes)
 			.values({
 				id: newId("node"),
@@ -453,50 +456,8 @@ export function createFileSpace(deps: FileSpaceDeps) {
 			.returning();
 		const created = inserted[0];
 		if (!created) throw notFound("文件夹创建失败");
+		await policy?.onMutation(tx, created.id);
 		return created;
-	}
-
-	async function ensureFolderPath(
-		input: EnsureFolderPathInput,
-	): Promise<EnsureFolderPathResult> {
-		await assertWritable();
-		let currentParentId = input.parentId ?? null;
-		if (currentParentId) {
-			await getActiveFolder(db, currentParentId);
-		}
-		const created: DriveNodeRow[] = [];
-		for (const rawSegment of input.segments) {
-			const { name, normalized } = validateNodeName(rawSegment);
-			const existing = await findActiveChildByName(db, currentParentId, name);
-			if (existing) {
-				if (existing.type !== "folder") {
-					throw conflict(`路径冲突：${existing.name} 是文件而非文件夹`);
-				}
-				currentParentId = existing.id;
-				continue;
-			}
-			const timestamp = now();
-			const inserted = await db
-				.insert(driveNodes)
-				.values({
-					id: newId("node"),
-					parentId: currentParentId,
-					parentKey: currentParentId ?? "root",
-					name,
-					nameNormalized: normalized,
-					type: "folder",
-					size: 0,
-					...createdActorFields(input),
-					createdAt: timestamp,
-					updatedAt: timestamp,
-				})
-				.returning();
-			const folder = inserted[0];
-			if (!folder) throw notFound("文件夹创建失败");
-			created.push(folder);
-			currentParentId = folder.id;
-		}
-		return { folderId: currentParentId, created };
 	}
 
 	async function commitFile(input: CommitFileInput): Promise<CommitFileResult> {
@@ -606,6 +567,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 			}
 
 			result = await db.transaction(async (tx) => {
+				await lockScope(tx, [], parentId);
 				const existing = await findActiveChildByName(tx, parentId, validName);
 				let finalName = validName;
 				let finalNormalized = initialNormalized;
@@ -676,13 +638,14 @@ export function createFileSpace(deps: FileSpaceDeps) {
 					updatedAt: timestamp,
 				});
 
+				await policy?.onMutation(tx, node.id);
 				return {
 					skipped: false as const,
 					node,
 					existing: existing ?? null,
 					overwrittenNodeIds,
 				};
-			});
+			}, writeOptions);
 		} catch (error) {
 			await compensateObject();
 			throw error;
@@ -700,14 +663,22 @@ export function createFileSpace(deps: FileSpaceDeps) {
 
 	async function rename(input: RenameInput): Promise<RenameResult> {
 		await assertWritable();
-		const node = await getActiveNode(db, input.nodeId);
+		if (!policy) return renameNode(db, input);
+		return db.transaction(async (tx) => {
+			await lockScope(tx, [input.nodeId]);
+			return renameNode(tx, input);
+		}, writeOptions);
+	}
+
+	async function renameNode(tx: DbExecutor, input: RenameInput) {
+		const node = await getActiveNode(tx, input.nodeId);
 		const { name, normalized } = validateNodeName(input.name);
-		const clash = await findActiveChildByName(db, node.parentId, name);
+		const clash = await findActiveChildByName(tx, node.parentId, name);
 		if (clash && clash.id !== node.id) {
 			throw conflict("同一文件夹内已存在同名文件或文件夹");
 		}
 		const timestamp = now();
-		const updatedRows = await db
+		const updatedRows = await tx
 			.update(driveNodes)
 			.set({
 				name,
@@ -720,6 +691,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 			.returning();
 		const updated = updatedRows[0];
 		if (!updated) throw notFound("文件或文件夹不存在");
+		await policy?.onMutation(tx, updated.id);
 		return { node: updated, previousName: node.name };
 	}
 
@@ -732,6 +704,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 		if (targetParentId) await getActiveFolder(db, targetParentId);
 
 		return db.transaction(async (tx) => {
+			await lockScope(tx, input.nodeIds, targetParentId);
 			const moved: DriveNodeRow[] = [];
 			const overwrittenNodeIds: string[] = [];
 			const timestamp = now();
@@ -786,11 +759,14 @@ export function createFileSpace(deps: FileSpaceDeps) {
 					})
 					.where(eq(driveNodes.id, node.id))
 					.returning();
-				if (updatedRows[0]) moved.push(updatedRows[0]);
+				if (updatedRows[0]) {
+					moved.push(updatedRows[0]);
+					await policy?.onMutation(tx, updatedRows[0].id);
+				}
 			}
 
 			return { moved, overwrittenNodeIds };
-		});
+		}, writeOptions);
 	}
 
 	async function copy(input: CopyInput): Promise<CopyResult> {
@@ -802,15 +778,19 @@ export function createFileSpace(deps: FileSpaceDeps) {
 		if (targetParentId) await getActiveFolder(db, targetParentId);
 		const conflictPolicy: CopyConflictPolicy = input.conflict ?? "suffix";
 
-		const defaultConnection = await getDefaultConnectionOrThrow(db);
-		const defaultAdapter = storage.adapterFor(defaultConnection);
-
-		const plans: CopyPlanNode[] = [];
+		const sources: DriveNodeRow[] = [];
 		for (const id of input.nodeIds) {
 			const source = await getActiveNode(db, id);
 			await assertNotDescendant(db, source.id, targetParentId);
-			plans.push(await buildCopyPlan(db, source, null));
+			sources.push(source);
 		}
+		const plan = await buildCopyPlan(
+			db,
+			await getDefaultConnectionOrThrow(db),
+			sources,
+		);
+		if (policy) await assertUploadAllowed(db, plan.usage);
+		const defaultAdapter = storage.adapterFor(plan.connection);
 
 		const createdObjectKeys: string[] = [];
 		const compensateObjects = async () => {
@@ -828,12 +808,12 @@ export function createFileSpace(deps: FileSpaceDeps) {
 
 		try {
 			// 先将所有文件物理对象复制到默认存储连接
-			for (const rootPlan of plans) {
-				for (const item of flattenCopyPlan(rootPlan)) {
+			for (const rootPlan of plan.roots) {
+				for (const item of rootPlan.items) {
 					if (!item.objectCopy) continue;
 					const { sourceConnectionId, sourceObjectKey, newObjectKey } =
 						item.objectCopy;
-					if (sourceConnectionId === defaultConnection.id) {
+					if (sourceConnectionId === plan.connection.id) {
 						await defaultAdapter.copyObject(sourceObjectKey, newObjectKey);
 					} else {
 						const srcConnection = await getConnectionById(
@@ -854,6 +834,12 @@ export function createFileSpace(deps: FileSpaceDeps) {
 
 			// 再在单个数据库事务内原子落库整棵复制子树
 			result = await db.transaction(async (tx) => {
+				if (policy) {
+					const sourceIds = plan.roots.flatMap(({ items }) =>
+						items.map((item) => item.source.id),
+					);
+					await lockScope(tx, sourceIds, targetParentId);
+				}
 				const timestamp = now();
 				const batchId = newId("trash");
 				const copied: DriveNodeRow[] = [];
@@ -867,7 +853,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 					existingSiblings.map((row) => row.nameNormalized),
 				);
 
-				for (const rootPlan of plans) {
+				for (const rootPlan of plan.roots) {
 					const rawBaseName =
 						input.newName !== undefined
 							? validateNodeName(input.newName).name
@@ -901,9 +887,8 @@ export function createFileSpace(deps: FileSpaceDeps) {
 					}
 					siblingSet.add(rootFinalNormalized);
 
-					const flatNodes = flattenCopyPlan(rootPlan);
-					for (const item of flatNodes) {
-						const isRoot = item === rootPlan;
+					for (const item of rootPlan.items) {
+						const isRoot = item.parentNewId === null;
 						const nodeParentId = isRoot ? targetParentId : item.parentNewId;
 						const nodeName = isRoot ? rootFinalName : item.source.name;
 						const nodeNormalized = isRoot
@@ -939,7 +924,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 							await tx.insert(objectPlacements).values({
 								id: newId("plc"),
 								nodeId: item.newId,
-								connectionId: defaultConnection.id,
+								connectionId: plan.connection.id,
 								objectKey: item.objectCopy.newObjectKey,
 								size: item.objectCopy.size,
 								checksum: item.objectCopy.checksum,
@@ -965,13 +950,14 @@ export function createFileSpace(deps: FileSpaceDeps) {
 					}
 				}
 
+				for (const node of copied) await policy?.onMutation(tx, node.id);
 				return {
 					copied,
 					overwrittenNodeIds,
 					thumbnailNodes,
 					copiedFileNodes,
 				};
-			});
+			}, writeOptions);
 		} catch (error) {
 			await compensateObjects();
 			throw error;
@@ -996,6 +982,7 @@ export function createFileSpace(deps: FileSpaceDeps) {
 		const timestamp = now();
 
 		const trashed = await db.transaction(async (tx) => {
+			await lockScope(tx, input.nodeIds);
 			const items: Array<{ node: DriveNodeRow; subtreeSize: number }> = [];
 			for (const id of input.nodeIds) {
 				const node = await getNodeById(tx, id);
@@ -1008,11 +995,80 @@ export function createFileSpace(deps: FileSpaceDeps) {
 					input,
 				);
 				items.push({ node, subtreeSize: subtree.length });
+				await policy?.onMutation(tx, node.id);
 			}
 			return items;
-		});
+		}, writeOptions);
 
 		return { trashed, trashBatchId: batchId };
+	}
+
+	return {
+		isWritable,
+		assertWritable,
+		writes: { createFolder, commitFile, rename, move, copy, moveToTrash },
+	};
+}
+
+export function createScopedFileSpace(
+	deps: FileSpaceDeps,
+	policy: FileSpaceWritePolicy,
+) {
+	if (policy?.rootId === undefined || typeof policy.onMutation !== "function") {
+		throw new TypeError("受控写入必须指定授权根和事务审计回调");
+	}
+	return createFileWriter(deps, {
+		rootId: policy.rootId,
+		onMutation: policy.onMutation,
+	}).writes;
+}
+
+export function createFileSpace(deps: FileSpaceDeps) {
+	const { db, storage, queue } = deps;
+	const now = deps.now ?? (() => new Date());
+	const { isWritable, assertWritable, writes } = createFileWriter(deps);
+
+	async function ensureFolderPath(
+		input: EnsureFolderPathInput,
+	): Promise<EnsureFolderPathResult> {
+		await assertWritable();
+		let currentParentId = input.parentId ?? null;
+		if (currentParentId) {
+			await getActiveFolder(db, currentParentId);
+		}
+		const created: DriveNodeRow[] = [];
+		for (const rawSegment of input.segments) {
+			const { name, normalized } = validateNodeName(rawSegment);
+			const existing = await findActiveChildByName(db, currentParentId, name);
+			if (existing) {
+				if (existing.type !== "folder") {
+					throw conflict(`路径冲突：${existing.name} 是文件而非文件夹`);
+				}
+				currentParentId = existing.id;
+				continue;
+			}
+			const timestamp = now();
+			const inserted = await db
+				.insert(driveNodes)
+				.values({
+					id: newId("node"),
+					parentId: currentParentId,
+					parentKey: currentParentId ?? "root",
+					name,
+					nameNormalized: normalized,
+					type: "folder",
+					size: 0,
+					...createdActorFields(input),
+					createdAt: timestamp,
+					updatedAt: timestamp,
+				})
+				.returning();
+			const folder = inserted[0];
+			if (!folder) throw notFound("文件夹创建失败");
+			created.push(folder);
+			currentParentId = folder.id;
+		}
+		return { folderId: currentParentId, created };
 	}
 
 	async function restoreFromTrash(
@@ -1280,13 +1336,8 @@ export function createFileSpace(deps: FileSpaceDeps) {
 
 	return {
 		isWritable,
-		createFolder,
+		...writes,
 		ensureFolderPath,
-		commitFile,
-		rename,
-		move,
-		copy,
-		moveToTrash,
 		restoreFromTrash,
 		purge,
 		emptyTrash,

@@ -179,6 +179,7 @@ describe("M3 6 位数字 OTP 认证流程与去域名链接", () => {
 					if (name === "mail.send") {
 						sentMails.push(payload as unknown as MailMessage);
 					}
+					return undefined;
 				},
 				async health() {
 					return true;

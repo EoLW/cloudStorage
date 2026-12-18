@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { createReporter, parseJsonFlag, usageError } from "./lib/cli";
 import { envValue, resolveEnv, resolveRootDir } from "./lib/env";
 import { bunExecutable, runCommand } from "./lib/exec";
-import { checkPort, inspectDatabase, pingRedis } from "./lib/preflight";
+import { checkPort, inspectDatabase, inspectRedis } from "./lib/preflight";
 
 type DoctorStatus = "ok" | "warn" | "fail";
 
@@ -188,7 +188,7 @@ export async function runDoctor(root: string): Promise<DoctorCheck[]> {
 			fix: "在根目录 .env 设置 REDIS_URL=redis://127.0.0.1:6379；或运行 bun run setup -- install",
 		});
 	} else {
-		const redis = await pingRedis(redisUrl);
+		const redis = await inspectRedis(redisUrl);
 		checks.push({
 			id: "cache",
 			label: "缓存",
@@ -201,6 +201,14 @@ export async function runDoctor(root: string): Promise<DoctorCheck[]> {
 				? undefined
 				: "启动本机缓存容器：docker start redis-dev；并确认根 .env 的 REDIS_URL",
 		});
+		if (redis.ok) {
+			checks.push({
+				id: "redis_policy",
+				label: "Redis 淘汰策略",
+				critical: false,
+				...redis.policy,
+			});
+		}
 	}
 
 	const apiPort = Number.parseInt(envValue(env, "PORT", "3000"), 10) || 3000;

@@ -14,6 +14,7 @@ import type {
 	AiConfigStored,
 	AiConfigUpdateInput,
 	AiConfigUpdateResult,
+	AiModuleDeps,
 } from "./types";
 
 export const AI_CONFIG_SETTING_KEY = "ai.config";
@@ -120,7 +121,8 @@ export function toPublicAiConfig(
 		merged.chat.baseUrl.trim() &&
 			merged.chat.model.trim() &&
 			merged.embedding.baseUrl.trim() &&
-			merged.embedding.model.trim(),
+			merged.embedding.model.trim() &&
+			merged.embedding.dimensions === AI_EMBEDDING_COLUMN_DIMENSIONS,
 	);
 
 	return {
@@ -160,7 +162,7 @@ export function resolveAiConfig(
 ): AiConfigResolved {
 	const merged = mergeStoredConfig(stored);
 	return {
-		enabled: merged.enabled,
+		...resolveRetrievalConfig(merged, encryptionKey),
 		chat: {
 			baseUrl: merged.chat.baseUrl,
 			apiKey: merged.chat.apiKeyEncrypted
@@ -169,11 +171,60 @@ export function resolveAiConfig(
 			model: merged.chat.model,
 			timeoutMs: merged.chat.timeoutMs,
 		},
+	};
+}
+
+export function assertEmbeddingReady(
+	config: Pick<AiConfigStored | AiConfigResolved, "enabled" | "embedding">,
+): void {
+	if (!config.enabled) {
+		throw new AiError(AI_ERROR_CODES.AI_DISABLED, "AI 功能尚未启用");
+	}
+	if (!config.embedding.baseUrl.trim() || !config.embedding.model.trim()) {
+		throw new AiError(
+			AI_ERROR_CODES.AI_NOT_CONFIGURED,
+			"请先配置向量化模型的接口地址与模型标识",
+		);
+	}
+	if (config.embedding.dimensions !== AI_EMBEDDING_COLUMN_DIMENSIONS) {
+		throw new AiError(
+			AI_ERROR_CODES.AI_DIMENSION_MISMATCH,
+			`向量维度配置（${config.embedding.dimensions}）与数据库向量列（${AI_EMBEDDING_COLUMN_DIMENSIONS}）不一致`,
+		);
+	}
+}
+
+// 检索和索引共用同一份就绪校验，只解密向量化模型的密钥。
+export async function readReadyRetrievalConfig({
+	db,
+	encryptionKey,
+}: Pick<AiModuleDeps, "db" | "encryptionKey">) {
+	const stored = (await readAiConfigStored(db)) ?? DEFAULT_AI_CONFIG_STORED;
+	assertEmbeddingReady(stored);
+	return resolveRetrievalConfig(stored, encryptionKey);
+}
+
+export function resolveRetrievalConfig(
+	stored: AiConfigStored | null,
+	encryptionKey: string,
+): Omit<AiConfigResolved, "chat"> {
+	const merged = stored ?? DEFAULT_AI_CONFIG_STORED;
+	let apiKey = "";
+	if (merged.embedding.apiKeyEncrypted) {
+		try {
+			apiKey = decryptSecret(merged.embedding.apiKeyEncrypted, encryptionKey);
+		} catch {
+			throw new AiError(
+				AI_ERROR_CODES.AI_NOT_CONFIGURED,
+				"向量化模型密钥失效，请重新配置",
+			);
+		}
+	}
+	return {
+		enabled: merged.enabled,
 		embedding: {
 			baseUrl: merged.embedding.baseUrl,
-			apiKey: merged.embedding.apiKeyEncrypted
-				? decryptSecret(merged.embedding.apiKeyEncrypted, encryptionKey)
-				: "",
+			apiKey,
 			model: merged.embedding.model,
 			dimensions: merged.embedding.dimensions,
 			sendDimensions:
@@ -256,19 +307,11 @@ export async function saveAiConfig(
 		);
 	}
 
-	if (input.enabled) {
-		if (!chatBaseUrl || !chatModel) {
-			throw new AiError(
-				AI_ERROR_CODES.BAD_REQUEST,
-				"启用 AI 前请先填写完整的对话模型接口地址与模型标识",
-			);
-		}
-		if (!embeddingBaseUrl || !embeddingModel) {
-			throw new AiError(
-				AI_ERROR_CODES.BAD_REQUEST,
-				"启用 AI 前请先填写完整的向量化模型接口地址与模型标识",
-			);
-		}
+	if (input.enabled && (!embeddingBaseUrl || !embeddingModel)) {
+		throw new AiError(
+			AI_ERROR_CODES.BAD_REQUEST,
+			"启用 AI 前请先填写完整的向量化模型接口地址与模型标识",
+		);
 	}
 
 	const existing = await readAiConfigStored(db);

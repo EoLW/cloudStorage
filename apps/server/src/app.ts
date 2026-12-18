@@ -1,5 +1,6 @@
 import { stat } from "node:fs/promises";
 
+import { handleMcpRequest } from "@cloudstorage/api/mcp";
 import { appRouter } from "@cloudstorage/api/routers/index";
 import {
 	applyCookieSecure,
@@ -16,7 +17,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 
-import { createContext } from "./context";
+import { createContext, createRequestContext } from "./context";
 import { registerDataPlane } from "./data-plane";
 import type { Services } from "./services";
 import { registerWebdav } from "./webdav";
@@ -90,6 +91,37 @@ export function createApp(deps: Services) {
 	registerDataPlane(app, deps);
 
 	registerWebdav(app, deps);
+
+	app.use(
+		"/mcp",
+		cors({
+			origin: corsOptions.origin,
+			allowMethods: ["POST", "OPTIONS"],
+			allowHeaders: [
+				"Authorization",
+				"Content-Type",
+				"Accept",
+				"Mcp-Protocol-Version",
+				"Mcp-Session-Id",
+				"Last-Event-ID",
+				"X-Request-Id",
+			],
+			exposeHeaders: [
+				"Mcp-Protocol-Version",
+				"Mcp-Session-Id",
+				"WWW-Authenticate",
+				"X-Request-Id",
+			],
+			maxAge: corsOptions.maxAge,
+		}),
+	);
+	app.all("/mcp", (c) => {
+		const origin = c.req.header("Origin");
+		if (origin !== undefined && !corsOptions.origin(origin)) {
+			return c.json({ message: "不允许该来源访问 MCP" }, 403);
+		}
+		return handleMcpRequest(c.req.raw, createRequestContext(deps, c));
+	});
 
 	app.get("/health", async (c) => {
 		const database = await Promise.race([

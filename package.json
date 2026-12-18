@@ -7,6 +7,8 @@
 			"packages/*"
 		],
 		"catalog": {
+			"@modelcontextprotocol/sdk": "^1.32.2",
+			"bullmq": "^6.7.11",
 			"zod": "^4.6.7",
 			"typescript": "^6.0.3",
 			"@types/node": "^26.6.6",
@@ -69,6 +71,7 @@
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.7",
 		"@cloudstorage/config": "workspace:*",
+		"@modelcontextprotocol/sdk": "catalog:",
 		"@playwright/test": "^1.65.2",
 		"@types/archiver": "^8.0.0",
 		"@types/bun": "^1.4.5",
@@ -76,6 +79,7 @@
 		"@types/pg": "^8.23.1",
 		"@types/unzipper": "^0.10.11",
 		"archiver": "^8.0.0",
+		"bullmq": "catalog:",
 		"fast-check": "^4.11.0",
 		"pg": "^8.23.1",
 		"sharp": "^0.35.6",

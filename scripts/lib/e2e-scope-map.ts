@@ -23,6 +23,7 @@ export const E2E_SEGMENTS = [
 	"09-otp-flows",
 	"10-upload-recovery",
 	"11-ai-rag",
+	"12-mcp-server",
 ] as const;
 
 export type E2eSegment = (typeof E2E_SEGMENTS)[number];
@@ -72,15 +73,25 @@ export const E2E_SCOPE_RULES: readonly E2eScopeRule[] = [
 	},
 	{
 		id: "upload-data-plane",
+		description: "上传数据面：文件字节流、Range、CORS 与 Cookie。",
+		patterns: ["apps/server/src/data-plane.ts"],
+		scope: ["03-upload", "08-domain-free-proxy", "10-upload-recovery"],
+	},
+	{
+		id: "same-origin-proxy",
 		description:
-			"上传数据面与同源代理：文件字节流、Range、CORS、Cookie 与代理路径。",
+			"同源代理：同时承载文件上传数据面、WebDAV 与 MCP 双入口（/mcp、/api/mcp），变更需要并集验证四段。",
 		patterns: [
-			"apps/server/src/data-plane.ts",
 			"apps/web/src/proxy.ts",
 			"apps/web/src/lib/api-proxy.ts",
 			"apps/web/src/app/api/**",
 		],
-		scope: ["03-upload", "08-domain-free-proxy", "10-upload-recovery"],
+		scope: [
+			"03-upload",
+			"08-domain-free-proxy",
+			"10-upload-recovery",
+			"12-mcp-server",
+		],
 	},
 	{
 		id: "upload-cleanup",
@@ -145,14 +156,35 @@ export const E2E_SCOPE_RULES: readonly E2eScopeRule[] = [
 		scope: ["06-webdav"],
 	},
 	{
-		id: "ai-rag",
+		id: "mcp",
 		description:
-			"AI 私有文档问答（RAG）：模型配置与探活、文档索引、混合检索、全局问答抽屉与引用定位。",
+			"MCP 接入：凭据控制面、路径沙箱、读写与语义检索工具、/mcp 协议处理，以及 MCP 接入设置页。",
+		patterns: [
+			"packages/api/src/mcp.ts",
+			"packages/api/src/mcp/**",
+			"packages/api/src/routers/mcp.ts",
+			"apps/web/src/app/(drive)/settings/mcp/**",
+			"apps/web/src/components/settings/*mcp*",
+		],
+		scope: ["12-mcp-server"],
+	},
+	{
+		id: "ai-shared",
+		description:
+			"AI 深度模块与索引 schema：Web 私有文档问答与 MCP 语义检索共享，变更需要同时验证两段。",
 		patterns: [
 			"packages/api/src/ai.ts",
 			"packages/api/src/ai/**",
 			"packages/api/src/routers/ai.ts",
 			"packages/db/src/schema/ai.ts",
+		],
+		scope: ["11-ai-rag", "12-mcp-server"],
+	},
+	{
+		id: "ai-rag",
+		description:
+			"AI 私有文档问答前端：模型配置、全局问答抽屉、索引状态与引用定位。",
+		patterns: [
 			"apps/web/src/components/ai/**",
 			"apps/web/src/components/admin/ai-config-view*",
 			"apps/web/src/app/(drive)/admin/ai/**",
@@ -173,6 +205,13 @@ export const E2E_SCOPE_RULES: readonly E2eScopeRule[] = [
 		scope: ["07-admin-storage", "09-otp-flows"],
 	},
 	{
+		id: "settings-shared",
+		description:
+			"设置页共享样式：个人资料、WebDAV 与 MCP 接入页共用，变更需要同时验证管理设置、账号流程与 MCP 接入。",
+		patterns: ["apps/web/src/components/settings/settings.module.css"],
+		scope: ["07-admin-storage", "09-otp-flows", "12-mcp-server"],
+	},
+	{
 		id: "settings",
 		description: "全局设置与个人资料：SMTP 配置、配额与邮箱修改。",
 		patterns: [
@@ -180,7 +219,6 @@ export const E2E_SCOPE_RULES: readonly E2eScopeRule[] = [
 			"packages/api/src/lib/settings.ts",
 			"apps/web/src/app/(drive)/settings/profile/**",
 			"apps/web/src/components/settings/profile-view.tsx",
-			"apps/web/src/components/settings/settings.module.css",
 		],
 		scope: ["07-admin-storage", "09-otp-flows"],
 	},

@@ -15,10 +15,9 @@ import {
 } from "@cloudstorage/db";
 
 import type { OpenAiCompatibleClient } from "./client";
-import { readAiConfigStored, resolveAiConfig } from "./config";
+import { readReadyRetrievalConfig } from "./config";
 import { AI_ERROR_CODES, AiError } from "./errors";
 import type {
-	AiConfigResolved,
 	AiRetrievalHit,
 	AiRetrievalScope,
 	AiRetrieveInput,
@@ -220,29 +219,6 @@ type CandidateRow = {
 	score: number;
 };
 
-export function assertAiReadyForRetrieval(resolved: AiConfigResolved): void {
-	if (!resolved.enabled) {
-		throw new AiError(AI_ERROR_CODES.AI_DISABLED, "AI 问答功能尚未启用");
-	}
-	if (
-		!resolved.embedding.baseUrl.trim() ||
-		!resolved.embedding.model.trim() ||
-		!resolved.chat.baseUrl.trim() ||
-		!resolved.chat.model.trim()
-	) {
-		throw new AiError(
-			AI_ERROR_CODES.AI_NOT_CONFIGURED,
-			"请先完成对话与向量化模型配置后再发起问答",
-		);
-	}
-	if (resolved.embedding.dimensions !== AI_EMBEDDING_COLUMN_DIMENSIONS) {
-		throw new AiError(
-			AI_ERROR_CODES.AI_DIMENSION_MISMATCH,
-			`向量维度配置（${resolved.embedding.dimensions}）与数据库向量列（${AI_EMBEDDING_COLUMN_DIMENSIONS}）不一致`,
-		);
-	}
-}
-
 export function buildScopeFilterCondition(scope: AiRetrievalScope): SQL {
 	if (scope.scopeType === "workspace") {
 		return sql`true`;
@@ -276,7 +252,7 @@ export function buildScopeFilterCondition(scope: AiRetrievalScope): SQL {
 }
 
 function buildBaseConditions(
-	scope: AiRetrievalScope,
+	{ scope, withinFolderId }: AiRetrieveInput,
 	embeddingModel: string,
 ): SQL {
 	const condition = and(
@@ -286,6 +262,12 @@ function buildBaseConditions(
 		eq(aiDocumentIndexes.embeddingModel, embeddingModel),
 		eq(aiDocumentIndexes.embeddingDimensions, AI_EMBEDDING_COLUMN_DIMENSIONS),
 		buildScopeFilterCondition(scope),
+		withinFolderId === undefined
+			? undefined
+			: buildScopeFilterCondition({
+					scopeType: "folder",
+					scopeNodeId: withinFolderId,
+				}),
 	);
 	if (!condition) {
 		throw new Error("无法构建检索过滤条件");
@@ -432,15 +414,13 @@ export async function retrieveRelevantChunks(
 		};
 	}
 
-	const stored = await readAiConfigStored(deps.db);
-	const resolved = resolveAiConfig(stored, deps.encryptionKey);
-	assertAiReadyForRetrieval(resolved);
+	const resolved = await readReadyRetrievalConfig(deps);
 
 	const embeddingModel = resolved.embedding.model.trim();
 	const topK = input.topK ?? resolved.retrieval.topK;
 	const minSimilarity = input.minSimilarity ?? resolved.retrieval.minSimilarity;
 	const candidateLimit = Math.min(Math.max(topK * 4, 24), 100);
-	const baseWhere = buildBaseConditions(input.scope, embeddingModel);
+	const baseWhere = buildBaseConditions(input, embeddingModel);
 
 	const hasChunks = await hasReadyChunksInScope(deps.db, baseWhere);
 	if (!hasChunks) {

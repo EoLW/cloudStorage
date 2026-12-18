@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {
 	createServer,
 	type IncomingMessage,
@@ -16,7 +17,7 @@ import {
 	resolveApiInternalUrl,
 	rewriteWebdavDestinationHeader,
 } from "../src/lib/api-proxy";
-import { config as proxyConfig, proxy as webdavProxy } from "../src/proxy";
+import { proxy as protocolProxy, config as proxyConfig } from "../src/proxy";
 
 describe("api-proxy unit helpers", () => {
 	it("resolves API_INTERNAL_URL with trailing slash stripped or falls back to PORT", () => {
@@ -137,12 +138,70 @@ describe("api-proxy unit helpers", () => {
 		).toBe("http://[bad-url");
 	});
 
-	it("scopes src/proxy.ts matcher strictly to /webdav and /api/webdav routes", () => {
+	it.each([
+		["^~ /mcp", "http://127.0.0.1:3000"],
+		["= /api/mcp", "http://127.0.0.1:3000/mcp"],
+	])(
+		"生产 Nginx 的 %s 直通后端 /mcp 并关闭双向缓冲和压缩",
+		(location, upstream) => {
+			const deployment = readFileSync(
+				new URL("../../../docs/deployment.md", import.meta.url),
+				"utf8",
+			);
+			const block = deployment
+				.split(`location ${location} {`)[1]
+				?.split("}")[0];
+			expect(block).toBeDefined();
+			expect(block).toContain(`proxy_pass ${upstream};`);
+			expect(block).toContain("proxy_buffering off;");
+			expect(block).toContain("proxy_request_buffering off;");
+			expect(block).toContain("gzip off;");
+			expect(block).toContain("proxy_set_header Accept-Encoding identity;");
+		},
+	);
+
+	it.each(["/mcp", "/api/mcp"])(
+		"%s 在上游结束前即可读到首个 SSE 事件",
+		async (path) => {
+			const finish = Promise.withResolvers<void>();
+			const first = new TextEncoder().encode('data: {"id":1}\n\n');
+			const last = new TextEncoder().encode('data: {"id":2}\n\n');
+			const stream = new ReadableStream<Uint8Array>({
+				async start(controller) {
+					controller.enqueue(first);
+					await finish.promise;
+					controller.enqueue(last);
+					controller.close();
+				},
+			});
+			const response = await forwardApiRequest(
+				new Request(`http://localhost:3001${path}`),
+				{
+					fetchImpl: (async () =>
+						new Response(stream, {
+							headers: { "content-type": "text/event-stream" },
+						})) as unknown as typeof globalThis.fetch,
+				},
+			);
+			const reader = response.body?.getReader();
+			try {
+				expect(await reader?.read()).toEqual({ done: false, value: first });
+			} finally {
+				finish.resolve();
+			}
+			expect(await reader?.read()).toEqual({ done: false, value: last });
+			expect((await reader?.read())?.done).toBe(true);
+		},
+	);
+
+	it("仅拦截 WebDAV 和 MCP 的两组协议入口", () => {
 		expect(proxyConfig.matcher).toEqual([
 			"/webdav",
 			"/webdav/:path*",
 			"/api/webdav",
 			"/api/webdav/:path*",
+			"/mcp",
+			"/api/mcp",
 		]);
 	});
 });
@@ -155,6 +214,18 @@ describe("api-proxy HTTP integration", () => {
 		const payloadBytes = Buffer.from("0123456789ABCDEF");
 		server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
 			const url = new URL(req.url ?? "/", "http://127.0.0.1");
+
+			if (url.pathname === "/mcp") {
+				res.setHeader("mcp-session-id", "server-session");
+				res.setHeader("content-type", "text/event-stream");
+				let body = "";
+				for await (const chunk of req) body += chunk;
+				res.write(
+					JSON.stringify({ path: req.url, headers: req.headers, body }),
+				);
+				res.end();
+				return;
+			}
 
 			if (url.pathname === "/echo-headers") {
 				res.statusCode = 200;
@@ -396,11 +467,48 @@ describe("api-proxy HTTP integration", () => {
 		]);
 	});
 
+	it.each(["/mcp", "/api/mcp"])(
+		"%s 原样转发 MCP 协议与认证，禁用压缩与缓冲",
+		async (path) => {
+			const headers = {
+				authorization: "Bearer test-token",
+				accept: "application/json, text/event-stream",
+				"content-type": "application/json",
+				"mcp-protocol-version": "2025-06-18",
+				"mcp-session-id": "client-session",
+				"last-event-id": "42",
+			};
+			const body = JSON.stringify({ method: "initialize" });
+			const previous = process.env.API_INTERNAL_URL;
+			process.env.API_INTERNAL_URL = upstreamBaseUrl;
+			try {
+				const response = await protocolProxy(
+					new Request(`http://localhost:3001${path}?v=1`, {
+						method: "POST",
+						headers: { ...headers, "accept-encoding": "gzip" },
+						body,
+					}) as never,
+				);
+				expect(response.headers.get("mcp-session-id")).toBe("server-session");
+				expect(response.headers.get("x-accel-buffering")).toBe("no");
+				expect(response.headers.get("cache-control")).toContain("no-transform");
+				expect(await response.json()).toMatchObject({
+					path: "/mcp?v=1",
+					body,
+					headers: { ...headers, "accept-encoding": "identity" },
+				});
+			} finally {
+				if (previous === undefined) delete process.env.API_INTERNAL_URL;
+				else process.env.API_INTERNAL_URL = previous;
+			}
+		},
+	);
+
 	it("forwards WebDAV methods via src/proxy.ts for both /webdav and /api/webdav", async () => {
 		const prevInternal = process.env.API_INTERNAL_URL;
 		process.env.API_INTERNAL_URL = upstreamBaseUrl;
 		try {
-			const directPropfindRes = await webdavProxy(
+			const directPropfindRes = await protocolProxy(
 				new Request("http://localhost:3001/webdav/docs/", {
 					method: "PROPFIND",
 					headers: { depth: "1" },
@@ -415,7 +523,7 @@ describe("api-proxy HTTP integration", () => {
 				forwardedPrefix: null,
 			});
 
-			const propfindRes = await webdavProxy(
+			const propfindRes = await protocolProxy(
 				new Request("http://localhost:3001/api/webdav/docs/", {
 					method: "PROPFIND",
 					headers: { depth: "1" },
@@ -430,7 +538,7 @@ describe("api-proxy HTTP integration", () => {
 				forwardedPrefix: "/api",
 			});
 
-			const copyRes = await webdavProxy(
+			const copyRes = await protocolProxy(
 				new Request("http://localhost:3001/api/webdav/a.txt", {
 					method: "COPY",
 					headers: {

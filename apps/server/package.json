@@ -27,7 +27,7 @@
 		"@orpc/server": "catalog:",
 		"@orpc/zod": "catalog:",
 		"better-auth": "catalog:",
-		"bullmq": "^6.7.11",
+		"bullmq": "catalog:",
 		"fast-xml-parser": "^5.12.1",
 		"hono": "^4.13.18",
 		"ioredis": "^6.1.1",
@@ -41,6 +41,7 @@
 	},
 	"devDependencies": {
 		"@cloudstorage/config": "workspace:*",
+		"@modelcontextprotocol/sdk": "catalog:",
 		"@types/node": "catalog:",
 		"@types/nodemailer": "^8.0.2",
 		"@types/prompts": "^2.4.9",

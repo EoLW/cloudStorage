@@ -24,6 +24,14 @@ export const AI_DOCUMENT_INDEX_STATUSES = [
 
 export type AiDocumentIndexStatus = (typeof AI_DOCUMENT_INDEX_STATUSES)[number];
 
+export const AI_DOCUMENT_SKIP_REASONS = [
+	"size_exceeded",
+	"no_text_layer",
+	"empty_content",
+	"unsupported_format",
+] as const;
+export type AiDocumentSkipReason = (typeof AI_DOCUMENT_SKIP_REASONS)[number];
+
 export const AI_CHAT_SCOPE_TYPES = ["workspace", "folder", "file"] as const;
 export type AiChatScopeType = (typeof AI_CHAT_SCOPE_TYPES)[number];
 
@@ -86,6 +94,8 @@ export const aiDocumentIndexes = pgTable(
 		embeddingDimensions: integer("embedding_dimensions"),
 		chunkCount: integer("chunk_count").default(0).notNull(),
 		error: text("error"),
+		// 历史跳过记录没有可靠的结构化原因，保留空值。
+		skipReason: text("skip_reason").$type<AiDocumentSkipReason>(),
 		indexedAt: timestamp("indexed_at", { withTimezone: true }),
 		createdAt: timestamp("created_at", { withTimezone: true })
 			.defaultNow()

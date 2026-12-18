@@ -21,6 +21,8 @@
 - ZIP：后台压缩与解压、进度与取消、Zip Slip 与压缩炸弹防护、文件夹流式下载
 - 存储连接：加密凭据、连接测试、唯一默认连接、单向同步与校验、同步期间写保护
 - WebDAV Class 2：独立凭据、读写/复制/移动、Redis 锁、ETag 条件请求
+- [AI 私有文档问答](./docs/ai-rag.md)支持按文件或文件夹提问、核对原文引用，并为每位管理员保留独立的问答会话
+- [MCP 接入](./docs/mcp.md)允许外部 AI 客户端在指定文件夹内按权限浏览、读取、检索和写入
 - 治理：创始人邀请/删除管理员、转移创始人身份、SMTP、审计日志与 CSV 导出、配额
 
 ## 环境要求
@@ -28,7 +30,7 @@
 - **Bun**：`1.4.5`（最低 `>= 1.3`）
 - **Node.js**：推荐 `>= 22 LTS`（`>= 22.18`，生产运行依赖 `varlock` 与 Worker `import.meta.main`；安装器检查下限为 `>= 20`）
 - **PostgreSQL**（默认数据库 `cloudstorage`；须已安装 `pgvector >= 0.7.0` 与 `pg_trgm` 扩展，参见 [ADR-0019](./docs/adr/0019-ai-rag-in-postgres-and-isolated-queue.md)）
-- **Redis**
+- **Redis** 用于 BullMQ 队列与执行锁、限流和 WebDAV 锁。上传租约保存在 PostgreSQL。生产环境必须使用独立 Redis 实例，配置 `maxmemory-policy noeviction`，监控内存余量与 `evicted_keys` 的增长。详见[部署指南](./docs/deployment.md#redis-内存策略)。
 - **PM2**（生产环境后台进程守护：`npm install -g pm2`）
 
 ## 安装

@@ -1,5 +1,5 @@
 import { rm } from "node:fs/promises";
-import type { AiChunkLocator } from "@cloudstorage/db";
+import type { AiChunkLocator, AiDocumentSkipReason } from "@cloudstorage/db";
 import mammoth from "mammoth";
 import { extractText } from "unpdf";
 
@@ -30,22 +30,17 @@ export type DocumentExtractorContext = {
 	registerTempFile: (path: string) => void;
 };
 
+export type DocumentExtractionIssue =
+	| { status: "skipped"; skipReason: AiDocumentSkipReason; reason: string }
+	| { status: "failed"; reason: string };
+
 export type DocumentExtractionResult =
 	| {
 			status: "ok";
 			kind: AiDocumentKind;
 			chunks: ExtractedChunk[];
 	  }
-	| {
-			status: "skipped";
-			kind: AiDocumentKind | null;
-			reason: string;
-	  }
-	| {
-			status: "failed";
-			kind: AiDocumentKind | null;
-			reason: string;
-	  };
+	| (DocumentExtractionIssue & { kind: AiDocumentKind | null });
 
 export type DocumentExtractor = (
 	ctx: DocumentExtractorContext,
@@ -423,13 +418,12 @@ function splitSpanStructured(
 }
 
 type DecodedTextResult =
-	| { ok: true; text: string }
-	| { ok: false; status: "skipped" | "failed"; reason: string };
+	| { status: "ok"; text: string }
+	| DocumentExtractionIssue;
 
 function decodeUtf8DocumentText(buffer: Buffer): DecodedTextResult {
 	if (buffer.includes(0)) {
 		return {
-			ok: false,
 			status: "failed",
 			reason: "文件内容包含非法空字节，无法按文本解析",
 		};
@@ -440,7 +434,6 @@ function decodeUtf8DocumentText(buffer: Buffer): DecodedTextResult {
 		rawText = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
 	} catch {
 		return {
-			ok: false,
 			status: "failed",
 			reason: "文件不是有效的 UTF-8 文本编码，无法解析",
 		};
@@ -450,25 +443,19 @@ function decodeUtf8DocumentText(buffer: Buffer): DecodedTextResult {
 	const normalized = withoutBom.replace(/\r\n?/g, "\n");
 	if (!normalized.trim()) {
 		return {
-			ok: false,
 			status: "skipped",
+			skipReason: "empty_content",
 			reason: "文档正文为空，已跳过索引",
 		};
 	}
-	return { ok: true, text: normalized };
+	return { status: "ok", text: normalized };
 }
 
 function extractTextDocument(
 	ctx: DocumentExtractorContext,
 ): DocumentExtractionResult {
 	const decoded = decodeUtf8DocumentText(ctx.buffer);
-	if (!decoded.ok) {
-		return {
-			status: decoded.status,
-			kind: "text",
-			reason: decoded.reason,
-		};
-	}
+	if (decoded.status !== "ok") return { ...decoded, kind: "text" };
 
 	const fullText = decoded.text;
 	const lineOffsets = buildLineStartOffsets(fullText);
@@ -483,6 +470,7 @@ function extractTextDocument(
 	if (spans.length === 0) {
 		return {
 			status: "skipped",
+			skipReason: "empty_content",
 			kind: "text",
 			reason: "文档正文为空，已跳过索引",
 		};
@@ -619,13 +607,7 @@ function extractMarkdownDocument(
 	ctx: DocumentExtractorContext,
 ): DocumentExtractionResult {
 	const decoded = decodeUtf8DocumentText(ctx.buffer);
-	if (!decoded.ok) {
-		return {
-			status: decoded.status,
-			kind: "markdown",
-			reason: decoded.reason,
-		};
-	}
+	if (decoded.status !== "ok") return { ...decoded, kind: "markdown" };
 
 	const fullText = decoded.text;
 	const lineOffsets = buildLineStartOffsets(fullText);
@@ -666,6 +648,7 @@ function extractMarkdownDocument(
 	if (chunks.length === 0) {
 		return {
 			status: "skipped",
+			skipReason: "empty_content",
 			kind: "markdown",
 			reason: "文档正文为空，已跳过索引",
 		};
@@ -796,6 +779,7 @@ async function extractPdfDocument(
 	if (nonEmptyPages.length === 0) {
 		return {
 			status: "skipped",
+			skipReason: "no_text_layer",
 			kind: "pdf",
 			reason: "PDF 未检测到可提取文本层（可能为扫描版），已跳过索引",
 		};
@@ -813,6 +797,7 @@ async function extractPdfDocument(
 	if (spans.length === 0) {
 		return {
 			status: "skipped",
+			skipReason: "no_text_layer",
 			kind: "pdf",
 			reason: "PDF 未检测到可提取文本层（可能为扫描版），已跳过索引",
 		};
@@ -876,6 +861,7 @@ async function extractDocxDocument(
 	if (paragraphs.length === 0) {
 		return {
 			status: "skipped",
+			skipReason: "empty_content",
 			kind: "docx",
 			reason: "DOCX 文档正文为空，已跳过索引",
 		};
@@ -895,6 +881,7 @@ async function extractDocxDocument(
 	if (spans.length === 0) {
 		return {
 			status: "skipped",
+			skipReason: "empty_content",
 			kind: "docx",
 			reason: "DOCX 文档正文为空，已跳过索引",
 		};
@@ -984,9 +971,11 @@ export async function extractDocument(input: {
 	const chunkSize = input.chunkSize ?? AI_DEFAULT_CHUNK_SIZE;
 	const chunkOverlap = input.chunkOverlap ?? AI_DEFAULT_CHUNK_OVERLAP;
 
-	if (!kind || !DOCUMENT_EXTRACTORS[kind]) {
+	const extractor = kind && DOCUMENT_EXTRACTORS[kind];
+	if (!extractor) {
 		return {
 			status: "skipped",
+			skipReason: "unsupported_format",
 			kind,
 			reason: "当前文件格式暂不支持文档索引",
 		};
@@ -995,17 +984,9 @@ export async function extractDocument(input: {
 	if (input.buffer.length > maxFileSizeBytes) {
 		return {
 			status: "skipped",
+			skipReason: "size_exceeded",
 			kind,
 			reason: `文件体积超过 ${maxFileSizeMb}MB 上限，已跳过索引`,
-		};
-	}
-
-	const extractor = DOCUMENT_EXTRACTORS[kind];
-	if (!extractor) {
-		return {
-			status: "skipped",
-			kind,
-			reason: "当前文件格式暂不支持文档索引",
 		};
 	}
 

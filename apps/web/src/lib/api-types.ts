@@ -39,6 +39,8 @@ export type AuditLogInfo = RouterOutputs["audit"]["list"]["items"][number];
 export type AppSettings = RouterOutputs["settings"]["get"];
 export type WebdavCredential =
 	RouterOutputs["webdav"]["listCredentials"]["items"][number];
+export type McpCredential =
+	RouterOutputs["mcp"]["listCredentials"]["items"][number];
 export type AiIndexStatusOverview = RouterOutputs["ai"]["getIndexStatus"];
 export type AiNodeIndexStatus = AiIndexStatusOverview["items"][string];
 export type AiChatAvailability = RouterOutputs["ai"]["getChatAvailability"];

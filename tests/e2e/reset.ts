@@ -32,6 +32,7 @@ await client.query("delete from password_reset_tokens");
 await client.query("delete from email_verification_tokens");
 await client.query("delete from admin_invites");
 await client.query("delete from webdav_credentials");
+await client.query("delete from mcp_credentials");
 await client.query("delete from admin_favorites");
 await client.query("delete from admin_recent_items");
 await client.query("delete from ai_chat_messages");

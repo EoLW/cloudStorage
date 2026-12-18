@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { Readable } from "node:stream";
 
 import {
 	AI_EMBEDDING_COLUMN_DIMENSIONS,
@@ -13,24 +12,31 @@ import {
 	isNull,
 	lt,
 	ne,
+	or,
+	sql,
 } from "@cloudstorage/db";
 import { sha256Hex } from "@cloudstorage/storage";
 
 import type { QueuePort, StorageService } from "../context";
+import { readStreamWithByteLimit } from "../lib/read-stream";
 import { createObjectModule, isObjectError } from "../objects";
 import type { OpenAiCompatibleClient } from "./client";
-import { readAiConfigStored, resolveAiConfig } from "./config";
+import {
+	DEFAULT_AI_CONFIG_STORED,
+	readAiConfigStored,
+	readReadyRetrievalConfig,
+} from "./config";
 import { enqueueNodeIndexJobs, markNodesPendingIndex } from "./enqueue";
 import { AI_ERROR_CODES, AiError, isAiError } from "./errors";
 import {
 	classifyAiDocumentKind,
+	type DocumentExtractionIssue,
 	type ExtractedChunk,
 	extractDocument,
 	hasDocumentExtractor,
 	isAiIndexEligibleNode,
 } from "./extractors";
 import type {
-	AiConfigResolved,
 	AiIndexNodeResult,
 	AiIndexRecentIssue,
 	AiIndexStatusOverview,
@@ -88,30 +94,6 @@ function isRetryableIndexingError(error: unknown): boolean {
 	return false;
 }
 
-async function readStreamWithByteLimit(
-	stream: Readable,
-	maxBytes: number,
-): Promise<{ exceeded: true } | { exceeded: false; buffer: Buffer }> {
-	const chunks: Buffer[] = [];
-	let totalBytes = 0;
-
-	try {
-		for await (const raw of stream) {
-			const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
-			totalBytes += buf.length;
-			if (totalBytes > maxBytes) {
-				stream.destroy();
-				return { exceeded: true };
-			}
-			chunks.push(buf);
-		}
-		return { exceeded: false, buffer: Buffer.concat(chunks, totalBytes) };
-	} catch (error) {
-		stream.destroy();
-		throw error;
-	}
-}
-
 function buildEmbeddingBatches(chunks: ExtractedChunk[]): ExtractedChunk[][] {
 	const batches: ExtractedChunk[][] = [];
 	let current: ExtractedChunk[] = [];
@@ -139,17 +121,25 @@ function buildEmbeddingBatches(chunks: ExtractedChunk[]): ExtractedChunk[][] {
 
 async function upsertIndexTerminalState(
 	db: Database,
-	input: {
+	input: DocumentExtractionIssue & {
 		nodeId: string;
-		status: "skipped" | "failed";
-		reason: string;
 		contentSha256?: string | null;
 		embeddingModel?: string | null;
 		embeddingDimensions?: number | null;
 		timestamp: Date;
 	},
 ): Promise<void> {
-	const message = truncateErrorMessage(input.reason);
+	const state = {
+		status: input.status,
+		skipReason: input.status === "skipped" ? input.skipReason : null,
+		contentSha256: input.contentSha256 ?? null,
+		embeddingModel: input.embeddingModel ?? null,
+		embeddingDimensions: input.embeddingDimensions ?? null,
+		chunkCount: 0,
+		error: truncateErrorMessage(input.reason),
+		indexedAt: null,
+		updatedAt: input.timestamp,
+	};
 	await db.transaction(async (tx) => {
 		const [node] = await tx
 			.select({ id: driveNodes.id })
@@ -163,31 +153,8 @@ async function upsertIndexTerminalState(
 			.where(eq(aiDocumentChunks.nodeId, input.nodeId));
 		await tx
 			.insert(aiDocumentIndexes)
-			.values({
-				nodeId: input.nodeId,
-				status: input.status,
-				contentSha256: input.contentSha256 ?? null,
-				embeddingModel: input.embeddingModel ?? null,
-				embeddingDimensions: input.embeddingDimensions ?? null,
-				chunkCount: 0,
-				error: message,
-				indexedAt: null,
-				createdAt: input.timestamp,
-				updatedAt: input.timestamp,
-			})
-			.onConflictDoUpdate({
-				target: aiDocumentIndexes.nodeId,
-				set: {
-					status: input.status,
-					contentSha256: input.contentSha256 ?? null,
-					embeddingModel: input.embeddingModel ?? null,
-					embeddingDimensions: input.embeddingDimensions ?? null,
-					chunkCount: 0,
-					error: message,
-					indexedAt: null,
-					updatedAt: input.timestamp,
-				},
-			});
+			.values({ nodeId: input.nodeId, createdAt: input.timestamp, ...state })
+			.onConflictDoUpdate({ target: aiDocumentIndexes.nodeId, set: state });
 	});
 }
 
@@ -271,6 +238,7 @@ async function tryReuseCrossNodeChunks(
 					target: aiDocumentIndexes.nodeId,
 					set: {
 						status: "ready",
+						skipReason: null,
 						contentSha256: input.contentSha256,
 						embeddingModel: input.embeddingModel,
 						embeddingDimensions: input.embeddingDimensions,
@@ -292,39 +260,102 @@ async function tryReuseCrossNodeChunks(
 	return { reused: false };
 }
 
-function assertAiReadyForIndexing(
-	deps: AiIndexerDeps,
-	resolved: AiConfigResolved,
-): void {
-	if (!resolved.enabled) {
-		throw new AiError(AI_ERROR_CODES.AI_DISABLED, "AI 文档问答功能尚未启用");
-	}
-	if (!resolved.embedding.baseUrl.trim() || !resolved.embedding.model.trim()) {
-		throw new AiError(
-			AI_ERROR_CODES.AI_NOT_CONFIGURED,
-			"请先完成向量化模型配置后再执行索引",
-		);
-	}
-	if (resolved.embedding.dimensions !== AI_EMBEDDING_COLUMN_DIMENSIONS) {
-		throw new AiError(
-			AI_ERROR_CODES.AI_DIMENSION_MISMATCH,
-			`向量维度配置（${resolved.embedding.dimensions}）与数据库向量列（${AI_EMBEDDING_COLUMN_DIMENSIONS}）不一致`,
-		);
-	}
-	if (!deps.queue) {
+type IndexQueueDeps = Pick<
+	AiIndexerDeps,
+	"db" | "encryptionKey" | "queue" | "now"
+>;
+
+function requireIndexQueue({ queue }: IndexQueueDeps) {
+	if (!queue) {
 		throw new AiError(
 			AI_ERROR_CODES.BAD_REQUEST,
 			"后台任务队列不可用，无法提交索引任务",
 		);
 	}
+	return queue;
+}
+
+function staleBefore(now: Date) {
+	return new Date(now.getTime() - AI_STALE_INDEXING_TIMEOUT_MS);
+}
+
+// Worker 启动回收和执行任务时，配置未就绪应静默退出，数据库异常仍交给队列处理。
+async function readWorkerConfig(deps: IndexQueueDeps) {
+	try {
+		return await readReadyRetrievalConfig(deps);
+	} catch (error) {
+		if (isAiError(error)) return null;
+		throw error;
+	}
+}
+
+export type DocumentIndexRequest = {
+	nodeId: string;
+	size: number;
+	checkAccess: (tx: Pick<Database, "select">) => Promise<void>;
+};
+
+export async function requestDocumentIndex(
+	deps: IndexQueueDeps,
+	{ nodeId, size, checkAccess }: DocumentIndexRequest,
+) {
+	const { retrieval } = await readReadyRetrievalConfig(deps);
+	const queue = requireIndexQueue(deps);
+	if (size > retrieval.maxFileSizeMb * 1024 * 1024) {
+		throw new AiError(
+			AI_ERROR_CODES.BAD_REQUEST,
+			`文件超过后台索引上限 ${retrieval.maxFileSizeMb} MB`,
+		);
+	}
+
+	// 在同一事务内锁定授权父链并抢占任务，提交后再通知 Worker，避免读取未提交的索引状态。
+	const claimed = await deps.db.transaction(async (tx) => {
+		await checkAccess(tx);
+		const now = deps.now();
+		const { status, updatedAt } = aiDocumentIndexes;
+		// 仅抢占失败、缺失分块或已超时的记录，保留并发写入的就绪分块和跳过原因。
+		const [row] = await tx
+			.insert(aiDocumentIndexes)
+			.values({ nodeId, status: "pending", updatedAt: now })
+			.onConflictDoUpdate({
+				target: aiDocumentIndexes.nodeId,
+				set: {
+					status: "pending",
+					updatedAt: now,
+					error: null,
+					skipReason: null,
+				},
+				setWhere: or(
+					eq(status, "failed"),
+					and(
+						eq(status, "ready"),
+						sql`not exists (select 1 from ${aiDocumentChunks} where ${aiDocumentChunks.nodeId}=${nodeId})`,
+					),
+					and(
+						inArray(status, ["pending", "indexing"]),
+						lt(updatedAt, staleBefore(now)),
+					),
+				),
+			})
+			.returning({ nodeId: aiDocumentIndexes.nodeId });
+		return row;
+	});
+	if (!claimed) return false;
+	const { failedCount } = await enqueueNodeIndexJobs(deps.db, queue, [nodeId]);
+	if (failedCount)
+		throw new AiError(
+			AI_ERROR_CODES.BAD_REQUEST,
+			"后台索引任务入队失败，请重试",
+		);
+	return true;
 }
 
 export async function recoverStaleAiIndexingRecords(
-	deps: Pick<AiIndexerDeps, "db" | "queue" | "now">,
+	deps: IndexQueueDeps,
 	options?: { requeue?: boolean; nodeId?: string },
 ): Promise<AiRecoverStaleIndexingResult> {
 	const currentTime = deps.now();
-	const cutoff = new Date(currentTime.getTime() - AI_STALE_INDEXING_TIMEOUT_MS);
+	const cutoff = staleBefore(currentTime);
 
 	const conditions = [
 		eq(aiDocumentIndexes.status, "indexing"),
@@ -334,30 +365,23 @@ export async function recoverStaleAiIndexingRecords(
 		conditions.push(eq(aiDocumentIndexes.nodeId, options.nodeId));
 	}
 
-	const staleRows = await deps.db
-		.select({ nodeId: aiDocumentIndexes.nodeId })
-		.from(aiDocumentIndexes)
-		.where(and(...conditions));
+	const queue = options?.requeue === false ? undefined : deps.queue;
+	const unavailable = queue && !(await readWorkerConfig(deps));
 
-	if (staleRows.length === 0) {
-		return { recoveredNodeIds: [] };
-	}
-
-	const staleIds = staleRows.map((row) => row.nodeId);
-	await deps.db
+	const recovered = await deps.db
 		.update(aiDocumentIndexes)
 		.set({
-			status: "pending",
-			error: "索引任务执行超时，已自动回收等待重试",
+			status: unavailable ? "failed" : "pending",
+			skipReason: null,
+			error: unavailable
+				? "索引任务超时，待向量化模型就绪后重试"
+				: "索引任务执行超时，已自动回收等待重试",
 			updatedAt: currentTime,
 		})
-		.where(
-			and(
-				inArray(aiDocumentIndexes.nodeId, staleIds),
-				eq(aiDocumentIndexes.status, "indexing"),
-				lt(aiDocumentIndexes.updatedAt, cutoff),
-			),
-		);
+		.where(and(...conditions))
+		.returning({ nodeId: aiDocumentIndexes.nodeId });
+	if (!recovered.length) return { recoveredNodeIds: [] };
+	const staleIds = recovered.map((row) => row.nodeId);
 
 	const activeNodes = await deps.db
 		.select({ id: driveNodes.id })
@@ -371,13 +395,10 @@ export async function recoverStaleAiIndexingRecords(
 		);
 	const recoveredNodeIds = activeNodes.map((row) => row.id);
 
-	if (options?.requeue !== false && deps.queue && recoveredNodeIds.length > 0) {
-		const config = await readAiConfigStored(deps.db);
-		if (config?.enabled && config.embedding.model.trim()) {
-			await enqueueNodeIndexJobs(deps.db, deps.queue, recoveredNodeIds, {
-				logPrefix: "[ai-recovery]",
-			});
-		}
+	if (queue && !unavailable && recoveredNodeIds.length > 0) {
+		await enqueueNodeIndexJobs(deps.db, queue, recoveredNodeIds, {
+			logPrefix: "[ai-recovery]",
+		});
 	}
 
 	return { recoveredNodeIds };
@@ -392,22 +413,29 @@ export async function indexDocumentNode(
 		return { status: "aborted", reason: "missing_node_id" };
 	}
 
-	const stored = await readAiConfigStored(deps.db);
-	const resolved = resolveAiConfig(stored, deps.encryptionKey);
+	const resolved = await readWorkerConfig(deps);
+	if (!resolved) {
+		// 队列已消费该任务。解除等待状态，避免恢复配置后误报仍在处理中。
+		await deps.db
+			.update(aiDocumentIndexes)
+			.set({
+				status: "failed",
+				skipReason: null,
+				error: "AI 未启用或向量化模型未就绪，恢复配置后可重试",
+				updatedAt: deps.now(),
+			})
+			.where(
+				and(
+					eq(aiDocumentIndexes.nodeId, nodeId),
+					eq(aiDocumentIndexes.status, "pending"),
+				),
+			);
+		return { status: "aborted", reason: "ai_disabled" };
+	}
 	const embeddingModel = resolved.embedding.model.trim();
 	const embeddingBaseUrl = resolved.embedding.baseUrl.trim();
 
-	// 止损 1：AI 未启用或未完成向量模型配置时静默退出，绝不外发正文
-	if (
-		!resolved.enabled ||
-		!embeddingBaseUrl ||
-		!embeddingModel ||
-		resolved.embedding.dimensions !== AI_EMBEDDING_COLUMN_DIMENSIONS
-	) {
-		return { status: "aborted", reason: "ai_disabled" };
-	}
-
-	// 止损 2：目标节点不存在、已进入回收站或非文件节点时静默退出
+	// 目标节点不存在、已进入回收站或非文件节点时静默退出。
 	const [node] = await deps.db
 		.select()
 		.from(driveNodes)
@@ -427,6 +455,7 @@ export async function indexDocumentNode(
 		await upsertIndexTerminalState(deps.db, {
 			nodeId,
 			status: "skipped",
+			skipReason: "unsupported_format",
 			reason,
 			timestamp: currentTime,
 		});
@@ -435,18 +464,20 @@ export async function indexDocumentNode(
 
 	const maxFileSizeMb = resolved.retrieval.maxFileSizeMb;
 	const maxFileSizeBytes = maxFileSizeMb * 1024 * 1024;
-	if (Number(node.size) > maxFileSizeBytes) {
+	async function skipOversizedDocument() {
 		const reason = `文件体积超过 ${maxFileSizeMb}MB 上限，已跳过索引`;
 		await upsertIndexTerminalState(deps.db, {
 			nodeId,
 			status: "skipped",
+			skipReason: "size_exceeded",
 			reason,
 			embeddingModel,
 			embeddingDimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
-			timestamp: currentTime,
+			timestamp: deps.now(),
 		});
-		return { status: "skipped", reason };
+		return { status: "skipped", reason } as const;
 	}
+	if (Number(node.size) > maxFileSizeBytes) return skipOversizedDocument();
 
 	if (!input.force) {
 		const [existing] = await deps.db
@@ -492,18 +523,7 @@ export async function indexDocumentNode(
 			object.stream,
 			maxFileSizeBytes,
 		);
-		if (readResult.exceeded) {
-			const reason = `文件体积超过 ${maxFileSizeMb}MB 上限，已跳过索引`;
-			await upsertIndexTerminalState(deps.db, {
-				nodeId,
-				status: "skipped",
-				reason,
-				embeddingModel,
-				embeddingDimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
-				timestamp: deps.now(),
-			});
-			return { status: "skipped", reason };
-		}
+		if (readResult.exceeded) return skipOversizedDocument();
 		buffer = readResult.buffer;
 	} catch (error) {
 		if (isObjectError(error)) {
@@ -545,6 +565,7 @@ export async function indexDocumentNode(
 			target: aiDocumentIndexes.nodeId,
 			set: {
 				status: "indexing",
+				skipReason: null,
 				contentSha256,
 				embeddingModel,
 				embeddingDimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
@@ -582,8 +603,7 @@ export async function indexDocumentNode(
 	if (extraction.status !== "ok") {
 		await upsertIndexTerminalState(deps.db, {
 			nodeId,
-			status: extraction.status,
-			reason: extraction.reason,
+			...extraction,
 			contentSha256,
 			embeddingModel,
 			embeddingDimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
@@ -701,6 +721,7 @@ export async function indexDocumentNode(
 				target: aiDocumentIndexes.nodeId,
 				set: {
 					status: "ready",
+					skipReason: null,
 					contentSha256,
 					embeddingModel,
 					embeddingDimensions: AI_EMBEDDING_COLUMN_DIMENSIONS,
@@ -725,12 +746,12 @@ export async function indexDocumentNode(
 }
 
 export async function getAiIndexStatusOverview(
-	deps: Pick<AiIndexerDeps, "db" | "encryptionKey">,
+	deps: Pick<AiIndexerDeps, "db">,
 	input?: { nodeIds?: string[] },
 ): Promise<AiIndexStatusOverview> {
-	const stored = await readAiConfigStored(deps.db);
-	const resolved = resolveAiConfig(stored, deps.encryptionKey);
-	const currentModel = resolved.embedding.model.trim();
+	const config =
+		(await readAiConfigStored(deps.db)) ?? DEFAULT_AI_CONFIG_STORED;
+	const currentModel = config.embedding.model.trim();
 
 	const rows = await deps.db
 		.select({
@@ -838,9 +859,9 @@ export async function getAiIndexStatusOverview(
 
 	return {
 		summary: {
-			enabled: resolved.enabled,
+			enabled: config.enabled,
 			embeddingModel: currentModel,
-			embeddingDimensions: resolved.embedding.dimensions,
+			embeddingDimensions: config.embedding.dimensions,
 			totalEligibleFiles,
 			ready,
 			pending,
@@ -861,9 +882,8 @@ export async function triggerSingleNodeIndex(
 	deps: AiIndexerDeps,
 	input: { nodeId: string; force?: boolean },
 ): Promise<AiTriggerNodeIndexResult> {
-	const stored = await readAiConfigStored(deps.db);
-	const resolved = resolveAiConfig(stored, deps.encryptionKey);
-	assertAiReadyForIndexing(deps, resolved);
+	const resolved = await readReadyRetrievalConfig(deps);
+	const queue = requireIndexQueue(deps);
 
 	const [node] = await deps.db
 		.select()
@@ -912,14 +932,6 @@ export async function triggerSingleNodeIndex(
 		}
 	}
 
-	const queue = deps.queue;
-	if (!queue) {
-		throw new AiError(
-			AI_ERROR_CODES.BAD_REQUEST,
-			"后台任务队列不可用，无法提交索引任务",
-		);
-	}
-
 	await markNodesPendingIndex(deps.db, [node.id], deps.now());
 	const { queuedCount, failedCount } = await enqueueNodeIndexJobs(
 		deps.db,
@@ -942,17 +954,8 @@ export async function rebuildWorkspaceIndexes(
 	deps: AiIndexerDeps,
 	input: { force?: boolean } = {},
 ): Promise<AiRebuildWorkspaceResult> {
-	const stored = await readAiConfigStored(deps.db);
-	const resolved = resolveAiConfig(stored, deps.encryptionKey);
-	assertAiReadyForIndexing(deps, resolved);
-
-	const queue = deps.queue;
-	if (!queue) {
-		throw new AiError(
-			AI_ERROR_CODES.BAD_REQUEST,
-			"后台任务队列不可用，无法提交索引任务",
-		);
-	}
+	const resolved = await readReadyRetrievalConfig(deps);
+	const queue = requireIndexQueue(deps);
 
 	const recovered = await recoverStaleAiIndexingRecords(deps, {
 		requeue: false,

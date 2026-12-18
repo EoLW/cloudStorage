@@ -21,6 +21,10 @@
 「产品不使用 Docker」是既有架构决策（ADR-0007、ADR-0012）；上面的 `pg-dev` / `redis-dev` 只用于本机开发与测试基建，
 不属于交付物。产品本身始终是 Web、API、Worker 三个 Node.js 进程。
 
+上传租约保存在 PostgreSQL。Redis 保存 BullMQ 队列与执行锁、限流状态和 WebDAV 锁。
+生产环境必须使用独立 Redis 实例，设置 `maxmemory-policy noeviction` 并监控内存余量和 `evicted_keys` 的增长。
+测试栈也建议使用相同策略，避免内存紧张时丢失任务或锁。
+
 ### 启动步骤
 
 ```bash
@@ -50,6 +54,11 @@ bun run dev
 - Web：`http://127.0.0.1:3001/` 可访问（E2E 默认用 127.0.0.1，避免 localhost 解析到 IPv6）。
 - Worker：BullMQ 队列有在线 Worker 连接（`verify:e2e` 的重预检会检查）。
 - 需要更细的诊断时运行 `bun run doctor`，它始终打印全部检查项。
+
+`bun run doctor` 先用 `PING` 验证 Redis 连通性，再只读查询 `INFO memory` 中的 `maxmemory_policy`。
+`noeviction` 通过，其他策略触发警告。权限受限时显示「策略未知」，请在管理控制台人工确认。
+策略警告不影响连通性判定或退出码，自检和安装器均不会修改 Redis 配置。
+修复与持久化方法见[部署指南](./docs/deployment.md#redis-内存策略)。
 
 ### 测试临时目录
 
@@ -89,21 +98,22 @@ Playwright 由 `scripts/run-playwright.ts` 在启动子进程前设置 `TMP` / `
 
 ### 段落
 
-段落 ID 等于 `tests/e2e/<id>.spec.ts` 的文件名（去扩展名），当前共 11 段：
+段落 ID 等于 `tests/e2e/<id>.spec.ts` 的文件名（去扩展名），当前共 12 段：
 
-| 段落                   | 覆盖内容                                                                  |
-| ---------------------- | ------------------------------------------------------------------------- |
-| `01-auth`              | 登录、会话、密码修改、创始人保护                                          |
-| `02-files`             | 文件夹/文件 CRUD、重命名、移动、搜索、收藏、回收站                        |
-| `03-upload`            | 单文件/分片上传、暂停恢复、缩略图与预览数据面                             |
-| `04-share`             | 公开/密码分享、相对分享链接、浏览、ZIP 下载、撤销                         |
-| `05-archive`           | 批量压缩/解压后台任务与回收站管理                                         |
-| `06-webdav`            | WebDAV 凭据生命周期与协议方法（`/api/webdav` 入口）                       |
-| `07-admin-storage`     | 存储连接、审计导出、SMTP、临时密码邀请回退、管理员权限                    |
-| `08-domain-free-proxy` | 同源 `/api` 代理、零直连、`/api/auth/*` 404、CORS、Cookie 与 Range        |
-| `09-otp-flows`         | 6 位验证码：改邮箱、重置密码、邀请、冷却、重发失效、锁定与用途隔离        |
-| `10-upload-recovery`   | 上传任务恢复、刷新续传、多标签页租约与清理                                |
-| `11-ai-rag`            | AI 模型配置探活、四格式自动索引与重试、流式问答、拒答、引用定位与权限隔离 |
+| 段落                   | 覆盖内容                                                                        |
+| ---------------------- | ------------------------------------------------------------------------------- |
+| `01-auth`              | 登录、会话、密码修改、创始人保护                                                |
+| `02-files`             | 文件夹/文件 CRUD、重命名、移动、搜索、收藏、回收站                              |
+| `03-upload`            | 单文件/分片上传、暂停恢复、缩略图与预览数据面                                   |
+| `04-share`             | 公开/密码分享、相对分享链接、浏览、ZIP 下载、撤销                               |
+| `05-archive`           | 批量压缩/解压后台任务与回收站管理                                               |
+| `06-webdav`            | WebDAV 凭据生命周期与协议方法（`/api/webdav` 入口）                             |
+| `07-admin-storage`     | 存储连接、审计导出、SMTP、临时密码邀请回退、管理员权限                          |
+| `08-domain-free-proxy` | 同源 `/api` 代理、零直连、`/api/auth/*` 404、CORS、Cookie 与 Range              |
+| `09-otp-flows`         | 6 位验证码：改邮箱、重置密码、邀请、冷却、重发失效、锁定与用途隔离              |
+| `10-upload-recovery`   | 上传任务恢复、刷新续传、多标签页租约与清理                                      |
+| `11-ai-rag`            | AI 模型配置探活、四格式自动索引与重试、流式问答、拒答、引用定位与权限隔离       |
+| `12-mcp-server`        | MCP 凭据与接入设置页、直连与同源代理 `/mcp`、沙箱读写与语义检索、撤销与审计追溯 |
 
 运行示例：
 
@@ -121,8 +131,17 @@ bun run verify:e2e -- 01-auth -- --grep 登录
 
 - 上传数据面/分片 → `03-upload`、`08-domain-free-proxy`、`10-upload-recovery`；
   上传清理（`packages/api/src/uploads/cleanup.ts`）同时命中 `03-upload`、`05-archive`、`10-upload-recovery`；
+  同源代理（`apps/web/src/proxy.ts`、`apps/web/src/lib/api-proxy.ts`、`apps/web/src/app/api/**`）同时承载上传、
+  WebDAV 与 MCP 双入口，因此取并集命中 `03-upload`、`08-domain-free-proxy`、`10-upload-recovery`、`12-mcp-server`；
 - 认证与一次性验证码 → `01-auth`、`09-otp-flows`；分享 → `04-share`；WebDAV → `06-webdav`；
-- 文件与回收站 → `02-files`；后台任务 → `05-archive`；存储适配器与管理页 → `07-admin-storage`；AI 私有文档问答（RAG）→ `11-ai-rag`；
+  MCP 模块（`packages/api/src/mcp.ts`、`packages/api/src/mcp/**`）、控制面路由（`packages/api/src/routers/mcp.ts`）
+  与 MCP 接入设置页（`apps/web/src/app/(drive)/settings/mcp/**`、`apps/web/src/components/settings/*mcp*`）→ `12-mcp-server`；
+  设置页共享样式（`apps/web/src/components/settings/settings.module.css`）由个人资料、WebDAV 与 MCP 接入页共用，
+  取并集命中 `07-admin-storage`、`09-otp-flows`、`12-mcp-server`；
+- 文件与回收站 → `02-files`；后台任务 → `05-archive`；存储适配器与管理页 → `07-admin-storage`；
+  AI 私有文档问答（RAG）前端 → `11-ai-rag`；AI 深度模块与索引 schema（`packages/api/src/ai.ts`、
+  `packages/api/src/ai/**`、`packages/api/src/routers/ai.ts`、`packages/db/src/schema/ai.ts`）由 Web 问答与
+  MCP 语义检索共享，取并集命中 `11-ai-rag`、`12-mcp-server`；
 - 测试基建与配置（`tests/e2e/**`、`playwright.config.ts`、E2E 工作流等）→ 全部段落；
 - 纯文档与议题目录（`.md`、`docs/**`、`.scratch/**`）→ 不需要 E2E；
 - **任何未命中显式规则的路径一律落到全量兜底**（安全兜底，漏测必须是响亮的）；

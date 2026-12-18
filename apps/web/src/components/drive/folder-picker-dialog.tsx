@@ -1,7 +1,7 @@
 "use client";
 
 import { Alert, Breadcrumbs, Button, Modal, Skeleton } from "@heroui/react";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { ChevronRight, Folder, FolderOpen } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -24,7 +24,8 @@ export function FolderPickerDialog({
 	title: string;
 	description?: string;
 	confirmLabel?: string;
-	excludeIds?: string[];
+	/** null 表示根目录。 */
+	excludeIds?: (string | null)[];
 	onConfirm: (targetId: string | null, targetName: string) => Promise<void>;
 }) {
 	const [folderId, setFolderId] = useState<string | null>(null);
@@ -38,20 +39,25 @@ export function FolderPickerDialog({
 		}
 	}, [open]);
 
-	const foldersQuery = useQuery({
+	const foldersQuery = useInfiniteQuery({
 		queryKey: ["files", "picker", folderId],
-		queryFn: () =>
+		meta: { inlineError: true },
+		initialPageParam: undefined as string | undefined,
+		queryFn: ({ pageParam }) =>
 			api.files.list({
 				parentId: folderId,
+				cursor: pageParam,
 				type: "folder",
 				sort: "name",
 				direction: "asc",
 				limit: 200,
 			}),
+		getNextPageParam: (last) => last.nextCursor,
 		enabled: open,
 	});
 
-	const breadcrumb: Crumb[] = foldersQuery.data?.breadcrumb ?? [
+	const folders = foldersQuery.data?.pages.flatMap((page) => page.items) ?? [];
+	const breadcrumb: Crumb[] = foldersQuery.data?.pages[0]?.breadcrumb ?? [
 		{ id: null, name: "全部文件" },
 	];
 	const current = breadcrumb[breadcrumb.length - 1];
@@ -107,8 +113,12 @@ export function FolderPickerDialog({
 									<Skeleton className="h-9 rounded-lg" />
 									<Skeleton className="h-9 rounded-lg" />
 								</div>
-							) : foldersQuery.data && foldersQuery.data.items.length > 0 ? (
-								foldersQuery.data.items.map((folder) => {
+							) : foldersQuery.isError && !foldersQuery.hasNextPage ? (
+								<p className={styles.empty} role="alert">
+									无法加载文件夹，重新打开选择器后重试。
+								</p>
+							) : folders.length > 0 ? (
+								folders.map((folder) => {
 									const excluded = excludeIds.includes(folder.id);
 									return (
 										<button
@@ -133,13 +143,32 @@ export function FolderPickerDialog({
 									此文件夹为空，可直接选择当前位置。
 								</p>
 							)}
+							{foldersQuery.hasNextPage ? (
+								<Button
+									isDisabled={foldersQuery.isFetching}
+									isPending={foldersQuery.isFetchingNextPage}
+									onPress={() => void foldersQuery.fetchNextPage()}
+									size="sm"
+									variant="ghost"
+								>
+									{foldersQuery.isError ? "加载失败，重试" : "加载更多"}
+								</Button>
+							) : null}
 						</div>
 					</Modal.Body>
 					<Modal.Footer>
 						<Button slot="close" variant="secondary">
 							取消
 						</Button>
-						<Button isPending={submitting} onPress={() => void handleConfirm()}>
+						<Button
+							isDisabled={
+								!foldersQuery.isSuccess ||
+								current?.id !== folderId ||
+								excludeIds.includes(folderId)
+							}
+							isPending={submitting}
+							onPress={() => void handleConfirm()}
+						>
 							<FolderOpen className="size-4" />
 							{submitting ? "正在处理…" : confirmLabel}
 						</Button>

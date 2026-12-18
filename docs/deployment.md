@@ -7,7 +7,7 @@
 | PM2 进程名            | 入口文件                              | 默认端口                  | 职责                                                                                                                     |
 | --------------------- | ------------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `cloudstorage-web`    | `apps/web/scripts/run-next.mjs start` | `WEB_PORT`（默认 `3001`） | Next.js 管理中心、公开分享页、内置 `/api/*` 兜底转发                                                                     |
-| `cloudstorage-server` | `apps/server/dist/index.mjs`          | `PORT`（默认 `3000`）     | Hono HTTP 服务：`/rpc/*`、`/data/*`、`/webdav/*`、`/health`、`/api-reference`                                            |
+| `cloudstorage-server` | `apps/server/dist/index.mjs`          | `PORT`（默认 `3000`）     | Hono HTTP 服务：`/rpc/*`、`/data/*`、`/webdav/*`、`/mcp`、`/health`、`/api-reference`                                    |
 | `cloudstorage-worker` | `apps/server/dist/worker.mjs`         | 无监听端口                | BullMQ 双队列后台任务：主队列（邮件验证码、缩略图、ZIP 打包/解压、同步任务、清理）与独立低并发 AI 队列 `cloudstorage-ai` |
 
 > 三个进程均为单实例 `fork` 模式（`instances: 1`）。本地 **存储连接** 读写的是**服务端所在主机**的磁盘（默认 `<项目根目录>/storage` 或服务端 `.env` 中的 `STORAGE_ROOT`，而非访问云盘的客户端电脑本地磁盘），因此不进行多节点横向扩展或 PM2 `cluster` 多实例部署。
@@ -20,13 +20,23 @@
 - **PostgreSQL**：已启动且具备可连接的数据库（默认库名 `cloudstorage`），且数据库主机必须已安装 **`pgvector >= 0.7.0`**（`vector` 扩展）与 **`pg_trgm`** 扩展（对齐 [ADR-0012](./adr/0012-single-node-deployment-for-v1.md) 补充要求与 [ADR-0019](./adr/0019-ai-rag-in-postgres-and-isolated-queue.md)）。
   - Ubuntu / Debian（以 PostgreSQL 16 为例）：`sudo apt install postgresql-16-pgvector postgresql-contrib`
   - 升级既有库内旧版扩展：`ALTER EXTENSION vector UPDATE;`
-  - 未启用 AI 功能时保持零外发请求与零常驻向量索引内存。
-- **Redis**：已启动（用于后台队列、上传租约、限流与 WebDAV 锁）
+  - 未启用 AI 功能时保持零外发请求与零常驻向量索引内存。扩展核验、模型配置和索引重建见 [AI 私有文档问答部署指南](./ai-rag.md)。
+- **Redis** 生产环境必须使用独立实例，配置 `maxmemory-policy noeviction`。BullMQ 队列与执行锁、限流状态和 WebDAV 锁保存在 Redis，上传租约保存在 PostgreSQL。
 - **PM2**：需运维人员预先全局安装（`install` 命令不会自动安装 PM2）
 
 ```bash
 npm install -g pm2
 ```
+
+### Redis 内存策略
+
+使用允许淘汰键的策略时，内存不足可能导致队列数据丢失或锁提前失效。不要与允许淘汰的缓存共用实例。
+安装器和 `bun run doctor` 在 `PING` 成功后只读查询 `INFO memory`，检查 `maxmemory_policy`。
+其他策略或策略未知只触发警告。若托管服务限制了查询权限，请在服务控制台确认策略。
+
+1. 自管实例需要立即调整时，在已连接到目标实例的 Redis 客户端执行 `CONFIG SET maxmemory-policy noeviction`。安装器和自检均不会执行此命令。
+2. 为使重启后仍生效，在 `redis.conf` 写入 `maxmemory-policy noeviction`。若单独使用 Docker Compose 管理 Redis，可在 `redis-server` 启动参数中加入 `--maxmemory-policy noeviction`。重启后再次运行 `bun run doctor` 确认。
+3. 监控 `INFO memory` 中的 `used_memory`、`maxmemory` 及实例可用内存，并对 `INFO stats` 中 `evicted_keys` 的增长告警。`noeviction` 下达到内存上限时，需要分配内存的写入会失败，应提前扩容或清理无用数据。
 
 ## 首次安装与生产构建
 
@@ -124,14 +134,14 @@ pm2 restart ecosystem.config.cjs
      ```
 
      随后在本地电脑浏览器访问 `http://127.0.0.1:3001`（或 `http://127.0.0.1:13001`）。
-3. 浏览器访问后，前端自动将 API 根地址推导为 `<当前访问源>/api`，WebDAV 挂载地址推导为 `<当前访问源>/webdav`。所有控制面（`/api/rpc/*`）、数据面（`/api/data/*`）和 WebDAV（`/webdav/*`，并兼容 `/api/webdav/*`）均由 Next.js 内置兜底代理转发至 `API_INTERNAL_URL`（默认 `http://127.0.0.1:3000`）；对 `/api/*` 请求会自动剥离前缀并附加 `X-Forwarded-Prefix: /api`。
+3. 浏览器访问后，前端自动将 API 根地址推导为 `<当前访问源>/api`，WebDAV 和 MCP 地址分别为 `<当前访问源>/webdav` 和 `<当前访问源>/mcp`。所有控制面（`/api/rpc/*`）、数据面（`/api/data/*`）、WebDAV（`/webdav/*`，兼容 `/api/webdav/*`）和 MCP（`/mcp`，兼容 `/api/mcp`）均由 Next.js 内置兜底代理转发至 `API_INTERNAL_URL`（默认 `http://127.0.0.1:3000`）；对 `/api/*` 请求会自动剥离前缀并附加 `X-Forwarded-Prefix: /api`。
 4. `COOKIE_SECURE=auto` 识别纯 HTTP 请求，不下发 `Secure` 属性，保证无 HTTPS 环境下登录态正常保持。
 
 > 限制：模式下所有上传与下载流经 Next.js 代理层；Next.js 配置了 `proxyClientMaxBodySize: "256mb"`（默认分片 4 MiB、后端单分片上限 64 MiB，大文件上传通常不受影响，但大文件流式下载与实时 ZIP 打包会额外经过一层 Node.js 进程转发）。
 
 ### 模式 B：Nginx 反向代理（推荐生产环境）
 
-对外公网或正式生产环境推荐保持 `3000` 和 `3001` 仅本机监听不公开，仅对外开放 `80` / `443` 端口，由 Nginx 终结 HTTPS（或暂时以纯 IP 走 `80` 端口 HTTP），并将 `/api/*`（去前缀）与 `/webdav` 直接转发给后端 Hono（`127.0.0.1:3000`），页面路由交给 Next.js（`127.0.0.1:3001`）：
+对外公网或正式生产环境推荐保持 `3000` 和 `3001` 仅本机监听不公开，仅对外开放 `80` / `443` 端口，由 Nginx 终结 HTTPS（或暂时以纯 IP 走 `80` 端口 HTTP），并将 `/api/*`（去前缀）、`/webdav` 与 `/mcp` 直接转发给后端 Hono（`127.0.0.1:3000`），页面路由交给 Next.js（`127.0.0.1:3001`）：
 
 1. **根目录 `.env` 推荐配置**：
    - `API_URL` 保持留空（同域走 `https://drive.example.com/api/*`，由 Nginx 拦截直通后端，不经 Next.js）；若使用独立 API 域名，则设为 `API_URL="https://api.example.com"`。
@@ -202,7 +212,47 @@ server {
         proxy_set_header X-Forwarded-Host $host;
     }
 
-    # 3. Web 前端页面与静态资源（Next.js）
+    # 3. MCP Streamable HTTP（保留 /mcp 路径、Authorization 和 MCP 协议头）
+    location ^~ /mcp {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        gzip off;
+        proxy_set_header Accept-Encoding identity;
+        # 为 1 MiB 文本的 JSON 转义和协议字段留出空间
+        client_max_body_size 8m;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+    }
+
+    # MCP 兼容入口单独剥离 /api，保持与 /mcp 相同的流式传输配置
+    location = /api/mcp {
+        proxy_pass http://127.0.0.1:3000/mcp;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        gzip off;
+        proxy_set_header Accept-Encoding identity;
+        client_max_body_size 8m;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Prefix /api;
+    }
+
+    # 4. Web 前端页面与静态资源（Next.js）
     location / {
         proxy_pass http://127.0.0.1:3001;
         proxy_http_version 1.1;
@@ -215,6 +265,8 @@ server {
     }
 }
 ```
+
+配置好代理后，按 [MCP 配置与使用](./mcp.md) 签发凭据、连接客户端并验证访问范围。
 
 ### WebDAV 接入地址与 `Destination` 头说明
 
@@ -315,7 +367,7 @@ del install.lock
    bun run setup -- doctor
    ```
 
-   可一次性核查 Node.js/Bun 版本、PostgreSQL 连通性、**创始人管理员** 唯一性、默认 **存储连接**、数据库表数量、Redis `PING` 与本地存储目录权限。
+   可一次性核查 Node.js/Bun 版本、PostgreSQL 连通性、**创始人管理员** 唯一性、默认 **存储连接**、数据库表数量、Redis 连通性与淘汰策略，以及本地存储目录权限。
 2. **HTTPS 反代下登录成功但刷新立即掉线**：
    - 检查 Nginx 是否配置 `proxy_set_header X-Forwarded-Proto $scheme;`。当 `COOKIE_SECURE=auto` 时，后端依赖该请求头判断外层是否为 HTTPS；若缺失该头会误判为 HTTP。
    - 若通过纯 HTTP IP（如 `http://<IP>:3001`）访问，确认 `.env` 中没有误设 `COOKIE_SECURE=true`（纯 HTTP 浏览器会拒收 `Secure` Cookie）。

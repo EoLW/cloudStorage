@@ -7,5 +7,12 @@ export function proxy(request: NextRequest): Promise<Response> {
 }
 
 export const config = {
-	matcher: ["/webdav", "/webdav/:path*", "/api/webdav", "/api/webdav/:path*"],
+	matcher: [
+		"/webdav",
+		"/webdav/:path*",
+		"/api/webdav",
+		"/api/webdav/:path*",
+		"/mcp",
+		"/api/mcp",
+	],
 };

@@ -43,6 +43,7 @@ export async function markNodesPendingIndex(
 			target: aiDocumentIndexes.nodeId,
 			set: {
 				status: "pending",
+				skipReason: null,
 				error: null,
 				updatedAt: timestamp,
 			},
@@ -82,6 +83,7 @@ export async function enqueueNodeIndexJobs(
 			.update(aiDocumentIndexes)
 			.set({
 				status: "failed",
+				skipReason: null,
 				error: "未能提交文档索引任务，请重试",
 				updatedAt: new Date(),
 			})

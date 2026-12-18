@@ -55,15 +55,28 @@ export async function createContext({
 	const apiUser = sessionUser ? await loadApiUser(deps, sessionUser.id) : null;
 
 	return {
-		db: deps.db,
-		auth: deps.auth,
-		session: (apiUser ? (session as never) : null) ?? null,
+		...createRequestContext(deps, context),
+		session: apiUser ? session : null,
 		user: apiUser,
-		requestHeaders: context.req.raw.headers,
-		requestSecure: resolveCookieSecure(context.req.raw, deps.env.COOKIE_SECURE),
-		setCookie: (cookie: string) => {
+		setCookie: (cookie) => {
 			cookies.push(cookie);
 		},
+	};
+}
+
+// 协议入口自行验证凭据，不读取管理中心 Cookie。
+export function createRequestContext(
+	deps: Services,
+	context: HonoContext,
+): ApiContext {
+	return {
+		db: deps.db,
+		auth: deps.auth,
+		session: null,
+		user: null,
+		requestHeaders: context.req.raw.headers,
+		requestSecure: resolveCookieSecure(context.req.raw, deps.env.COOKIE_SECURE),
+		setCookie: () => undefined,
 		ip: clientIp(context),
 		requestId: context.req.header("x-request-id") ?? crypto.randomUUID(),
 		env: {
@@ -76,7 +89,7 @@ export async function createContext({
 		queue: deps.queue,
 		mailer: deps.mailer,
 		redis: deps.redis,
-		now: () => new Date(),
+		now: deps.now ?? (() => new Date()),
 		aiFetch: deps.aiFetch,
 	};
 }

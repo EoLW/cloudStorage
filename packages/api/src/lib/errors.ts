@@ -56,6 +56,12 @@ export function internalError(message = "服务器处理请求失败") {
 	return new ORPCError("INTERNAL_SERVER_ERROR", { message });
 }
 
+export function isClientDomainError(error: unknown): error is Error {
+	return (
+		error instanceof ORPCError && httpStatusForDomainError(error.code) < 500
+	);
+}
+
 export function diagnosticMessage(error: unknown, fallback: string): string {
 	if (error instanceof ORPCError) return error.message;
 	if (error instanceof Error && error.message)
