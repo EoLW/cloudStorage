@@ -99,6 +99,8 @@ pm2 start ecosystem.config.cjs
 
 ## 验证
 
+个人实例请先阅读[预发布验收与回滚](./TESTING.md#个人实例预发布验收)，按 `.env.acceptance.example` 配置本地凭据。运行 `bun run acceptance -- --check-only` 预检，通过后运行 `bun run acceptance` 备份数据库并完成浏览器验收。`bun run acceptance:dsh-brief` 可单独生成探索任务单。手动备份与恢复使用 `bun run db:backup` 和 `bun run db:restore`。保留个人数据的实例禁止运行会重置数据的 E2E。
+
 完整的测试说明（测试栈启动、命令语义、E2E 段落与证据门、冒烟、日志、跨平台注意）见 [TESTING.md](./TESTING.md)。
 
 ```bash
