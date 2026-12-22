@@ -1,11 +1,12 @@
 import { defineConfig } from "vitest/config";
 
-import { configureTestTempDir } from "./test-temp";
+import { configureTestTempDir } from "./test-temp.ts";
 
 const testTmpDir = configureTestTempDir();
 
 export default defineConfig({
 	test: {
+		globalSetup: ["./tests/setup/vitest-test-db.ts"],
 		include: [
 			"apps/server/tests/**/*.test.ts",
 			"apps/web/tests/**/*.test.ts",

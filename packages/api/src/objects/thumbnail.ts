@@ -5,11 +5,22 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 
 import { type Database, driveNodes, eq } from "@cloudstorage/db";
-import sharp from "sharp";
 
 import type { StorageService } from "../context";
 import { readObjectByKey } from "./content";
 import { findActivePlacement } from "./placement";
+
+let sharpModule: Promise<typeof import("sharp")> | undefined;
+
+async function loadSharp() {
+	sharpModule ??= import("sharp").catch((cause) => {
+		throw new Error(
+			`无法加载缩略图依赖 sharp，请运行 bun install --frozen-lockfile 并检查当前平台的可选依赖 @img/sharp-${process.platform}-${process.arch}。`,
+			{ cause },
+		);
+	});
+	return (await sharpModule).default;
+}
 
 export type ThumbnailSkipReason =
 	| "node_missing"
@@ -65,6 +76,7 @@ export async function generateThumbnail(
 	const found = await findActivePlacement(db, nodeId);
 	if (!found) return { status: "skipped", reason: "placement_missing" };
 
+	const sharp = await loadSharp();
 	const object = await readObjectByKey(
 		db,
 		storage,

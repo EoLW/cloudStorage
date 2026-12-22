@@ -23,12 +23,13 @@
 
 按触发词找入口：
 
-| 触发词   | 先做什么                                  | 对应命令 / 文档                                                                                                                           |
-| -------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| 起测试栈 | 启动 PostgreSQL/Redis、迁移、自检、三进程 | `bun run doctor` → `bun run db:migrate` → `bun run dev`；[TESTING.md §测试栈](./TESTING.md#测试栈)                                        |
-| 跑 E2E   | 确认测试栈已启动，按变更路径选段落        | `bun run e2e:scope` → `bun run verify:e2e -- <段落...>`；证据门与手动兜底见 [TESTING.md §E2E 段落与证据门](./TESTING.md#e2e-段落与证据门) |
-| 跑冒烟   | 确认 API 已启动；先看前置条件             | `bun run smoke -- --check-only` → `bun run smoke` 或 `bun run smoke:live`；[TESTING.md §冒烟命令](./TESTING.md#冒烟命令)                  |
-| 开工单   | 读规格与议题模板，关单前跑检查器          | [docs/agents/issue-tracker.md](./docs/agents/issue-tracker.md)；`bun run tracker:check --dir <feature>`                                   |
+| 触发词       | 先做什么                                  | 对应命令 / 文档                                                                                                                                                                                                                         |
+| ------------ | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 起测试栈     | 启动 PostgreSQL/Redis、迁移、自检、三进程 | `bun run doctor` → `bun run db:migrate` → `bun run dev`；[TESTING.md §测试栈](./TESTING.md#测试栈)                                                                                                                                      |
+| 跑 E2E       | 确认测试栈已启动，按变更路径选段落        | `bun run e2e:scope` → `bun run verify:e2e -- <段落...>`；证据门与手动兜底见 [TESTING.md §E2E 段落与证据门](./TESTING.md#e2e-段落与证据门)                                                                                               |
+| 跑冒烟       | 确认 API 已启动；先看前置条件             | `bun run smoke -- --check-only` → `bun run smoke` 或 `bun run smoke:live`；[TESTING.md §冒烟命令](./TESTING.md#冒烟命令)                                                                                                                |
+| 开工单       | 读规格与议题模板，关单前跑检查器          | [docs/agents/issue-tracker.md](./docs/agents/issue-tracker.md)；`bun run tracker:check --dir <feature>`                                                                                                                                 |
+| 个人实例验收 | 核对目标、备份库和本地凭据                | `bun run acceptance -- --check-only` → `bun run acceptance`，探索任务单用 `bun run acceptance:dsh-brief`，备份与恢复用 `bun run db:backup` / `bun run db:restore`。见 [TESTING.md §个人实例预发布验收](./TESTING.md#个人实例预发布验收) |
 
 高频命令（完整语义见 TESTING.md 命令总表）：
 

@@ -1,6 +1,4 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
 
 import type { ApiUser, Context } from "@cloudstorage/api/context";
 import { storageRouter } from "@cloudstorage/api/routers/storage";
@@ -14,8 +12,10 @@ import {
 	eq,
 	inArray,
 	objectPlacements,
+	or,
 	type StorageConnectionRow,
 	type SyncTaskRow,
+	sql,
 	storageConnections,
 	syncItems,
 	syncTasks,
@@ -32,6 +32,7 @@ import {
 	it,
 } from "vitest";
 
+import { requireTestDatabaseUrl } from "../../../tests/setup/test-database-url";
 import {
 	createMemoryQueuePort,
 	createMemoryStorageService,
@@ -55,21 +56,6 @@ const SYNC_TASK_KEYS = [
 	"total",
 	"updatedAt",
 ];
-
-function resolveDatabaseUrl(): string {
-	if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
-	const envPath = resolve(import.meta.dirname, "../../../.env");
-	if (existsSync(envPath)) {
-		const text = readFileSync(envPath, "utf8");
-		for (const line of text.split(/\r?\n/)) {
-			const match = line.match(/^DATABASE_URL=(.*)$/);
-			if (match?.[1]) {
-				return match[1].trim().replace(/^["']|["']$/g, "");
-			}
-		}
-	}
-	throw new Error("未配置 DATABASE_URL，无法运行同步路由测试");
-}
 
 function createFakeClock(startIso: string) {
 	let current = new Date(startIso);
@@ -149,7 +135,7 @@ describe("storage sync oRPC router", () => {
 	const trackedTaskIds = new Set<string>();
 
 	beforeAll(async () => {
-		db = createDb({ DATABASE_URL: resolveDatabaseUrl() });
+		db = createDb({ DATABASE_URL: requireTestDatabaseUrl() });
 		testUserId = `usr_syncrouter_${randomUUID().replace(/-/g, "")}`;
 		const now = new Date();
 		await db.insert(user).values({
@@ -186,6 +172,7 @@ describe("storage sync oRPC router", () => {
 	});
 
 	afterAll(async () => {
+		if (!db) return;
 		const idsToDelete = [sourceConn.id, targetConn.id];
 		if (createdDefaultId) idsToDelete.push(createdDefaultId);
 		await db
@@ -217,28 +204,25 @@ describe("storage sync oRPC router", () => {
 	});
 
 	afterEach(async () => {
+		const connectionIds = [sourceConn.id, targetConn.id];
 		await db
 			.delete(syncTasks)
 			.where(
-				inArray(syncTasks.sourceConnectionId, [
-					sourceConn.id,
-					targetConn.id,
-					originalDefaultId,
-				]),
+				or(
+					inArray(syncTasks.sourceConnectionId, connectionIds),
+					inArray(syncTasks.targetConnectionId, connectionIds),
+					inArray(syncTasks.id, [...trackedTaskIds]),
+				),
 			);
-		if (trackedTaskIds.size > 0) {
-			await db
-				.delete(syncTasks)
-				.where(inArray(syncTasks.id, [...trackedTaskIds]));
-			trackedTaskIds.clear();
-		}
 		const allIds = await collectSubtreeIds(db, [rootId]);
 		await db
 			.delete(objectPlacements)
 			.where(inArray(objectPlacements.nodeId, allIds));
 		await db.delete(driveNodes).where(inArray(driveNodes.id, allIds));
 		await db.delete(auditLogs).where(eq(auditLogs.actorId, testUserId));
-		await restoreDefault(originalDefaultId);
+		if (!(await connectionRow(originalDefaultId)).isDefault) {
+			await restoreDefault(originalDefaultId);
+		}
 	});
 
 	function buildContext(userId: string): Context {
@@ -291,11 +275,11 @@ describe("storage sync oRPC router", () => {
 		await db.transaction(async (tx) => {
 			await tx
 				.update(storageConnections)
-				.set({ isDefault: false, updatedAt: clock.now() })
+				.set({ isDefault: false })
 				.where(eq(storageConnections.isDefault, true));
 			await tx
 				.update(storageConnections)
-				.set({ isDefault: true, updatedAt: clock.now() })
+				.set({ isDefault: true })
 				.where(eq(storageConnections.id, id));
 		});
 	}
@@ -851,6 +835,12 @@ describe("storage sync oRPC router", () => {
 	});
 
 	it("sync.list/get/status 读取面与只读窗口保持原位", async () => {
+		const history = await insertTask({
+			status: "completed",
+			sourceConnectionId: originalDefaultId,
+			finishedAt: clock.now(),
+		});
+		clock.advance(1000);
 		const file = await createSourceFile({
 			name: "listed.txt",
 			content: "listed",
@@ -867,8 +857,9 @@ describe("storage sync oRPC router", () => {
 		trackedTaskIds.add(taskId);
 
 		const list = await call(storageRouter.sync.list, undefined, { context });
-		expect(list.items.map((item) => item.id)).toEqual([taskId]);
-		expect(Object.keys(list.items[0] ?? {}).toSorted()).toEqual(
+		const listed = list.items.find((item) => item.id === taskId);
+		expect(listed).toEqual(startRes.task);
+		expect(Object.keys(listed ?? {}).toSorted()).toEqual(
 			SYNC_TASK_KEYS.toSorted(),
 		);
 
@@ -897,14 +888,29 @@ describe("storage sync oRPC router", () => {
 			message: "同步任务不存在",
 		});
 
-		const status = await call(storageRouter.status, undefined, { context });
-		expect(status.readOnly).toBe(true);
-		expect(status.syncTask).toEqual(startRes.task);
-
-		await call(storageRouter.sync.cancel, { id: taskId }, { context });
-		const after = await call(storageRouter.status, undefined, { context });
-		expect(after.readOnly).toBe(false);
-		expect(after.syncTask).toBeNull();
+		// status 只读最早 20 条任务，且任意活跃任务都会使整个文件空间只读。
+		await db.transaction(async (tx) => {
+			await tx.execute(sql`set local search_path to pg_temp, public`);
+			await tx.execute(
+				sql`select set_config('test.sync_source', ${sourceConn.id}, true)`,
+			);
+			await tx.execute(sql`
+				create temp view sync_tasks as
+				select * from public.sync_tasks
+				where source_connection_id = current_setting('test.sync_source')
+				with check option
+			`);
+			const scoped = { context: { ...context, db: tx as unknown as Database } };
+			const status = await call(storageRouter.status, undefined, scoped);
+			expect(status.readOnly).toBe(true);
+			expect(status.syncTask).toEqual(startRes.task);
+			await call(storageRouter.sync.cancel, { id: taskId }, scoped);
+			const after = await call(storageRouter.status, undefined, scoped);
+			expect(after.readOnly).toBe(false);
+			expect(after.syncTask).toBeNull();
+			await tx.execute(sql`drop view pg_temp.sync_tasks`);
+		});
+		expect(await taskRow(history.id)).toEqual(history);
 	});
 
 	it("storage.setDefault(sync: true) 走同步模块 start（createdById=context.user.id），保留切默认事务、审计顺序与 { connection, syncTask } 响应", async () => {

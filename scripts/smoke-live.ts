@@ -12,7 +12,7 @@ const CONFIG: SmokeConfig = {
 	command: "smoke:live",
 	label: "实机冒烟",
 	script: "apps/server/tests/live-smoke.ts",
-	accountEnv: ["SMOKE_OLD_PASSWORD", "SMOKE_NEW_PASSWORD"],
+	accountEnv: ["SMOKE_USERNAME", "SMOKE_OLD_PASSWORD", "SMOKE_NEW_PASSWORD"],
 	dataWarning:
 		"会在创始人账号下创建并删除测试文件夹/文件/分享/WebDAV 凭据；首次登录要求改密时会修改创始人密码，请勿对生产环境运行。",
 };

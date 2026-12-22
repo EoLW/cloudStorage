@@ -131,8 +131,10 @@ jobs:
       - name: 应用数据库迁移
         shell: bash
         run: bun run db:migrate
-      - name: 运行根验证命令（与本地同一条）
+      - name: 运行根验证命令（含构建后的 Worker 产物验证）
         shell: bash
+        env:
+          DATABASE_URL: ${{ env.CLOUDSTORAGE_CI_DATABASE_URL }}
         run: bun run verify
       - name: 上传测试日志
         if: always()

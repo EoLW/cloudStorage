@@ -76,13 +76,14 @@ Playwright 由 `scripts/run-playwright.ts` 在启动子进程前设置 `TMP` / `
 
 | 命令                                                          | 作用                                                                                                                      | 前置要求                                                                    |
 | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `bun run verify`                                              | **验证链**唯一入口：工单检查 → 只读 lint → 类型检查 → 单测 → 构建 → 文档链接；每步打印 OK/FAIL 与耗时                     | PostgreSQL 可用且迁移已应用；不启动服务、不重置数据                         |
+| `bun run verify`                                              | **验证链**唯一入口：工单检查 → 只读 lint → 类型检查 → 单测 → 构建 → Worker 产物验证 → 文档链接；每步打印 OK/FAIL 与耗时                     | PostgreSQL 可用且迁移已应用；不启动服务、不重置数据                         |
 | `bun run verify:e2e -- <段落ID...> \| --all`                  | 重预检（数据库、Redis、端口、API 健康、Web 首页、Worker 在线）后运行指定 E2E 段落；`--` 之后的参数透传给 Playwright       | 测试栈已启动                                                                |
 | `bun run doctor`                                              | 环境自检：运行时版本、环境变量必填项、数据库、缓存、端口、迁移、Playwright 浏览器；每项给修复命令                         | 无；关键项缺失时退出码 1，但始终打印全部检查项                              |
 | `bun run e2e:scope`                                           | 按变更路径判定必须运行的 E2E 段落，输出 `none` / `subset` / `all`                                                         | 默认与 `origin/main`（不存在时 `main`）的 merge-base 比较；也可用 `--stdin` |
 | `bun run smoke`                                               | 功能冒烟：先打印前置条件，再运行 `apps/server/tests/feature-smoke.ts`                                                     | API 已启动；会写入并删除测试数据                                            |
 | `bun run smoke:live`                                          | 实机冒烟：先打印前置条件，再运行 `apps/server/tests/live-smoke.ts`                                                        | API 已启动；首次登录改密时会修改创始人密码                                  |
-| `bun run test`                                                | Vitest 领域规则与工具测试（`apps/*/tests`、`tests/tools`）                                                                | 单测需要 PostgreSQL 与迁移；不需要 Redis                                    |
+| `bun run test`                                                | Vitest 领域规则与工具测试（`apps/*/tests`、`tests/tools`）                                                                | 本地默认自动准备 PostgreSQL 隔离库；不需要 Redis                                    |
+| `bun run test:worker-dist` | 在真实 Node.js 子进程中验证 Worker 构建产物处理 PDF 与 DOCX | 先执行 `bun run build`，数据库选择与单测相同 |
 | `bun run test:e2e`                                            | Playwright 浏览器 E2E，入口 `scripts/run-playwright.ts`（日志落盘、退出码透传）                                           | 测试栈已启动；会重置测试数据库中的文件空间与创始人密码                      |
 | `bun run lint`                                                | Biome 只读检查，不修改文件；CI 使用                                                                                       | 无                                                                          |
 | `bun run lint:fix`                                            | Biome 格式化与安全修复，**会直接写入文件**                                                                                | 无                                                                          |
@@ -93,6 +94,20 @@ Playwright 由 `scripts/run-playwright.ts` 在启动子进程前设置 `TMP` / `
 
 其他常用命令：`bun run check-types`（全仓类型检查）、`bun run build`（构建受影响工作区）、
 `bun run db:migrate`（应用迁移）、`bun run prepare`（安装提交钩子）。
+
+## Vitest 隔离库与构建产物验证
+
+`bun run test` 与 `bun run test:worker-dist` 共用 `tests/setup/vitest-test-db.ts`。进程环境优先于根 `.env`。按以下顺序选库，测试子进程继承选定的 `DATABASE_URL`。
+
+1. `TEST_DATABASE_URL` 可直接指定已应用迁移的专用测试库，无需建库权限。
+2. CI 复用工作流已迁移的临时 `DATABASE_URL`。本地仅在明确设置 `CLOUDSTORAGE_TEST_USE_PRIMARY_DB=1` 时直接使用主库。测试会改写业务数据和全局配置，禁止对保留个人数据的库或生产库启用此开关。
+3. 本地默认连接同实例的 `postgres` 维护库，按需创建 `<原库名>_test`，例如 `cloudstorage_test`。每次运行复用该库，核对实际库名，再调用 `packages/db` 的 Drizzle 迁移，包含 `vector` 与 `pg_trgm`。首次建库需要 `CREATEDB`，安装扩展需要相应权限。失败时停止，可请管理员准备专用库后设置 `TEST_DATABASE_URL`。同时运行多个测试进程时请分配不同的测试库。
+
+`bun run verify` 的轻预检仍只读检查应用库及迁移。普通 Vitest 用例直接验证源码，可在没有 `dist` 的工作树运行。构建成功后，`test:worker-dist` 单独加载 `apps/server/dist/worker.mjs`，在禁止解析 `sharp` 的 Node 子进程里执行两次 `ai.index`，核对分块、定位和临时文件清理。产物缺失会失败，构建失败则跳过此步并保留验证失败状态。Linux CI 随根验证链运行，Windows CI 仍仅执行静态检查与构建。
+
+真实图片缩略图需要 sharp 及对应平台的原生可选包。Windows 上可运行 `node -e "console.log(require('sharp').versions)"` 验证加载，Bun 隔离安装时原生包可能位于 `node_modules/.bun`。缺失时在根目录运行 `bun install --frozen-lockfile`，保留可选依赖。
+
+Biome 仅对 `**/*.md` 关闭格式化，中文表格的对齐空格不影响验证。代码、JSON 和 CSS 沿用原有检查。VS Code 安装 Biome 扩展后，工作区默认使用它在保存时格式化并整理导入。
 
 ## E2E 段落与证据门
 
@@ -177,6 +192,49 @@ E2E 运行策略：本地 `retries: 0`（让时序 flake 暴露），CI 为 `ret
 仓库的 `main` 分支规则集已把 `verify` 与 `e2e-evidence` 设为 required（仅默认分支；功能分支与集成分支不受必需检查约束），门禁会真正阻断合并。
 E2E 会重置测试数据库中的文件空间与创始人密码（重置为 `E2eReset12345`），**禁止对生产数据库运行**。
 
+## 个人实例预发布验收
+
+保留个人数据的实例请使用 `bun run acceptance`。**禁止在这类实例上运行 `verify:e2e` 或 `test:e2e`**，两者都会执行重置。独立配置 `playwright.acceptance.config.ts` 只运行 `tests/acceptance`，不加载隔离 E2E 的初始化或清理夹具。
+
+1. 启动 Web、API 和 Worker，确认当前根 `.env` 的 `DATABASE_URL` 指向待验收的数据库。覆盖 `--target` 只切换 Web 目标，不会切换数据库。请自行确认 Docker 容器内的库就是该实例使用的库。
+2. 将根目录 `.env.acceptance.example` 复制为 `.env.acceptance.local`，填写 `ACCEPTANCE_USERNAME` 和 `ACCEPTANCE_PASSWORD`，使用已完成首次改密的创始人账号。配置优先级为进程环境、该本地文件、根 `.env`。默认 Web 为 `http://127.0.0.1:3001`，可用 `ACCEPTANCE_WEB_URL` 或 `--target` 覆盖。预检和冒烟可通过 `ACCEPTANCE_API_URL` 指定可信的 API 根地址，浏览器始终核验同源访问。
+3. 先做预检，再运行完整流程。预检核对首页、健康组件、凭据是否填写与驱动可用性，不尝试登录也不导出数据。登录失败或要求首次改密时验收停止，不会尝试其他口令或修改密码。
+
+```bash
+bun run acceptance -- --check-only --json
+bun run acceptance
+bun run acceptance -- --with-verify --with-smoke
+bun run acceptance:dsh-brief -- --json
+```
+
+完整流程按预检、可选验证链、数据库备份与校验、可选功能冒烟、浏览器验收的顺序执行。任一步失败都会停止后续操作并产出报告。`--skip-backup` 和 `--skip-browser` 用于已有外部备份或分步排查，跳过任一项时报告不建议直接放行。`--with-smoke` 使用验收账号运行功能冒烟，另建独立目录，可能临时邀请管理员。请先确认实例允许这项操作。
+
+启用 `--with-verify` 时，验收预检会拒绝根 `.env` 或进程环境中的 `CLOUDSTORAGE_TEST_USE_PRIMARY_DB=1`、与主库同目标的 `TEST_DATABASE_URL` 或无法安全派生 `_test` 的地址。验证子进程显式设置 `CI=false` 和 `CLOUDSTORAGE_TEST_USE_PRIMARY_DB=0`，禁用主库回退。连接目标按主机、端口与库名比较，使用 DNS 别名或代理时请另行确认测试库确实独立。预检会只读展示备份目录。启用备份且 Web、API、数据库和 Redis 均指向本机时，额外提示本机 Redis 的内存策略，警告不阻断验收。
+
+同源 `/api` 模式下，功能冒烟通过 Web 根地址的 `/webdav` 访问 WebDAV。指定独立 API 时使用 API 根地址的 `/webdav`。冒烟清理失败的资源标识会写入阶段详情，便于人工复查。
+
+浏览器串行核验登录与刷新、专属目录内文件闭环、Worker 生成的非空 WebP 缩略图、无痕分享、WebDAV、只读 MCP 以及管理页面。仅清理本次 `__acceptance_<runId>`、本次分享和临时凭据。中途失败也按 ID 撤销、移入回收站并永久删除，绝不清空回收站。审计日志、已撤销凭据和任务历史按产品规则保留。强制终止进程或服务中断可能使清理无法完成，请核对该次目录与凭据。
+
+- 默认在 `test-results/acceptance/<runId>/` 生成 `report.json`、`report.md` 和 `dsh-exploratory-brief.md`，可用 `--report-dir` 指定目录。单独生成任务单可传 `--target`、`--backup-file` 和 `--out`。
+- 浏览器 HTML 在 `playwright-report/acceptance/`，失败截图与 Trace 在 `test-results/acceptance-playwright/`，固定日志为 `acceptance.log`。浏览器目录会随下一次运行更新。证据可能含个人文件名和会话信息，请留在本机，分享前脱敏。
+
+### 数据库备份与恢复
+
+导出、归档目录校验和恢复各自默认限时 30 分钟，可用 `CLOUDSTORAGE_DB_TOOL_TIMEOUT_MS` 按毫秒覆盖。恢复另外设置 15 秒的数据库锁等待上限。超时后请先确认客户端和数据库事务状态，停止 API 和 Worker 并排查持锁事务后再重试。
+
+```bash
+bun run db:backup -- --dry-run --json
+bun run db:backup -- --label manual --keep 10
+bun run db:restore -- --latest --dry-run
+bun run db:restore -- --latest
+```
+
+备份目录默认 `.backups/db`，可用 `CLOUDSTORAGE_BACKUP_DIR`、备份和恢复的 `--dir` 或编排器的 `--backup-dir` 覆盖。`--driver auto` 优先使用 PATH 中的 PostgreSQL 客户端，本机地址才回退至 Docker。可强制选择 `native` 或 `docker`，容器依次取 `--docker-container`、`CLOUDSTORAGE_PG_DOCKER_CONTAINER`、`pg-dev`。
+
+归档为自定义格式，文件名采用 UTC 时间，旁边的 `.dump.json` 记录 SHA256、Git 版本及目录项数量。默认通过 `pg_restore --list` 检查归档目录可读性，这不能代替隔离恢复演练。`--skip-verify` 仅用于手动备份。默认保留当前实例最新 10 份，`--keep 0` 关闭轮转。备份可能含敏感数据，请限制访问并另行备份存储对象。
+
+恢复必须指定 `--file <路径>` 或 `--latest`。`--latest` 仅匹配当前主机、端口和数据库的有效清单，允许跨驱动恢复。目录中若有更新的其他来源或缺少有效清单的归档，自动选择会停止。使用 `--file` 可显式指定跨库恢复，请核对摘要中的来源字段（`sourceDatabase`、`sourceHost`、`sourcePort`）和目标库，停止 API 和 Worker 写入，确认已有独立备份。默认校验非空、已有清单的 SHA256 及归档目录，`--skip-hash-check` 会跳过清单校验。未传 `--yes` 时只给出精确恢复命令并返回 2，`--dry-run` 成功则返回 0。确认后才执行覆盖式恢复。**该命令仅恢复数据库，不能恢复存储文件或 Redis**，恢复前须确认三者一致性。
+
 ## 冒烟命令
 
 两个命令都是正式入口，共用同一套前置条件打印与退出码约定；冒烟逻辑本身仍在底层测试脚本里，入口只做包装。
@@ -192,12 +250,14 @@ bun run smoke:live -- --json     # 机器可读结果
 
 1. 目标地址：默认 `http://127.0.0.1:3000`，可用环境变量 `BASE_URL` 覆盖（只支持 http/https）。
 2. API `/health` 可达性与状态：不可达或被降级时给出原因，并提示修复命令（`bun run dev` / `bun run doctor`）。
-3. 所需账号环境变量：未设置时回退底层脚本内置默认值；密码类变量只显示「已设置（已隐藏）」。
+3. 所需账号环境变量：用户名默认使用 `endmyworld`，口令须显式配置；密码类变量只显示「已设置（已隐藏）」。
 
-| 命令                 | 账号环境变量                               | 数据影响                                                               |
-| -------------------- | ------------------------------------------ | ---------------------------------------------------------------------- |
-| `bun run smoke`      | `SMOKE_USERNAME`、`SMOKE_PASSWORD`         | 会创建并删除测试文件夹/文件、分享、WebDAV 凭据与管理员邀请             |
-| `bun run smoke:live` | `SMOKE_OLD_PASSWORD`、`SMOKE_NEW_PASSWORD` | 会在创始人账号下创建并删除测试数据；首次登录要求改密时会修改创始人密码 |
+| 命令                 | 账号环境变量                                                 | 数据影响                                                   |
+| -------------------- | ------------------------------------------------------------ | ---------------------------------------------------------- |
+| `bun run smoke`      | `SMOKE_USERNAME`、`SMOKE_PASSWORD`                           | 会创建并删除测试文件夹/文件、分享、WebDAV 凭据与管理员邀请 |
+| `bun run smoke:live` | `SMOKE_USERNAME`、`SMOKE_OLD_PASSWORD`、`SMOKE_NEW_PASSWORD` | 仅当首次登录要求改密且显式提供新密码时才修改密码           |
+
+两份脚本均按 ID 清理本次创建的资源。功能冒烟检测到已配置 SMTP 时会跳过管理员邀请，避免外发邮件。实机冒烟支持 `SMOKE_PASSWORD` 作为旧密码的后备变量。预发布验收不会自动调用 `smoke:live`。
 
 `--check-only` 只检查前置条件（健康检查通过则退出码 0，不可达则 1），`--json` 让 stdout 只有一行 JSON。
 前置条件通过后入口以子进程运行底层脚本，并**原样透传其退出码**。
@@ -207,8 +267,8 @@ bun run smoke:live -- --json     # 机器可读结果
 开发服务与 E2E 的输出同时写入固定日志目录，失败后可以回看完整输出而不是终端尾部：
 
 - 目录：`CLOUDSTORAGE_LOG_DIR` 覆盖；默认 `<测试临时目录>/cloudstorage-logs`（Windows 即 `D:\tmp\cloudstorage-logs`）。
-- 文件：`dev-web.log`、`dev-server.log`、`dev-worker.log`、`e2e.log`。
-- 每行以 `[web] ` / `[server] ` / `[worker] ` / `[e2e] ` 前缀开头；多进程写同一文件时按行追加，不互相截断。
+- 文件：`dev-web.log`、`dev-server.log`、`dev-worker.log`、`e2e.log`、`acceptance.log`。
+- 每行以 `[web] ` / `[server] ` / `[worker] ` / `[e2e] ` / `[acceptance] ` 前缀开头；多进程写同一文件时按行追加，不互相截断。
 - 失败时终端末尾打印日志绝对路径，退出码原样透传。
 - 新脚本需要落盘时复用 `scripts/lib/logs.ts` 与 `scripts/log-capture.ts` 的进程接缝，不要另写一套。
 
@@ -250,6 +310,8 @@ bun run tracker:check --json          # 单行 JSON：{ ok, violations: [...] }
 
 ## 相关文档
 
+- [测试流程、架构与面试指南](./docs/testing-architecture-and-interview-guide.md)
+- [预发布验收与 dsh 探索性测试评估](./docs/release-acceptance-and-dsh-ui-testing.md)
 - [ADR-0016：验证链与 CI 门禁](./docs/adr/0016-verification-chain-and-ci-gate.md)：为什么这样分层、放弃了哪些方案。
 - [README.md](./README.md)：安装、开发启动、生产部署。
 - [docs/deployment.md](./docs/deployment.md)：生产 PM2 与 Nginx 配置。

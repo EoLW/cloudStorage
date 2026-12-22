@@ -28,13 +28,13 @@ export interface SmokeConfig {
 	label: string;
 	/** 底层冒烟脚本（相对仓库根目录）。 */
 	script: string;
-	/** 需要的账号环境变量；未设置时底层脚本使用其内置默认值。 */
+	/** 需要的账号环境变量。 */
 	accountEnv: readonly string[];
 	/** 执行前必须让用户知道的数据影响。 */
 	dataWarning: string;
 }
 
-const ACCOUNT_ENV_NOTE = "账号环境变量（未设置时回退底层脚本内置默认值）：";
+const ACCOUNT_ENV_NOTE = "账号环境变量（密码需显式设置）：";
 
 function usage(config: SmokeConfig): string {
 	return [
@@ -46,6 +46,7 @@ function usage(config: SmokeConfig): string {
 		"",
 		"环境变量：",
 		"  BASE_URL  目标地址，默认 http://127.0.0.1:3000",
+		"  WEBDAV_BASE_URL  WebDAV 根地址，默认 BASE_URL 加 /webdav（生产 Nginx 模式可指向 https://<域名>/webdav）",
 		...config.accountEnv.map((name) => `  ${name}`),
 	].join("\n");
 }

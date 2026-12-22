@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import { newId } from "@cloudstorage/api/lib/audit";
 import {
@@ -18,8 +17,8 @@ import {
 	type Database,
 	driveNodes,
 	eq,
-	inArray,
 	type StorageConnectionRow,
+	sql,
 	storageConnections,
 	uploadParts,
 	uploadTasks,
@@ -27,7 +26,7 @@ import {
 } from "@cloudstorage/db";
 import {
 	afterAll,
-	afterEach,
+	aroundEach,
 	beforeAll,
 	beforeEach,
 	describe,
@@ -35,27 +34,13 @@ import {
 	it,
 } from "vitest";
 
+import { requireTestDatabaseUrl } from "../../../tests/setup/test-database-url";
 import {
 	createMemoryQueuePort,
 	createMemoryStorageService,
 	type MemoryQueuePort,
 	type MemoryStorageService,
 } from "./helpers/memory-ports";
-
-function resolveDatabaseUrl(): string {
-	if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
-	const envPath = resolve(import.meta.dirname, "../../../.env");
-	if (existsSync(envPath)) {
-		const text = readFileSync(envPath, "utf8");
-		for (const line of text.split(/\r?\n/)) {
-			const match = line.match(/^DATABASE_URL=(.*)$/);
-			if (match?.[1]) {
-				return match[1].trim().replace(/^["']|["']$/g, "");
-			}
-		}
-	}
-	throw new Error("未配置 DATABASE_URL，无法运行上传清理测试");
-}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -75,9 +60,9 @@ function createdTask(result: CreateUploadResult) {
 }
 
 describe("upload cleanup", () => {
+	let pool: Database;
 	let db: Database;
 	let defaultConnection: StorageConnectionRow;
-	let createdDefaultConnection = false;
 	let testUserId: string;
 	let storage: MemoryStorageService;
 	let queue: MemoryQueuePort;
@@ -85,11 +70,44 @@ describe("upload cleanup", () => {
 	let rootId: string;
 	let clock: ReturnType<typeof createFakeClock>;
 	let module: UploadTaskModule;
-	const trackedTaskIds = new Set<string>();
 
-	beforeAll(async () => {
-		db = createDb({ DATABASE_URL: resolveDatabaseUrl() });
+	beforeAll(() => {
+		pool = createDb({ DATABASE_URL: requireTestDatabaseUrl() });
+	});
+
+	afterAll(async () => {
+		await pool?.$client.end();
+	});
+
+	aroundEach(async (runTest) => {
 		testUserId = `usr_uplcleanup_${randomUUID().replace(/-/g, "")}`;
+		tempRootDir = await mkdtemp(join(tmpdir(), "cloudstorage-uplcleanup-"));
+		const rollback = new Error("回滚上传清理测试");
+		try {
+			await pool.transaction(async (tx) => {
+				// 同名可更新视图保留真实表的约束，历史任务不会占用清理批次或被认领。
+				await tx.execute(sql`set local search_path to pg_temp, public`);
+				await tx.execute(
+					sql`select set_config('test.upload_owner', ${testUserId}, true)`,
+				);
+				await tx.execute(sql`
+					create temp view upload_tasks as
+					select * from public.upload_tasks
+					where user_id = current_setting('test.upload_owner')
+					with check option
+				`);
+				db = tx as unknown as Database;
+				await runTest();
+				throw rollback;
+			});
+		} catch (error) {
+			if (error !== rollback) throw error;
+		} finally {
+			await rm(tempRootDir, { recursive: true, force: true });
+		}
+	});
+
+	beforeEach(async () => {
 		const now = new Date();
 		await db.insert(user).values({
 			id: testUserId,
@@ -130,23 +148,8 @@ describe("upload cleanup", () => {
 			const row = inserted[0];
 			if (!row) throw new Error("创建测试默认存储连接失败");
 			defaultConnection = row;
-			createdDefaultConnection = true;
 		}
-	});
 
-	afterAll(async () => {
-		await db.delete(uploadTasks).where(eq(uploadTasks.userId, testUserId));
-		await db.delete(user).where(eq(user.id, testUserId));
-		if (createdDefaultConnection && defaultConnection) {
-			await db
-				.delete(storageConnections)
-				.where(eq(storageConnections.id, defaultConnection.id));
-		}
-		await (db.$client as { end?: () => Promise<void> }).end?.();
-	});
-
-	beforeEach(async () => {
-		tempRootDir = await mkdtemp(join(tmpdir(), "cloudstorage-uplcleanup-"));
 		storage = createMemoryStorageService(tempRootDir);
 		queue = createMemoryQueuePort();
 		clock = createFakeClock("2026-01-02T03:04:05.000Z");
@@ -156,11 +159,9 @@ describe("upload cleanup", () => {
 			queue,
 			now: clock.now,
 		});
-		trackedTaskIds.clear();
 
 		rootId = `node_uplcleanup_${randomUUID().replace(/-/g, "")}`;
 		const name = `__upl_cleanup_${rootId}__`;
-		const now = new Date();
 		await db.insert(driveNodes).values({
 			id: rootId,
 			parentId: null,
@@ -174,18 +175,6 @@ describe("upload cleanup", () => {
 		});
 	});
 
-	afterEach(async () => {
-		if (trackedTaskIds.size > 0) {
-			await db
-				.delete(uploadTasks)
-				.where(inArray(uploadTasks.id, [...trackedTaskIds]));
-		}
-		await db.delete(driveNodes).where(eq(driveNodes.id, rootId));
-		await rm(tempRootDir, { recursive: true, force: true }).catch(
-			() => undefined,
-		);
-	});
-
 	async function createTask(name = "sample.txt", size = 1024) {
 		const result = await module.create({
 			userId: testUserId,
@@ -196,9 +185,7 @@ describe("upload cleanup", () => {
 			mimeType: "text/plain",
 			conflict: "keepBoth",
 		});
-		const task = createdTask(result);
-		trackedTaskIds.add(task.id);
-		return task;
+		return createdTask(result);
 	}
 
 	async function taskRow(taskId: string) {
@@ -456,7 +443,6 @@ describe("upload cleanup", () => {
 			createdAt: eightDaysAgo,
 			updatedAt: eightDaysAgo,
 		});
-		trackedTaskIds.add(taskId);
 
 		const report = await module.cleanup();
 		expect(report.reclaimedStale).toBe(1);

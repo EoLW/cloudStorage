@@ -1,11 +1,10 @@
-import pg from "pg";
 import { describe, expect, it } from "vitest";
 
+import { requireTestDatabaseUrl } from "../setup/test-database-url";
 import {
 	cleanEnv,
 	parseLastJsonLine,
 	REPO_ROOT,
-	readRootEnvValues,
 	runTool,
 	runToolJson,
 	useTempDir,
@@ -24,61 +23,24 @@ interface PreflightJson {
 	problems: PreflightProblem[];
 }
 
-const rootDatabaseUrl =
-	process.env.DATABASE_URL?.trim() ||
-	readRootEnvValues().DATABASE_URL?.trim() ||
-	"";
-
-/** 用指定数据库名替换连接串中的库名。 */
-function withDatabase(url: string, database: string): string {
-	const parsed = new URL(url);
-	parsed.pathname = `/${database}`;
-	return parsed.toString();
-}
-
-/** 在现有 PostgreSQL 实例中创建空数据库（无迁移），用于验证迁移未应用的提示。 */
-async function createEmptyDatabase(baseUrl: string): Promise<{
-	url: string;
-	drop: () => Promise<void>;
-}> {
-	const name =
-		"cloudstorage_preflight_" +
-		Date.now() +
-		"_" +
-		Math.random().toString(36).slice(2, 8);
-	const admin = new pg.Client({ connectionString: baseUrl });
-	await admin.connect();
-	await admin.query(`CREATE DATABASE "${name}"`);
-	return {
-		url: withDatabase(baseUrl, name),
-		drop: async () => {
-			try {
-				await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
-			} finally {
-				await admin.end();
-			}
-		},
-	};
-}
-
 describe("preflight 预检命令", () => {
 	const temp = useTempDir("cloudstorage-preflight-");
 
-	it.skipIf(!rootDatabaseUrl)(
-		"light 预检在仓库根目录通过并返回单行 JSON",
-		() => {
-			const { run, json } = runToolJson<PreflightJson>(
-				"scripts/preflight.ts",
-				["--mode", "light", "--json"],
-				{ cwd: REPO_ROOT },
-			);
-			expect(run.status).toBe(0);
-			expect(json.ok).toBe(true);
-			expect(json.mode).toBe("light");
-			expect(json.problems).toEqual([]);
-			expect(run.stdout.trim().split(/\r?\n/)).toHaveLength(1);
-		},
-	);
+	it("light 预检在仓库根目录通过并返回单行 JSON", () => {
+		const { run, json } = runToolJson<PreflightJson>(
+			"scripts/preflight.ts",
+			["--mode", "light", "--json"],
+			{
+				cwd: REPO_ROOT,
+				env: cleanEnv({ DATABASE_URL: requireTestDatabaseUrl() }),
+			},
+		);
+		expect(run.status).toBe(0);
+		expect(json.ok).toBe(true);
+		expect(json.mode).toBe("light");
+		expect(json.problems).toEqual([]);
+		expect(run.stdout.trim().split(/\r?\n/)).toHaveLength(1);
+	});
 
 	it("缺少 DATABASE_URL 时输出可照做的修复步骤，且 --json 时 stdout 只有 JSON", () => {
 		const { run, json } = runToolJson<PreflightJson>(
@@ -154,59 +116,49 @@ describe("preflight 预检命令", () => {
 		expect(problem?.message).not.toContain("fixture");
 	});
 
-	it.skipIf(!rootDatabaseUrl)(
-		"数据库存在但迁移未应用时提示 db:migrate",
-		async () => {
-			const database = await createEmptyDatabase(rootDatabaseUrl);
-			try {
-				await temp.file(
-					"packages/db/src/migrations/20261201000000_fixture/migration.sql",
-					"select 1;\n",
-				);
-				await temp.file(".env", `DATABASE_URL=${database.url}\n`);
-				const { run, json } = runToolJson<PreflightJson>(
-					"scripts/preflight.ts",
-					["--mode", "light", "--json"],
-					{ cwd: temp.path, env: cleanEnv() },
-				);
-				expect(run.status).toBe(1);
-				const problem = json.problems.find(
-					(item) => item.code === "MIGRATIONS_PENDING",
-				);
-				expect(problem).toBeDefined();
-				expect(problem?.fix).toContain("bun run db:migrate");
-			} finally {
-				await database.drop();
-			}
-		},
-		60_000,
-	);
+	it("数据库存在但迁移未应用时提示 db:migrate", async () => {
+		// 仅增加本地待迁移文件，避免要求显式测试库账号具备 CREATEDB 权限。
+		await temp.file(
+			"packages/db/src/migrations/20261201000000_fixture/migration.sql",
+			"select 1;\n",
+		);
+		const { run, json } = runToolJson<PreflightJson>(
+			"scripts/preflight.ts",
+			["--mode", "light", "--json"],
+			{
+				cwd: temp.path,
+				env: cleanEnv({ DATABASE_URL: requireTestDatabaseUrl() }),
+			},
+		);
+		expect(run.status).toBe(1);
+		const problem = json.problems.find(
+			(item) => item.code === "MIGRATIONS_PENDING",
+		);
+		expect(problem).toBeDefined();
+		expect(problem?.fix).toContain("bun run db:migrate");
+	}, 60_000);
 
-	it.skipIf(!rootDatabaseUrl)(
-		"heavy 预检报告缓存与端口问题",
-		() => {
-			const { run, json } = runToolJson<PreflightJson>(
-				"scripts/preflight.ts",
-				["--mode", "heavy", "--json"],
-				{
-					cwd: REPO_ROOT,
-					env: cleanEnv({
-						DATABASE_URL: rootDatabaseUrl,
-						REDIS_URL: "redis://127.0.0.1:1",
-						PORT: "1",
-						WEB_PORT: "2",
-					}),
-					timeoutMs: 90_000,
-				},
-			);
-			expect(run.status).toBe(1);
-			const codes = json.problems.map((item) => item.code);
-			expect(codes).toContain("REDIS_UNREACHABLE");
-			expect(codes).toContain("API_PORT_CLOSED");
-			expect(codes).toContain("WEB_PORT_CLOSED");
-		},
-		90_000,
-	);
+	it("heavy 预检报告缓存与端口问题", () => {
+		const { run, json } = runToolJson<PreflightJson>(
+			"scripts/preflight.ts",
+			["--mode", "heavy", "--json"],
+			{
+				cwd: REPO_ROOT,
+				env: cleanEnv({
+					DATABASE_URL: requireTestDatabaseUrl(),
+					REDIS_URL: "redis://127.0.0.1:1",
+					PORT: "1",
+					WEB_PORT: "2",
+				}),
+				timeoutMs: 90_000,
+			},
+		);
+		expect(run.status).toBe(1);
+		const codes = json.problems.map((item) => item.code);
+		expect(codes).toContain("REDIS_UNREACHABLE");
+		expect(codes).toContain("API_PORT_CLOSED");
+		expect(codes).toContain("WEB_PORT_CLOSED");
+	}, 90_000);
 
 	it("preflight 拒绝未知参数：--json 下输出单行 JSON 并以 2 退出", () => {
 		const run = runTool("scripts/preflight.ts", ["--bogus", "--json"], {

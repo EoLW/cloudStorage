@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -161,6 +162,33 @@ describe("verify.yml 聚合检查契约", () => {
 		expect(migrateIndex, "缺少 db:migrate").toBeGreaterThanOrEqual(0);
 		expect(verifyIndex, "缺少 bun run verify").toBeGreaterThanOrEqual(0);
 		expect(migrateIndex).toBeLessThan(verifyIndex);
+		const step = stepsOf(verify, "verification").find(
+			(step) => step.run === "bun run verify",
+		);
+		expect(step?.env?.DATABASE_URL).toMatch(
+			/^\$\{\{ env\.CLOUDSTORAGE_CI_DATABASE_URL \}\}$/,
+		);
+		expect(step?.env?.TEST_DATABASE_URL).toBeUndefined();
+	});
+
+	it("根验证链在构建之后、文档链接之前验证 Worker 产物", () => {
+		const source = readFileSync(
+			new URL("../../scripts/verify.ts", import.meta.url),
+			"utf8",
+		);
+		const commands = Array.from(
+			source.matchAll(/args: \["run", "([^"]+)"\]/g),
+			(match) => match[1],
+		);
+		expect(commands).toEqual([
+			"tracker:check",
+			"lint",
+			"check-types",
+			"test",
+			"build",
+			"test:worker-dist",
+			"docs:links",
+		]);
 	});
 
 	it("verification 不再拆分 lint/类型检查/单测/构建，只调用根验证命令", () => {
