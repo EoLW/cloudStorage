@@ -1,16 +1,56 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+	copyFile,
+	mkdir,
+	mkdtemp,
+	readFile,
+	rm,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import type { StorageConnectionRow } from "@cloudstorage/db";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ENV } from "../src/env.server";
 import { loadEnvFile, loadRootEnv, ROOT_ENV_PATH } from "../src/load-env";
 import { createServices, resolveStorageRoot } from "../src/services";
+
+// load-env 导入时会补齐根 .env 的值，先保存 Vitest 注入的连接串。
+const databaseUrl = vi.hoisted(() => process.env.DATABASE_URL?.trim());
+
+// createServices 会主动连接 Redis 并创建两个队列。这里只验证本地存储的装配。
+vi.mock("ioredis", () => ({
+	Redis: class {
+		on() {}
+		async connect() {}
+		async quit() {}
+	},
+}));
+vi.mock("bullmq", () => ({
+	Queue: class {
+		async close() {}
+	},
+}));
+
+function createStorageTestServices(storageRoot: string) {
+	if (!databaseUrl) throw new Error("缺少 Vitest 注入的测试库 DATABASE_URL");
+	return createServices({
+		NODE_ENV: "test",
+		PORT: "3000",
+		WEB_PORT: "3001",
+		BETTER_AUTH_SECRET: "test-storage-root-auth-secret-0123456789",
+		CORS_ORIGIN: "*",
+		COOKIE_SECURE: "auto",
+		API_URL: "",
+		API_INTERNAL_URL: "http://127.0.0.1:3000",
+		DATABASE_URL: databaseUrl,
+		REDIS_URL: "redis://unused.invalid",
+		STORAGE_ROOT: storageRoot,
+		STORAGE_ENCRYPTION_KEY: "test-storage-root-encryption-key-0123456789",
+	});
+}
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 const DEFAULT_STORAGE_ROOT = resolve(REPO_ROOT, "storage");
@@ -102,28 +142,25 @@ describe("root .env loading & dynamic STORAGE_ROOT", () => {
 		});
 
 		it("auto-loads <repoRoot>/.env even when subprocess cwd is outside repo root", async () => {
-			if (!existsSync(ROOT_ENV_PATH)) {
-				return;
-			}
+			const tempRoot = await makeTempDir("cloudstorage-env-root-");
+			const src = join(tempRoot, "apps/server/src");
+			await mkdir(src, { recursive: true });
+			const loader = join(src, "load-env.ts");
+			await copyFile(LOAD_ENV_MODULE, loader);
+			await writeFile(join(tempRoot, ".env"), "ROOT_ENV_FIXTURE=from-root\n");
 			const outsideCwd = await makeTempDir("cloudstorage-env-cwd-");
-			const childEnv: Record<string, string | undefined> = {
-				...process.env,
-				DATABASE_URL: undefined,
-			};
-			delete childEnv.DATABASE_URL;
+			const childEnv = { ...process.env };
+			delete childEnv.ROOT_ENV_FIXTURE;
 
-			const script = `import ${JSON.stringify(pathToFileURL(LOAD_ENV_MODULE).href)}; console.log(JSON.stringify({ hasDatabaseUrl: Boolean(process.env.DATABASE_URL) }));`;
+			const script = `import ${JSON.stringify(pathToFileURL(loader).href)}; console.log(process.env.ROOT_ENV_FIXTURE);`;
 			const result = spawnSync("bun", ["-e", script], {
 				cwd: outsideCwd,
-				env: childEnv as NodeJS.ProcessEnv,
+				env: childEnv,
 				encoding: "utf8",
 			});
 
-			expect(result.status).toBe(0);
-			const parsed = JSON.parse(result.stdout.trim()) as {
-				hasDatabaseUrl: boolean;
-			};
-			expect(parsed.hasDatabaseUrl).toBe(true);
+			expect(result.status, result.stderr).toBe(0);
+			expect(result.stdout.trim()).toBe("from-root");
 		});
 	});
 
@@ -159,10 +196,7 @@ describe("root .env loading & dynamic STORAGE_ROOT", () => {
 	describe("createServices dynamic STORAGE_ROOT integration", () => {
 		it("uses customEnv.STORAGE_ROOT for storage.rootDir and disk adapter I/O", async () => {
 			const customRoot = await makeTempDir("cloudstorage-services-custom-");
-			const services = createServices({
-				...ENV,
-				STORAGE_ROOT: customRoot,
-			});
+			const services = createStorageTestServices(customRoot);
 
 			try {
 				expect(services.storage.rootDir).toBe(resolve(customRoot));
@@ -207,10 +241,7 @@ describe("root .env loading & dynamic STORAGE_ROOT", () => {
 		});
 
 		it("falls back to <repoRoot>/storage when customEnv.STORAGE_ROOT is whitespace", async () => {
-			const services = createServices({
-				...ENV,
-				STORAGE_ROOT: "   ",
-			});
+			const services = createStorageTestServices("   ");
 
 			try {
 				expect(services.storage.rootDir).toBe(DEFAULT_STORAGE_ROOT);

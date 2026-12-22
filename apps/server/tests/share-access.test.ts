@@ -1,5 +1,3 @@
-import "../src/load-env";
-
 import type { RedisPort } from "@cloudstorage/api/context";
 import { createShareAccess } from "@cloudstorage/api/share-access";
 import {
@@ -18,6 +16,7 @@ import {
 } from "@cloudstorage/storage";
 import { ORPCError } from "@orpc/server";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { requireTestDatabaseUrl } from "../../../tests/setup/test-database-url";
 
 class MemoryRedis implements RedisPort {
 	private values = new Map<
@@ -86,7 +85,6 @@ class MemoryRedis implements RedisPort {
 }
 
 const TEST_SECRET = "test-share-access-secret-key-for-hmac-32bytes";
-const databaseUrl = process.env.DATABASE_URL ?? "";
 
 async function expectOrpcError(
 	promise: Promise<unknown>,
@@ -103,7 +101,7 @@ async function expectOrpcError(
 	throw new Error(`期望抛出 ORPCError(${code})，但操作成功了`);
 }
 
-describe.skipIf(!databaseUrl)("分享链接实时授权深模块（ShareAccess）", () => {
+describe("分享链接实时授权深模块（ShareAccess）", () => {
 	let db: Database;
 	const createdShareIds: string[] = [];
 	const createdNodeIds: string[] = [];
@@ -188,7 +186,7 @@ describe.skipIf(!databaseUrl)("分享链接实时授权深模块（ShareAccess�
 	}
 
 	beforeAll(() => {
-		db = createDb({ DATABASE_URL: databaseUrl });
+		db = createDb({ DATABASE_URL: requireTestDatabaseUrl() });
 	});
 
 	afterEach(async () => {
@@ -207,7 +205,7 @@ describe.skipIf(!databaseUrl)("分享链接实时授权深模块（ShareAccess�
 	});
 
 	afterAll(async () => {
-		await (db.$client as { end?: () => Promise<void> }).end?.();
+		await db?.$client.end();
 	});
 
 	it("有效分享访问与计数递增（含 listSharedFolder 与多层嵌套子树）", async () => {

@@ -31,8 +31,7 @@ interface VerifyStep {
 /**
  * 验证步骤数组：按顺序执行。新增检查在这里插入步骤。
  *
- * 顺序约定：工单检查 → 只读 lint → 类型检查 → 单测 → 构建 → 文档链接。所有步骤都
- * 只读或只写构建产物，不启动服务、不重置数据库。
+ * 顺序约定：工单检查 → 只读 lint → 类型检查 → 单测 → 构建 → Worker 产物验证 → 文档链接。
  */
 const STEPS: readonly VerifyStep[] = [
 	{
@@ -82,6 +81,11 @@ const STEPS: readonly VerifyStep[] = [
 			],
 			script: "build",
 		},
+	},
+	{
+		id: "worker-dist",
+		label: "Worker 产物验证",
+		args: ["run", "test:worker-dist"],
 	},
 	{
 		id: "docs-links",
@@ -178,6 +182,21 @@ async function main(): Promise<void> {
 	const results: StepResult[] = [];
 	for (const [index, step] of STEPS.entries()) {
 		reporter.step(`[${index + 1}/${STEPS.length}] ${step.label}`);
+		if (
+			step.id === "worker-dist" &&
+			!results.find((item) => item.id === "build")?.ok
+		) {
+			reporter.warn("构建未通过，跳过 Worker 产物验证，避免误用旧产物");
+			results.push({
+				id: step.id,
+				label: step.label,
+				ok: false,
+				durationMs: 0,
+				exitCode: null,
+				fallback: false,
+			});
+			continue;
+		}
 		const stepStartedAt = Date.now();
 		let result = await runCommand(bunExecutable(), step.args, {
 			cwd: root,

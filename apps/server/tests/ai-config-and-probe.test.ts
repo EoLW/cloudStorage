@@ -1,6 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
 
 import {
 	AI_CONFIG_SETTING_KEY,
@@ -32,27 +30,13 @@ import {
 	it,
 } from "vitest";
 
+import { requireTestDatabaseUrl } from "../../../tests/setup/test-database-url";
 import {
 	createMemoryQueuePort,
 	createMemoryStorageService,
 } from "./helpers/memory-ports";
 
 const TEST_ENCRYPTION_KEY = "test-ai-config-encryption-key-32bytes!";
-
-function resolveDatabaseUrl(): string {
-	if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
-	const envPath = resolve(import.meta.dirname, "../../../.env");
-	if (existsSync(envPath)) {
-		const text = readFileSync(envPath, "utf8");
-		for (const line of text.split(/\r?\n/)) {
-			const match = line.match(/^DATABASE_URL=(.*)$/);
-			if (match?.[1]) {
-				return match[1].trim().replace(/^["']|["']$/g, "");
-			}
-		}
-	}
-	throw new Error("未配置 DATABASE_URL，无法运行 AI 配置与探活测试");
-}
 
 function jsonResponse(
 	body: unknown,
@@ -352,7 +336,7 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 	const createdAuditRequestIds: string[] = [];
 
 	beforeAll(async () => {
-		db = createDb({ DATABASE_URL: resolveDatabaseUrl() });
+		db = createDb({ DATABASE_URL: requireTestDatabaseUrl() });
 		const existing = await db
 			.select()
 			.from(appSettings)
@@ -406,18 +390,23 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 	});
 
 	afterAll(async () => {
-		await db
-			.delete(appSettings)
-			.where(eq(appSettings.key, AI_CONFIG_SETTING_KEY));
-		if (originalAiSetting !== undefined) {
-			await db.insert(appSettings).values({
-				key: AI_CONFIG_SETTING_KEY,
-				value: originalAiSetting,
-				updatedAt: new Date(),
-			});
+		if (!db) return;
+		try {
+			await db
+				.delete(appSettings)
+				.where(eq(appSettings.key, AI_CONFIG_SETTING_KEY));
+			if (originalAiSetting !== undefined) {
+				await db.insert(appSettings).values({
+					key: AI_CONFIG_SETTING_KEY,
+					value: originalAiSetting,
+					updatedAt: new Date(),
+				});
+			}
+			await db.delete(user).where(eq(user.id, founderId));
+			await db.delete(user).where(eq(user.id, adminId));
+		} finally {
+			await db.$client.end();
 		}
-		await db.delete(user).where(eq(user.id, founderId));
-		await db.delete(user).where(eq(user.id, adminId));
 	});
 
 	function createRouterContext(

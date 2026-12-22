@@ -878,8 +878,15 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 			queue,
 			now: () => currentNow,
 		});
-		const recovered = await ai.recoverStaleIndexing();
+		const recovered = await ai.recoverStaleIndexing({
+			nodeId: staleDoc.node.id,
+		});
 		expect(recovered.recoveredNodeIds).toEqual([staleDoc.node.id]);
+		expect(await ai.recoverStaleIndexing({ nodeId: freshDoc.node.id })).toEqual(
+			{
+				recoveredNodeIds: [],
+			},
+		);
 
 		const [staleAfter] = await db
 			.select()
@@ -1038,6 +1045,21 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 		expect(idx401?.error).toContain("401");
 	});
 
+	// 全空间重建会覆盖已有索引的状态。让两种重建用例的写入随事务一起回滚。
+	async function withRebuildRollback(
+		run: (database: Database) => Promise<void>,
+	) {
+		const rollback = new Error("回滚测试重建");
+		try {
+			await db.transaction(async (tx) => {
+				await run(tx as unknown as Database);
+				throw rollback;
+			});
+		} catch (error) {
+			if (error !== rollback) throw error;
+		}
+	}
+
 	it("控制面索引状态查询、单文件重试与全空间/强制重建权限分层及换模型重建标识", async () => {
 		const founderId = `usr_aiidx_founder_${randomUUID().slice(0, 8)}`;
 		const adminId = `usr_aiidx_admin_${randomUUID().slice(0, 8)}`;
@@ -1136,6 +1158,12 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 				now: () => currentNow,
 			});
 
+			// 保留一条无关的已就绪索引，防止状态断言重新依赖空库。
+			const other = await fileSpace.commitFile({
+				parentId: testRootId,
+				name: "other.md",
+				source: { kind: "bytes", content: Buffer.from("# Other") },
+			});
 			const readyRes = await fileSpace.commitFile({
 				parentId: testRootId,
 				name: "ready.md",
@@ -1146,7 +1174,8 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 				name: "failed.txt",
 				source: { kind: "bytes", content: Buffer.from("retry me") },
 			});
-			if (!readyRes.node || !failedRes.node) throw new Error("expected nodes");
+			if (!other.node || !readyRes.node || !failedRes.node)
+				throw new Error("expected nodes");
 
 			const counter = { calls: 0, inputs: [] as string[] };
 			const ai = createAiModule({
@@ -1157,6 +1186,7 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 				fetch: createEmbeddingFetchMock(counter),
 				now: () => currentNow,
 			});
+			await ai.indexNode({ nodeId: other.node.id });
 			await ai.indexNode({ nodeId: readyRes.node.id });
 			await db
 				.update(aiDocumentIndexes)
@@ -1170,9 +1200,10 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 
 			// 普通管理员可查状态、可对单文件触发/重试，但全空间或强制重建均被 403 拒绝
 			const adminCtx = buildContext("admin");
+			const nodeIds = [readyRes.node.id, failedRes.node.id];
 			const adminStatus = await call(
 				aiRouter.getIndexStatus,
-				{ nodeIds: [readyRes.node.id, failedRes.node.id] },
+				{ nodeIds },
 				{ context: adminCtx },
 			);
 			expect(adminStatus.summary.ready).toBe(1);
@@ -1250,24 +1281,39 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 			expect(updateRes.embeddingModelChanged).toBe(true);
 			expect(updateRes.needsRebuild).toBe(true);
 
-			const staleStatus = await call(aiRouter.getIndexStatus, undefined, {
-				context: founderCtx,
-			});
+			const staleStatus = await call(
+				aiRouter.getIndexStatus,
+				{ nodeIds },
+				{
+					context: founderCtx,
+				},
+			);
 			expect(staleStatus.summary.ready).toBe(0);
 			expect(staleStatus.summary.staleModel).toBe(1);
 			expect(staleStatus.summary.needsRebuild).toBe(true);
+			expect(staleStatus.items[readyRes.node.id]?.currentModelMatched).toBe(
+				false,
+			);
+			const { summary: workspace } = await call(
+				aiRouter.getIndexStatus,
+				undefined,
+				{ context: founderCtx },
+			);
 
-			const existingIndexesSnapshot = await db.select().from(aiDocumentIndexes);
-			try {
+			const readyNodeId = readyRes.node.id;
+			await withRebuildRollback(async (database) => {
+				const rebuildCtx = { ...founderCtx, db: database };
 				// 创始人触发全空间重建与强制重建
 				queue.clear();
 				const rebuildRes = await call(
 					aiRouter.rebuildWorkspace,
 					{ force: false },
-					{ context: founderCtx },
+					{ context: rebuildCtx },
 				);
 				expect(rebuildRes.queuedCount).toBe(
-					staleStatus.summary.totalEligibleFiles,
+					workspace.totalEligibleFiles -
+						rebuildRes.skippedAlreadyReadyCount -
+						rebuildRes.skippedInProgressCount,
 				);
 				expect(
 					queue.jobs.some(
@@ -1283,19 +1329,28 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 				).toBe(true);
 
 				// 先将 readyRes 索引为新模型，验证增量全空间重建跳过已就绪项，强制重建全量入队
-				await ai.indexNode({ nodeId: readyRes.node.id });
+				const indexer = createAiModule({
+					db: database,
+					encryptionKey: TEST_ENCRYPTION_KEY,
+					storage,
+					queue,
+					fetch: createEmbeddingFetchMock(counter),
+					now: () => currentNow,
+				});
+				await indexer.indexNode({ nodeId: readyNodeId });
 				queue.clear();
 				const incrementalRes = await call(
 					aiRouter.rebuildWorkspace,
 					{ force: false },
-					{ context: founderCtx },
+					{ context: rebuildCtx },
 				);
 				expect(incrementalRes.skippedAlreadyReadyCount).toBeGreaterThanOrEqual(
 					1,
 				);
 				expect(incrementalRes.queuedCount).toBe(
-					staleStatus.summary.totalEligibleFiles -
-						incrementalRes.skippedAlreadyReadyCount,
+					workspace.totalEligibleFiles -
+						incrementalRes.skippedAlreadyReadyCount -
+						incrementalRes.skippedInProgressCount,
 				);
 				expect(
 					queue.jobs.some((j) => j.payload.nodeId === readyRes.node?.id),
@@ -1308,11 +1363,9 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 				const forceRes = await call(
 					aiRouter.rebuildWorkspace,
 					{ force: true },
-					{ context: founderCtx },
+					{ context: rebuildCtx },
 				);
-				expect(forceRes.queuedCount).toBe(
-					staleStatus.summary.totalEligibleFiles,
-				);
+				expect(forceRes.queuedCount).toBe(workspace.totalEligibleFiles);
 				expect(
 					queue.jobs.some(
 						(j) =>
@@ -1326,26 +1379,7 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 						(j) => j.name === "ai.reindex" && j.payload.force === true,
 					),
 				).toBe(true);
-			} finally {
-				// 恢复测试前既有的索引状态行，避免污染共享开发库里的既有数据
-				const existingMap = new Map(
-					existingIndexesSnapshot.map((row) => [row.nodeId, row]),
-				);
-				const currentRows = await db.select().from(aiDocumentIndexes);
-				const addedNodeIds = currentRows
-					.filter(
-						(row) =>
-							!existingMap.has(row.nodeId) &&
-							row.nodeId !== readyRes.node?.id &&
-							row.nodeId !== failedRes.node?.id,
-					)
-					.map((row) => row.nodeId);
-				if (addedNodeIds.length > 0) {
-					await db
-						.delete(aiDocumentIndexes)
-						.where(inArray(aiDocumentIndexes.nodeId, addedNodeIds));
-				}
-			}
+			});
 		} finally {
 			for (const reqId of createdRequestIds) {
 				await db.delete(auditLogs).where(eq(auditLogs.requestId, reqId));
@@ -1377,47 +1411,32 @@ describe("后台文档索引、跨节点复用、止损自愈与文件空间入�
 				return false;
 			},
 		};
-		const aiWithFailingQueue = createAiModule({
-			db,
-			encryptionKey: TEST_ENCRYPTION_KEY,
-			storage,
-			queue: failingQueue,
-			now: () => currentNow,
-		});
+		const nodeId = doc.node.id;
+		await withRebuildRollback(async (database) => {
+			const aiWithFailingQueue = createAiModule({
+				db: database,
+				encryptionKey: TEST_ENCRYPTION_KEY,
+				storage,
+				queue: failingQueue,
+				now: () => currentNow,
+			});
 
-		const singleRes = await aiWithFailingQueue.triggerNodeIndex({
-			nodeId: doc.node.id,
-			force: true,
-		});
-		expect(singleRes).toEqual({
-			nodeId: doc.node.id,
-			status: "failed",
-			enqueued: false,
-		});
+			const singleRes = await aiWithFailingQueue.triggerNodeIndex({
+				nodeId,
+				force: true,
+			});
+			expect(singleRes).toEqual({
+				nodeId,
+				status: "failed",
+				enqueued: false,
+			});
 
-		const existingIndexesSnapshot = await db.select().from(aiDocumentIndexes);
-		try {
 			const rebuildRes = await aiWithFailingQueue.rebuildWorkspace({
 				force: true,
 			});
 			expect(rebuildRes.totalEligible).toBeGreaterThanOrEqual(1);
 			expect(rebuildRes.queuedCount).toBe(0);
 			expect(rebuildRes.failedCount).toBeGreaterThan(0);
-		} finally {
-			const existingMap = new Map(
-				existingIndexesSnapshot.map((row) => [row.nodeId, row]),
-			);
-			const currentRows = await db.select().from(aiDocumentIndexes);
-			const addedNodeIds = currentRows
-				.filter(
-					(row) => !existingMap.has(row.nodeId) && row.nodeId !== doc.node?.id,
-				)
-				.map((row) => row.nodeId);
-			if (addedNodeIds.length > 0) {
-				await db
-					.delete(aiDocumentIndexes)
-					.where(inArray(aiDocumentIndexes.nodeId, addedNodeIds));
-			}
-		}
+		});
 	});
 });

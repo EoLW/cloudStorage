@@ -46,6 +46,12 @@
 		"enabled": true,
 		"indentStyle": "tab"
 	},
+	"overrides": [
+		{
+			"includes": ["**/*.md"],
+			"formatter": { "enabled": false }
+		}
+	],
 	"assist": {
 		"actions": {
 			"source": {

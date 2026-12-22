@@ -8,6 +8,7 @@ import {
 	inArray,
 	mcpCredentials,
 	user,
+	webdavCredentials,
 } from "@cloudstorage/db";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { createApp } from "../src/app";
@@ -91,6 +92,7 @@ afterEach(async () => {
 	now = new Date("2030-01-01T00:00:00.000Z");
 	await db.update(user).set({ disabled: false }).where(eq(user.id, owner));
 	await db.delete(mcpCredentials).where(eq(mcpCredentials.userId, owner));
+	await db.delete(webdavCredentials).where(eq(webdavCredentials.userId, owner));
 	await db.delete(driveNodes).where(eq(driveNodes.createdById, owner));
 });
 afterAll(async () => {
