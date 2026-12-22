@@ -7,6 +7,7 @@ import {
 	request,
 	test,
 } from "@playwright/test";
+import { redactDiagnostic } from "../../scripts/lib/tool-options";
 import { acceptanceEnv, requireCredentials } from "./env";
 
 const config = acceptanceEnv();
@@ -29,14 +30,14 @@ let shareId = "";
 let createdRoot = false;
 let apiRequests = 0;
 
+function redactSharePaths(text: string) {
+	return text.replace(/(\/(?:s|data\/shares)\/)[^/\s?#]+/g, "$1[隐藏]");
+}
+
 /** 仅保留 HTTP 来源和路径，分享令牌与查询参数不能进入断言详情。 */
 function requestLocation(url: URL) {
 	if (!["http:", "https:"].includes(url.protocol)) return url.protocol;
-	const path = url.pathname.replace(
-		/(\/(?:s|data\/shares)\/)[^/]+/g,
-		"$1[隐藏]",
-	);
-	return url.origin + path;
+	return url.origin + redactSharePaths(url.pathname);
 }
 
 function observe(page: Page) {
@@ -60,8 +61,29 @@ function observe(page: Page) {
 		errors.push(`页面异常 ${name} ${requestLocation(new URL(page.url()))}`);
 	});
 	page.on("console", (message) => {
-		if (message.type() === "error")
-			errors.push(`控制台错误 ${requestLocation(new URL(page.url()))}`);
+		if (message.type() !== "error") return;
+		const source = URL.parse(message.location().url);
+		const text = message.text();
+		// 文件图标允许缩略图未就绪时回退，本次上传仍由 expectThumbnail 验证。
+		if (
+			source?.origin === config.web &&
+			/^\/api\/data\/nodes\/[^/]+\/thumbnail$/.test(source.pathname) &&
+			/^Failed to load resource: the server responded with a status of 404\b/.test(
+				text,
+			)
+		)
+			return;
+		const url = source ?? new URL(page.url());
+		const path = ["http:", "https:"].includes(url.protocol)
+			? redactSharePaths(url.pathname)
+			: url.protocol;
+		const summary = redactDiagnostic(text, [
+			config.password,
+			...cookies.map((cookie) => cookie.value),
+		]);
+		errors.push(
+			`控制台错误 ${path}: ${redactSharePaths(summary).replace(/\s+/g, " ").slice(0, 240)}`,
+		);
 	});
 	page.on("response", (response) => {
 		if (response.status() >= 500)

@@ -182,6 +182,10 @@ export async function preflight(
 			const db = databaseConfig(root, (key) =>
 				get(key === "dir" ? "backup-dir" : key),
 			);
+			if (!localHost(new URL(config.web).hostname) && localHost(db.host))
+				throw new Error(
+					`目标 Web 为远程地址，但 DATABASE_URL 指向本机数据库（${db.host}）。请在线上宿主机备份后加 --skip-backup 运行，或配置对应的远程 DATABASE_URL`,
+				);
 			dbHost = db.host;
 			const driver = await detectDriver(db, get("driver"));
 			const container = driver === "docker" ? ` 容器 ${db.container}` : "";

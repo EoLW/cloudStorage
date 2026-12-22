@@ -100,7 +100,7 @@ describe("个人实例验收", () => {
 				}[];
 				environment: { web: string; password: string };
 			}>(stdout);
-			expect(result.environment.web).toBe(web);
+			expect(result.environment.web).toBe(env.ACCEPTANCE_WEB_URL ?? web);
 			return { result, code, stderr };
 		} finally {
 			server.close();
@@ -243,6 +243,46 @@ describe("个人实例验收", () => {
 				expect(text).toContain("清理失败，请核查本次资源 fixture-id");
 				expect(text).not.toContain(password);
 			}
+		}
+	});
+	it("远程 Web 配本机库时阻断备份预检，显式跳过备份才放行", async () => {
+		// 模拟健康的远程站点，不依赖外网或真实数据库驱动。
+		await temp.file(
+			"wrapper.ts",
+			`
+			globalThis.fetch = async url => ({
+				url, ok: true, status: 200,
+				json: async () => ({
+					status: "ok", database: true, redis: true, storage: true, queue: true,
+				}),
+			});
+			const [target] = process.argv.splice(2, 1);
+			await import(target);
+			`,
+		);
+		const args = ["--check-only", "--backup-dir", "my-backups"];
+		for (const host of ["127.0.0.1", "localhost", "[::1]"]) {
+			const env = {
+				...credentials,
+				ACCEPTANCE_WEB_URL: "https://drive.example.test",
+				DATABASE_URL: `postgresql://fixture@${host}/demo`,
+			};
+			const blocked = await check(false, args, env);
+			expect(blocked.code).toBe(1);
+			expect(blocked.result.checks.filter((item) => !item.ok)).toEqual([
+				{
+					name: "备份驱动",
+					ok: false,
+					detail: expect.stringMatching(
+						/远程.*DATABASE_URL.*本机.*--skip-backup/,
+					),
+				},
+			]);
+			const skipped = await check(false, [...args, "--skip-backup"], env);
+			expect(skipped.code).toBe(0);
+			expect(skipped.result.checks.some((c) => c.name === "备份驱动")).toBe(
+				false,
+			);
 		}
 	});
 	it("备份预检只读展示实际目录，本机 Redis 策略未知只警告，失败摘要不泄密", async () => {
