@@ -217,6 +217,28 @@ async function upload(
 	}
 }
 
+const availabilitySchema = z.object({
+	enabled: z.boolean(),
+	configured: z.boolean(),
+});
+function formatIndexError(error: string | null | undefined) {
+	if (!error) return "";
+	const redacted = error
+		.replace(/[\r\n\t]+/g, " ")
+		.replace(/\s+/g, " ")
+		.trim()
+		.replace(/\bBearer\s+\S+/gi, "Bearer [REDACTED]")
+		.replace(/\bsk-[A-Za-z0-9_-]+/g, "sk-[REDACTED]")
+		.replace(
+			/\b(api[_-]?key|token|secret|password)\s*[:=]\s*\S+/gi,
+			"$1=[REDACTED]",
+		)
+		.replace(/(https?:\/\/[^\s?#]+)\?[^\s#]*/gi, "$1?[REDACTED]");
+	if (!redacted) return "";
+	const truncated =
+		redacted.length > 200 ? `${redacted.slice(0, 200)}…` : redacted;
+	return `: ${truncated}`;
+}
 async function waitForIndexes(
 	client: Client,
 	docs: CorpusDoc[],
@@ -246,8 +268,13 @@ async function waitForIndexes(
 			ensure(nodeId, "corpus");
 			const item = items[nodeId];
 			ensure(item?.nodeId === nodeId, "index");
-			if (item.status === "failed" || item.status === "skipped")
-				throw new CalibrationError(`${doc.docId} index_${item.status}`);
+			if (item.status === "failed" || item.status === "skipped") {
+				const detail =
+					item.status === "failed" ? formatIndexError(item.error) : "";
+				throw new CalibrationError(
+					`${doc.docId} index_${item.status}${detail}`,
+				);
+			}
 			if (item.status === "ready") {
 				if (
 					!item.currentModelMatched ||
@@ -305,13 +332,29 @@ export async function prepareCorpus(
 		const missing = docs.filter((doc) => !tree.files.has(doc.docId));
 		const counts = { skippedExisting, missing: missing.length, uploaded: 0 };
 		progress(`已存在 ${skippedExisting} 份，缺少 ${missing.length} 份`);
-		if (options.dryRun || options.skipUpload)
-			return { rootId: tree.rootId, counts };
-		const availability = await client.rpc(
-			"ai/getChatAvailability",
-			z.object({ enabled: z.boolean(), configured: z.boolean() }),
-		);
-		ensure(availability.enabled && availability.configured, "unavailable");
+		const checkAvailability = async () => {
+			const availability = await client.rpc(
+				"ai/getChatAvailability",
+				availabilitySchema,
+			);
+			const ready = availability.enabled && availability.configured;
+			progress(
+				ready
+					? `AI 状态就绪（enabled=${availability.enabled}, configured=${availability.configured}）`
+					: `AI 未就绪（enabled=${availability.enabled}, configured=${availability.configured}）`,
+			);
+			return availability;
+		};
+		if (options.dryRun) {
+			const availability = await checkAvailability();
+			return { rootId: tree.rootId, counts, availability };
+		}
+		if (options.skipUpload) return { rootId: tree.rootId, counts };
+		const availability = await checkAvailability();
+		if (!availability.enabled || !availability.configured)
+			throw new CalibrationError(
+				`unavailable（enabled=${availability.enabled}, configured=${availability.configured}）`,
+			);
 		const rootId = tree.rootId ?? (await createFolder(client, null, rootName));
 		for (const name of foldersOf(docs)) {
 			if (!tree.folders.has(name))
@@ -726,7 +769,15 @@ export async function calibrate(input: CalibrationInput) {
 	} else {
 		preparation = await prepareCorpus(input);
 		if (options.dryRun)
-			return { ok: true, status: "dry-run", plan, counts: preparation.counts };
+			return {
+				ok: true,
+				status: "dry-run",
+				plan,
+				counts: preparation.counts,
+				...(preparation.availability
+					? { availability: preparation.availability }
+					: {}),
+			};
 		ensure(preparation.rootId, "corpus");
 	}
 	const result = await runRounds(input, preparation?.rootId);

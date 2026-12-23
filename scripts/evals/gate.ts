@@ -220,7 +220,7 @@ export function summarize(
 			documents: permittedDocuments(allowRestrictedCorpus(config)),
 		}),
 		dataset: hash(dataset),
-		scoring: 2,
+		scoring: 3,
 		suite: options.suite,
 		fixtures: options.fixtures,
 	});

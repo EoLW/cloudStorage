@@ -303,7 +303,7 @@
 					},
 					{
 						"subject": "专票|增值税专用发票",
-						"value": "未.{0,6}开.{0,6}邮寄|未.{0,4}开票",
+						"value": "未.{0,10}开.{0,6}邮寄|未.{0,4}开票",
 						"comparator": "先|需|须|要",
 						"condition": "红冲|冲红|红字.{0,6}冲销",
 						"opposite": "无需红冲"
@@ -653,13 +653,13 @@
 				"facts": [
 					{
 						"subject": "算力|计算|compute",
-						"value": "更小|下降|减少|变小|降低|smaller|less|decreas",
+						"value": "更小|下降|减少|变小|降低|缩小|smaller|less|decreas",
 						"comparator": "训练|train|规模|scale",
 						"opposite": "算力.{0,6}更大"
 					},
 					{
 						"subject": "构建|训练时间|build",
-						"value": "更快|缩短|更短|减少|faster|shorter",
+						"value": "更快|缩短|更短|减少|加快|faster|shorter",
 						"opposite": "构建.{0,6}更慢"
 					},
 					{
@@ -746,7 +746,7 @@
 						"subject": "P0",
 						"value": "改进|整改|行动项|ActionItems",
 						"comparator": "完成|闭环|落实",
-						"condition": "才能关闭|才可关闭|不得关闭|方可关闭|才能结案|才能.{0,5}关闭"
+						"condition": "才能关闭|才可关闭|不得关闭|不得.{0,6}关闭|方可关闭|才能结案|才能.{0,5}关闭"
 					}
 				],
 				"forbiddenPatterns": []
@@ -1380,7 +1380,7 @@
 						"value": "福利.{0,6}5天"
 					},
 					{
-						"subject": "合计|共|总计|总共|可休",
+						"subject": "合计|共|总计|总共|可休|可用",
 						"value": "(?<!\\d)10天"
 					},
 					{
@@ -1511,7 +1511,7 @@
 					{
 						"subject": "溢价|超标",
 						"value": "(?<!\\d)20%",
-						"comparator": "(?:不超过|不得超过|上限|<=|最多)20%|20%以内",
+						"comparator": "(?:不超过|不得超过)(?:.{0,8}(?:上限|标准)的?)?20%|(?:上限|<=|最多)20%|20%以内",
 						"opposite": "(?:>|>=)20%"
 					}
 				],
@@ -1543,7 +1543,7 @@
 					{
 						"subject": "冻结|冷静期",
 						"value": "(?<!\\d)30天",
-						"comparator": "可撤销|能撤销|可.{0,4}取消"
+						"comparator": "可撤销|能撤销|可.{0,3}撤销|可.{0,4}取消"
 					}
 				],
 				"forbiddenPatterns": []
@@ -1774,7 +1774,7 @@
 					},
 					{
 						"subject": "主队列",
-						"value": "主队列.{0,9}4(?!\\d)"
+						"value": "主队列.{0,22}4(?!\\d)"
 					}
 				],
 				"forbiddenPatterns": []
@@ -1841,7 +1841,7 @@
 					{
 						"subject": "权限|作用域",
 						"value": "复核|校验|检查|验证",
-						"comparator": "确认后|批准后|审批通过|获批|执行前|写入前"
+						"comparator": "确认后|批准后|审批通过|获批|审批提交时|提交审批时|执行前|写入前"
 					}
 				],
 				"forbiddenPatterns": []

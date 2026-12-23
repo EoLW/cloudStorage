@@ -61,6 +61,7 @@ export const indexStatusSchema = z.object({
 			chunkCount: z.number().int(),
 			embeddingModel: id.nullable(),
 			embeddingDimensions: z.number().nullable(),
+			error: z.string().nullable().optional(),
 		}),
 	),
 });
