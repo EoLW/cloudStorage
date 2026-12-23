@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: resolved
 
 # AI RAG 评测基准与三层自动化测试体系
 

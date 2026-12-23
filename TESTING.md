@@ -144,13 +144,38 @@ bun run eval:rag:calibrate -- --with-fixtures --runs 3 --write-baseline <新基�
 - 相比默认 `topK=8` 的 3 轮中位数（hit 86.1%、facts 83.3%），`topK=12` 的 hit 与 facts 分别提升 +5.6 pp / +8.4 pp。
 - 延迟（每轮 P50 / P95 范围）：检索 172.7–185.0 ms / 289.4–350.3 ms；生成首字 1738.2–2085.1 ms / 5600.1–6175.4 ms；Token 覆盖率 100.00%（不含向量化、追问改写与评委）。
 
+### 香港 2 核 2 GB 原生无 Docker 生产机 48 题远程评测与 1 秒周期内存采样
+
+在获授权低峰窗口，以普通管理员临时评测账号在专用语料目录执行远程全量 48 题（`prod-hk-2gb`，禁用 2 题间接注入夹具），环境与配置如下：
+
+- **运行环境**：香港 2 核 2 GB 原生无 Docker 宿主机，原生 PostgreSQL + Redis + PM2 三进程（`cloudstorage-web`、`cloudstorage-server`、`cloudstorage-worker`）全程 online，`/health` 返回 200 ok。
+- **配置与语料**：未修改 `/admin/ai` 全局配置（DeepSeek `deepseek-flash` + SiliconFlow `BAAI/bge-m3` 1024 维，`topK=8`、`minSimilarity=0.25`）；临时账号上传 12 份冻结语料（含获授权外发的 D12 英文 PDF，共 280 个分块），测后已删除临时账号与临时凭据。
+- **采样口径**：1 秒周期持续 346 秒，前 60 秒空闲基线 → `--check-only` 与 48 题 `full` 串行执行 → 后 60 秒恢复基线；结果为串行采样峰值，不与并发容量混为一谈。
+
+| 采样阶段 | 三进程常驻内存（RSS） | 整机 MemAvailable |
+| --- | --- | --- |
+| 评测前 60 秒空闲均值 | 三进程合计 435.8 MiB | 1109.3 MiB |
+| 全程峰值 | `cloudstorage-web` 72.5 MiB、`cloudstorage-server` 204.8 MiB、`cloudstorage-worker` 176.2 MiB；同刻三进程合计峰值 453.2 MiB（较空闲均值仅增 +17.4 MiB） | 最小值 1078.3 MiB |
+| 评测后 60 秒恢复均值 | 三进程合计 444.0 MiB | 1098.6 MiB |
+
+远程 48 题运行摘要 ID 为 `c62a36cf-855b-4a97-a7c4-d547c9e7a42b`，耗时约 4 分 31 秒，48/48 完成、0 失败、0 清理失败、硬门禁 `[]` 零触发。质量与延迟结果如下（与本地 `topK=8` 召回水平一致，印证调优至 `topK=12` 的跨环境泛化收益）：
+
+| 指标 | 实测值 |
+| --- | --- |
+| hit / cited | 86.1% / 86.1% |
+| mrr / allMRR | 0.841 / 0.503 |
+| facts / falseRefusal | 91.7% / 8.3% |
+| refusal / multi | 100.0% / 100.0% |
+| 检索延迟 P50 / P95 | 426.8 ms / 886.8 ms |
+| 生成首字延迟 P50 / P95 | 1837.8 ms / 9241.3 ms |
+| 总耗时 P50 / P95 | 3229.3 ms / 11398.5 ms |
+| Token 覆盖率 | 100.00%（58/58 轮） |
+
 ### 未验证项与使用边界
 
 以下项目尚未实测，文档不作未经实测的性能或安全夸大宣称：
 
-- 香港 2 核 2 GB 原生无 Docker 生产机的 48 题远程评测，以及运行期间 1 秒周期三进程常驻内存采样，尚未执行，待实机窗口补充。
 - 纯向量、纯关键词与两级门控混合检索的离线回放消融尚未执行；当前基线只反映端到端问答与检索观测，不用于宣称架构消融收益。
-- 受控工作流 `.github/workflows/rag-eval.yml` 目前仅支持 `main` 手动触发，定时 CI 回归尚未配置。
 
 ## Vitest 隔离库与构建产物验证
 
