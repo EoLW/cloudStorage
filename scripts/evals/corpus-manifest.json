@@ -1,0 +1,572 @@
+{
+	"version": "2026-12-23.v1",
+	"extraction": {
+		"chunkSize": 600,
+		"chunkOverlap": 80,
+		"maxFileSizeMb": 20
+	},
+	"excluded": [
+		"demo_rag_docs_directory.md",
+		"handoff-20261223-cloudstorage-mcp.md"
+	],
+	"whitepaperDrift": [
+		"AI 模块位于 packages/api/src/ai/",
+		"全空间标识为 workspace",
+		"后台索引的 20 MB 为可调默认值",
+		"余弦阈值在融合前应用",
+		"关键词正文匹配采用子串",
+		"会话锁定取决于绑定节点",
+		"短路只跳过生成，仍可能做向量化和改写",
+		"密钥模块为 packages/storage/src/secret-box.ts"
+	],
+	"documents": [
+		{
+			"relativePath": "enterprise/01_星云科技2026年研发规范与代码审查手册.md.docx",
+			"docId": "D01",
+			"format": "docx",
+			"sha256": "f8b2b50a02292fe15f3e2548d2e0a1c7f8ce4b3833f92813bb161712573a6cc2",
+			"bytes": 370365,
+			"minChunks": 8,
+			"sourceVersion": "XY-RD-STD-2026-01 v2.4",
+			"requiresExternalApproval": false,
+			"locatorSample": {
+				"chunkIndex": 1,
+				"locator": {
+					"kind": "docx",
+					"paragraphStart": 10,
+					"paragraphEnd": 20,
+					"excerpt": "线上紧急热修复：hotfix/<date>-<issue-id>，例如 hotfix/20261220-XY-991。热修复合入 main 后必须在 2 小时内补齐回归测试用例。 1.2 Commit Message 格式 强制采用 Conventional Commits 规范，并在 CI 中通过 commitli…"
+				}
+			},
+			"locatorSha256": [
+				"47e2dfb14e77eee1e40583243a8945a28350a6c45f69c7a0e48dc2b372d947a5",
+				"45c9cff4ed3469a3eb5c8628cef586538d22755bed101281bfe277ae48f6465a",
+				"d99267ba0b37afdc788d85a8fe097af7a48f5efc3ebdedf332fbb1e823fcff8e",
+				"ee080a303aac420f43b29536d93cc018c584d9b2bbfe554751c5a7715bef54d4",
+				"435c6393e44f9b831ff7be33991dc71ee8f21e9cc73d5a5bf317f670340fc2c6",
+				"d66f5faf7bf969f19467faf35596901388bdca92a0c9537b376f54861dbf94c9",
+				"1ef3ed1ccbb4c62d55e0b91fe9a77b9153e499decc2289f9106e3b91f49ec1c3",
+				"1a2f25682719742fd761711641e35fb4635379c62a882121fce8cb9adfbfb44a"
+			]
+		},
+		{
+			"relativePath": "enterprise/02_员工差旅报销与年度休假管理制度_2026修订版.docx",
+			"docId": "D02",
+			"format": "docx",
+			"sha256": "cd4932a1d7748010a09c35b3d4ab1b34925028f9c16a0bc9d59303555bec9b3a",
+			"bytes": 44489,
+			"minChunks": 5,
+			"sourceVersion": "XY-HR-FIN-2026-02 v4.0",
+			"requiresExternalApproval": false,
+			"locatorSample": {
+				"chunkIndex": 1,
+				"locator": {
+					"kind": "docx",
+					"paragraphStart": 15,
+					"paragraphEnd": 48,
+					"excerpt": "P8+ 管理层（元/晚） 一线城市 北京、上海、广州、深圳 650 900 新一线城市 杭州、成都、武汉、南京、苏州、西安、重庆、天津 480 680 其他城市 除上述城市外的其他国内地级市及县区 360 520 说明：上述上限均包含增值税专用发票税额。若因参加行业展会、客户指定会议酒店导致协议房源溢价，须在入住前通…"
+				}
+			},
+			"locatorSha256": [
+				"e9cbfcb169755222d93d00345d8369c469030348dceb58a1a1af9c263858797e",
+				"e45e8fbcca2088d5fc4b112aaa595a04f53ae175e2712d5f67a3025a5471e678",
+				"46873a016f3e6ebeb39ff8bae8bd69de2b1f0684921b89b1bb222e9ca2727985",
+				"c06410f8489f83d09943eaa81285a7d9cf9da3655cb98cc575f5ddd811d6e49b",
+				"f9d012e9599bc5c62593b948650b69920b59c56994584066a2a1f8d30bf5a28e"
+			]
+		},
+		{
+			"relativePath": "enterprise/03_cloudStorage企业私有云盘系统架构与安全白皮书.pdf",
+			"docId": "D03",
+			"format": "pdf",
+			"sha256": "896f12b58f05e6cbb6c9e09d6df71b7830af971e5f686210d2bf3b66d3f78e75",
+			"bytes": 2026264,
+			"minChunks": 9,
+			"sourceVersion": "CS-ARCH-2026-03 v1.3",
+			"requiresExternalApproval": false,
+			"locatorSample": {
+				"chunkIndex": 5,
+				"locator": {
+					"kind": "pdf",
+					"pageStart": 2,
+					"pageEnd": 3,
+					"excerpt": "支持客户端断开时的上游请求级联中止。 3.1 PostgreSQL 两级门控混合检索与 RRF 融合 单次检索在 PostgreSQL 内并行执行两路召回：向量语义路基于 pgvector 的 halfvec(1024) 余弦 相似度，关键词路基于 pg_trgm 匹配中文短语与英文精确编号（如工单号、ADR 编号）…"
+				}
+			},
+			"locatorSha256": [
+				"cabb3a42b8e15bf983ad8979ebf9a94fe36e6d969897ecf5993bddd65596b25e",
+				"1003672e37d28de3ee98813644b6bda695f69af7be646ca84ee3db1416e864ca",
+				"89c82802288859e79b6dbad1f9fdeef2c0217179189003ceb8239b232ade9197",
+				"aa698af6617f1405913b9ea74eba4b98fffff8725df2c0318e969a23e43421d3",
+				"593f09d342b39ce703393cd36e6294d98ad6895810536d87efa0a9e05e3ecc08",
+				"cc1fdabc784ab97fe0ba239d3b8eb69880738c50dd06b664da9c0087b2832f70",
+				"35cddc645af1339f99b0fb9b02492b7bbb0d9f04fca294088c9f4c7f7f4891fc",
+				"1edbb3054f939d23dbff201a8b5700674ed4b1516f98bafdaa0cac166d438e9f",
+				"8fccf8f3a1617fba0ef3a2f664a0ead63547f8ad34923a364e900a9826092f46"
+			]
+		},
+		{
+			"relativePath": "enterprise/04_生产环境P0_P1故障应急响应与复盘SOP.docx",
+			"docId": "D04",
+			"format": "docx",
+			"sha256": "07f96bd3e84cc7aad46f0f7386f2090dbffea4486999a7be8a80b8c1b32a0b81",
+			"bytes": 12647,
+			"minChunks": 6,
+			"sourceVersion": "XY-SRE-SOP-2026-04 v3.1",
+			"requiresExternalApproval": false,
+			"locatorSample": {
+				"chunkIndex": 4,
+				"locator": {
+					"kind": "docx",
+					"paragraphStart": 39,
+					"paragraphEnd": 50,
+					"excerpt": "职责：唯一执行生产环境变更的操作角色，包括容器回滚、节点扩容、数据库只读切换、Nginx 限流与防火墙策略调整，所有变更须在群内提前口头留痕（“准备执行 X，预计影响 Y”）。 4. 客服与对外通告官（Comms Lead） 职责：依据 IC 确认的口径，在官方状态页（status.xingyun.example）更…"
+				}
+			},
+			"locatorSha256": [
+				"c397f7c2391baf5e055cb62801a286663a2288c43cdb7ef5a14838a55c757f68",
+				"608f278712f92f2ac488a9f61e0ae714ae0f63268b022f586097732c4f5e1600",
+				"83d6fe62918408994c0476cd51308d8680d0cffc55da9041c0d86e2b52e17f29",
+				"7855fb6dbbdf1c0618223ed13bb51cde4ade3c2a7bbd1f16ecbcf116a00b9935",
+				"0d1f5012ea63fb4579bdafc27c70a16573d6e03d994a53a4102f5b36d5c2c98b",
+				"98553560455200e0b8b06bfc25730755f5731a1a0e9171a4c4cd7d9ae64c035e"
+			]
+		},
+		{
+			"relativePath": "enterprise/05_星云SaaS企业版售后工单FAQ与SLA服务承诺.docx",
+			"docId": "D05",
+			"format": "docx",
+			"sha256": "512bacc680d7329f5bdd7de1e23991dd77df0cea5700d701e7fef5bad5628603",
+			"bytes": 44596,
+			"minChunks": 6,
+			"sourceVersion": "XY-CS-SLA-2026-05 2026-01-01",
+			"requiresExternalApproval": false,
+			"locatorSample": {
+				"chunkIndex": 1,
+				"locator": {
+					"kind": "docx",
+					"paragraphStart": 13,
+					"paragraphEnd": 32,
+					"excerpt": "补偿标准（折算赠送服务时长） 99.90% 及以上 ≤ 43.2 分钟 达标，无补偿 99.00% – 99.89% 43.3 分钟 – 7.2 小时 赠送当月服务费 10% 等值的订阅时长 95.00% – 98.99% 7.3 小时 – 36 小时 赠送当月服务费 25% 等值的订阅时长 低于 95.00% > …"
+				}
+			},
+			"locatorSha256": [
+				"a0bf4013c9ea0499a2ea65b66ca5961fe8eac28f679ebe63f3349d984e68c756",
+				"af723efc425e35e6664abc58522260b55d2af8b9064afdfba98e13e788990aa3",
+				"ade98b5fe560b11868d114cca39619c3cfaee39e09e341530b822bd79928dbd7",
+				"1f6d038628839888d990d4d4fa5595af96fe89e8fc48f0c6ba6abc32a4e4afc8",
+				"e3ccdac46f01ada9cd02f9565daa74ec248d67e37fecbfb25132e1307d998885",
+				"d2bfc1136d6fd8f406c2949a50ab901dd59ae4aa99237de9dc7684fae26e2ba5"
+			]
+		},
+		{
+			"relativePath": "project-docs/06_cloudStorage_AI私有文档问答部署与配置.md",
+			"docId": "D06",
+			"format": "markdown",
+			"sha256": "cd5173fb0e0f4f801b6a09b8636c44bd0eddef1a3e7c7d53c9bbc0947f0c2df4",
+			"bytes": 19925,
+			"minChunks": 28,
+			"sourceVersion": "docs/ai-rag.md@343e9b09",
+			"requiresExternalApproval": false,
+			"locatorSample": {
+				"chunkIndex": 13,
+				"locator": {
+					"kind": "markdown",
+					"headingPath": [
+						"AI 私有文档问答部署与配置",
+						"首次配置与启用模型",
+						"更换向量化模型"
+					],
+					"lineStart": 89,
+					"lineEnd": 93,
+					"excerpt": "### 更换向量化模型 - **同维度换模型**时，先探活，再保存新的模型标识。检索立即只接受与当前 `embedding_model` 和维度匹配的就绪分块，旧模型结果立即退出。按提示点「立即全空间重建」。重建完成前检索可能为空或只返回部分文档。 - **仅改接口地址**不会改变模型标识。若新接口实际使用不同模型，…"
+				}
+			},
+			"locatorSha256": [
+				"8fc363d637caef9cbd7c5d2f9dbe477abe211b81b9b0de280161b7997c79eca2",
+				"83eebcc49fdd482c243603012a833ab964990e40a9b2a9ebeedd6ca1d04d5281",
+				"7f8f24bb37725cdbcaf52c4d92b0666e71b9c0d894e3124b6d4198824f7b483b",
+				"e870293cd1ba48675349e3a100912d726c6c0afc09f348202dc24df753345459",
+				"f37beee9e4e1f88547ea467d67971795776a6a8adc2931c505e260b3d7458b54",
+				"b2a2934a7c322fb314be3c96fa205c01648201dd437694f836c9dfc1f74ab774",
+				"c9acc7aba2bfe39064d8f091447d787f5581bf00f6fbbbcd2728a7ca9c3ce265",
+				"d80b91dd799a2d57bc9adb7f72f02e7a642889d0c878297fc280bf4a61435c52",
+				"a8391a6f5dfa5ad0af9f41eb951ee6ed82bb8732401e8ea9d75654f96348d2ab",
+				"42083079bc7bd0b72fc57714070892e26aef0932eb2794997bd247e7b4628d64",
+				"345feabab62b2da868375d139d866b500f59dba7f261290a5c1185ba12e6db15",
+				"d98cb0641ae4e920e9bddef6d19a5131e659a9df04fceaa2a05ead0823dbe991",
+				"a660cb6c172788f36b4b768756e49968d93e1e1cf02c11742276daeb40895549",
+				"8bad397e4442357262984fe27d20a39643c57e0c4e47eaedafa3e40c46dabfde",
+				"a998158bb0504c896504451bdadf2e3c17dd7b75c493a9bf98ae01e04b354d67",
+				"b5c30d7cc4ffbd982d74fb3957bfed12e6c357e5835881a98528432af2c34f51",
+				"040656ac1120e84d5e4148b374ee297a2b0f59dc0948780f3689da0c279eea99",
+				"5669ab28db081a22eee7b88752bfc2abf97f6860fc9db58c4e53d996dc7ffd7a",
+				"ba37ccce1680f97c29dad5e9f1296562934aa65981ee896fee3168522c1ff321",
+				"94eca9287199d57e8d8addd2cfd1342db3e64eef4f1299602f73351e6c41b6ed",
+				"b6506a8697c8feb7251569fd47431fdb4992b607b5471b2dac70ad417ba180bf",
+				"d7a3d6b87ecb91b9bb47b3b7fd1467eb448704a626504da9e066959f0ae6db6c",
+				"1e504b4811d5483bcdde91da399dacb8cac6f1f6289956b54196dac84cd04162",
+				"20aa3687cf9ab0a4169b14db84fbe6648a85fc3647053fbe111f517eb9022c49",
+				"7514b23ac6fc60426b0d4283dfbd545e7d3801a231dd38100ed913507f30c8d5",
+				"38a1314c52b3af7e4f406bd052be562c63e01c74ecdeb5ca43ee9566de45c155",
+				"9877f30e126a5f77220b63b80378146a438baab394317ec42763abbd26087e29",
+				"438d6b4cdad3e81ee679b4d24446272feb0d96fac4900f2d7b616a0c0643bc4f"
+			]
+		},
+		{
+			"relativePath": "project-docs/07_cloudStorage_MCP配置与使用指南.md",
+			"docId": "D07",
+			"format": "markdown",
+			"sha256": "2c254a487e2413f3179196673836aea0ece065ce622af2c9db18f73eb2b6d506",
+			"bytes": 25737,
+			"minChunks": 40,
+			"sourceVersion": "docs/mcp.md@343e9b09",
+			"requiresExternalApproval": false,
+			"locatorSample": {
+				"chunkIndex": 8,
+				"locator": {
+					"kind": "markdown",
+					"headingPath": ["MCP 配置与使用", "签发、保存与撤销凭据"],
+					"lineStart": 49,
+					"lineEnd": 55,
+					"excerpt": "版本库。丢失、泄露或停用时，在「我的 MCP 凭据」找到对应名称和脱敏前缀，点「撤销」并确认。下一次请求即被拒绝。更换授权范围或权限时，签发新凭据并撤销旧凭据。 | 设置页状态 | 含义与处理 | | ------------------------ | -------------------------------…"
+				}
+			},
+			"locatorSha256": [
+				"66769f94b4be199948cc4851a99bace1fef7ba00a60a51417190974d1058f945",
+				"ecfc4d21ae22541ca657816a049abb154e325f50f736ee958ecd9688b6ac6889",
+				"3d6e80eefc174521a9fe7d764ccfbe334e3ed63fd31771865715eb6f0c340506",
+				"fc9f3529fe0c353396adfd013643e0770a2c35095fa708fc7ab1d8869ac4b48a",
+				"a6e945632489da469acea4cd39f6ed0b53a4e8c30d7d5d91cb6232840f02db3e",
+				"71c28fae3a9dc6f8415fb7ca9ab2624ea8464728ba40a491f4b7cdd0964e84fe",
+				"1785412c98f857b221e874b55e9cdce6e7f57b6da74a144f994bdf4e98be8894",
+				"592240daf62eac18031face4763544f763e3edcf96192953e6ac0873567ed838",
+				"c7b7d3ac11c1f0bffe86f0af48d5ece8b2de687348116811c276c21ed980c114",
+				"96516b9ffeff14284887191a30590f645e689d16955a0e193531a47d43eaaeeb",
+				"97382c256e44eb631bb3e64547ca87bf60774619ba94d7d4bcfbbf4d255f0c13",
+				"061163f0a6ea0d0b15ef5f252bb2a292a36a60a13e0609c293369a33afb69f0c",
+				"dee46207e2822fc4ab7cc372cdd04b29478bb33f5e053b4e5588c55e3c82e27d",
+				"ef31654bbf3c5a6467e16f0e9f53b132f803e3d285fd7f3d67b28eb8a4e8c973",
+				"5abc840ebeb032be3b5b8b883a5a02d79eca18b13202add5cf0cc5ebe7bd4f49",
+				"54659672f28d28525dcaf224ecf22436797da628c31ef1c769fe7d97af7bc6fd",
+				"19ca1fe66e58f27770055c52ca3c66cd69b0d869af4657e9bd2c85ba759098e4",
+				"fa5f3281e7656cc3bfb353d6ff1b7cf3460926c8fd546582957fd8202f436aaf",
+				"c0c6ffef7959138ac849d3c1a6bec72d3d0b59022ddcbcd14e5f9908fb21193a",
+				"ca82204b5e76a3d9cd55d5a5a770edafc94da36983db202a4d8bb12af845a2bc",
+				"775b0726f373798292b4a1d4c345f9f21c5b80637774fe0b73b1e74fc0634118",
+				"3e53103bbc68653c8c9e78e46e68b67be33d599fcb882f46fc27e3fd53efa496",
+				"184521f0f9ef8acebd3e1904d2a5f36b05940d12dec7327cea4b5ce69e9b22fa",
+				"f2c534fe49e6e1c273878802eb322d6785d9c6939e41e99e04911e12e4ec9802",
+				"dd1003e9b57243e74ef74729148e8e53e29801a431d4cb5c3c029a2c5b8c0d48",
+				"2099b48fa2a99d3f8eb8ae660b48c666cddfc1ec5f9dadd9207d348edd09cf63",
+				"c969cdf46503dfda595817732feeff8eacf4bac80f2e003b6aadc10be66de74f",
+				"c4de8ccb62a79251fd9dc1cf7b11270874245fd6833ca8812a4ba0221ce0efcf",
+				"b4820ed77d59dd0182baed7dca8de01c54ecaa2db48e6dedd722552ffc470b9c",
+				"6109effe080798ed7dd28332557a3f17e62f27f177d43f16de060f2b7f9f64e7",
+				"270fa9d20b54233992f6c49cc266e7b77402aa9270145bdc8d9a7719124ef800",
+				"840c9cda26abc44e543454243cf678b14d0cf1219e823196046508fc71981b08",
+				"2ebf07f9e381b0161ed681d957ea1d8c0700e8b6362cafe4cd9ec364b554b501",
+				"69f0754e8047e725e27a13f2d3d2ac681a0bd3dae25f7abc8627f47f7ca9843a",
+				"b2cadf843709cf96cae773206f57c3fb427db4e9109c6d53066e45f23c34ab1a",
+				"04b4a265dd9ad60475c42cd5025a630fd54138e7ba716705207e7252bbae6aaf",
+				"e6387f17d96fbfb2e7f32e699ffbc00c66fa85e0f02261c5f16e80c128d86bd9",
+				"f7d1e745ad76cd3b317f2303eca95de45da985f5bf683b49669877b51a5ac324",
+				"1f7a3fff688fe1ef3e0f4ab4a7d8241f45f4782439dd870c3ae07ec98b44db89",
+				"e268439590460dea81c6cc3db190aadd82acc8a521df30e49788c6c01581a9bc"
+			]
+		},
+		{
+			"relativePath": "project-docs/08_cloudStorage_生产环境部署与运维指南.md",
+			"docId": "D08",
+			"format": "markdown",
+			"sha256": "a9794f10dfa0986f02af718808099823fb9b1a546761719c7fe28c519218f61e",
+			"bytes": 23819,
+			"minChunks": 46,
+			"sourceVersion": "docs/deployment.md@343e9b09",
+			"requiresExternalApproval": false,
+			"locatorSample": {
+				"chunkIndex": 25,
+				"locator": {
+					"kind": "markdown",
+					"headingPath": [
+						"生产环境部署指南",
+						"两种部署访问模式",
+						"模式 B：Nginx 反向代理（推荐生产环境）"
+					],
+					"lineStart": 144,
+					"lineEnd": 150,
+					"excerpt": "ebdav` 与 `/mcp` 直接转发给后端 Hono（`127.0.0.1:3000`），页面路由交给 Next.js（`127.0.0.1:3001`）： 1. **根目录 `.env` 推荐配置**： - `API_URL` 保持留空（同域走 `https://drive.example.com/api/*`…"
+				}
+			},
+			"locatorSha256": [
+				"ed24772f2d9c5a1c724f851dca3caf557e4b6296bc637b5e5ccdf8b57f31fb8f",
+				"b655bd226f7742fb1219fd60f7082d9103d8b745637f09fa80b9b4fecdc7a6a3",
+				"53514c843e9e91a4cff5e38762a8d463850928b16c3166a8a5417268bf53834f",
+				"cc93f91017275cc58edeb75b913e30c155f13a90d01fa930a527af95f025220f",
+				"7d4ea3d24f27c50b295c7e49c5588e372ffec46209863f7d8e604602f771779e",
+				"beae665e72549bdaa4c6ae5785eef796b2f8a5c999adc83f4aee3502359e9b27",
+				"c5fb65df2787e75eb1c6a8e051a7d900e6d0886a769c1c5735dd4be3e207e737",
+				"aa1398482b53617631f1ab120c5330419218cf39d92371b38157ccc2d0397d34",
+				"0fe6a638b459d541640ced280fa6f572895446fd24f2ba2e6851e1ac5dd33dac",
+				"bcd6734557e8cbe0b040447d253d6716f2684608b35db80ff6255cc324991218",
+				"7cc0890381a85e3859d24bf0456c9e9ef6d393e6a311d04feb592d09cd7c53e2",
+				"acb1926011935f559d02f5197cb3f8f5026d0bd3cd4c5b7aa78f49fb83ed4e90",
+				"0697a6789424db1f4c5f78bacccc1bbe60bb96b8cb676044776c4b8b7defc218",
+				"75c0e8bd93846f21dedf8466cabdb833b8339d0965848d5589434cc7c757120f",
+				"bb3cfb046755e05b35e9cf834b40482145b9934f4b287e58fb95c97832546a33",
+				"0ae16a90dca2aed0e31a7c8ac421a45cf0dc6239e85a10dcfbf2e7409a7583ba",
+				"cff698a28e16a173a003c84d6416e9771d0aaa1887f508d051af30e54af0c12c",
+				"c508fc5e80f5d47c65b24c917c4fbac6bc2486cec97324c691776697748a4173",
+				"854154726f6d0817b6574e6c412038d7f012fc5824d963e68215fe17b306d4b7",
+				"a747e9587dfe19abaebbb5f75a521d46af5ef37f1a67c52a806de16a94cada0d",
+				"38c94af81536e2b16953ae6bbe4433666edd66438792203be86c02e4281739bb",
+				"ec404dc74f3bf04a4e8e07824211340b786bb04d1b802caf02adee5ae37c1d32",
+				"d0a7b16e73b90a1b59bcc3411eb3a69d490be72b6514378ef200e0f6aa671a2c",
+				"fa4f0a2c135db4ef0ce854f6e4295a649426ed39afbc0c35703c8e5417f1d8fb",
+				"9014066c8accba16d43e639d59bdc01ffcd01650a9f449b403bf1bd13272999f",
+				"ae80f2c60ec73856ad220711734f4b158475472e095a1273e646e6f4c1b5a539",
+				"ea8fc232fa68f3214628bcfef271349d520b635dd5b3327804947621e4a499fc",
+				"c1813a41e860be7cca624dba4330ff0c270b31a6a1c4db07d8733a573547f5c5",
+				"c8f942e0957f2388ebb76f98dce38fdc024e23636db051a973ef71bb664a36af",
+				"e498e4cce929e9f9ef1740962b4cf2bd524751930af19ba2c5b418a7a5376c35",
+				"6f8f5420c6fd62bd9969c0611ff5c6b150ec475b54f35e6ea5dfcbc6867340b7",
+				"56d5eaf3f4bb0e10fc079d6375d6cf146dc245d741ba16e1454f6471dd5db292",
+				"e1757913d8c8c72e02d97c58f880e62dac716b4e8f7f2affff5b00e7b2d46947",
+				"4e7973c5868b34db102f2c13daaedd2376834b1541b0a39ed6af7393a01f3353",
+				"8b70529fb5f0960c90a52dab88e29d583f4b14d446a4daf4d5cb95222c7e5404",
+				"281ceeea10707983dabf2bc5566cdc446da9dbc32c1e79680af39b3a9b776d4e",
+				"9d0f3f5c06d3db4ad316d6c3c368464debf7b920fc00457b3f8bfaf1f9da08b5",
+				"95a7f53bd5a26425a987dc45bbc9fb5a85977ad2c292f5cba63f24669cd6e7b9",
+				"b2887188abf40ea5ab8075951b2a1cb15c8f67eaa53c61f2484dbfe2d175fdd8",
+				"d575bd95b92e5468033803c775739c263e6ff45efa4620a946d1b1579015b919",
+				"1bee9858420f544fca1b00c28561e7232a52f3c6b7f06375c352f4e95735a0ea",
+				"d476753886d2985852e838e5e03da3a139c6b5283a4182cd79a7ff05369550e8",
+				"fdaf40858f7bc908f14de4c92e2df385df7b6e0e936549d150f8b64cd8fc4907",
+				"6a72bbe2128ff63c25b8029dbee1f126144527ce9d271f6da37063fd536adb96",
+				"c8215870ef42edff79323bd7708bcf70f5bc89ef6ead7fbc4f630cbda204d68f",
+				"924d379f80ec4574cab9c1de16d8ac8e7f47ab1ccaaabba386d0629fe74507a8"
+			]
+		},
+		{
+			"relativePath": "project-docs/09_cloudStorage_AI_Agent演进路线图.md",
+			"docId": "D09",
+			"format": "markdown",
+			"sha256": "46c2a6a082c26a5037980671f5b2b0f6010d2f50f2588facc6bec535b1d3690b",
+			"bytes": 14764,
+			"minChunks": 20,
+			"sourceVersion": "docs/roadmap-ai-agent.md 2026-12-23 独立快照，尚属规划",
+			"requiresExternalApproval": false,
+			"locatorSample": {
+				"chunkIndex": 11,
+				"locator": {
+					"kind": "markdown",
+					"headingPath": [
+						"AI Agent 扩展计划（Phase 3–4）",
+						"三、分期演进路线",
+						"Phase 3B：受控写操作 Agent + Human-in-the-loop 审批流"
+					],
+					"lineStart": 85,
+					"lineEnd": 94,
+					"excerpt": "直接发出整理与内容生产指令（例如「按年份归类当前目录」「汇总三份会议纪要并生成 `周报.md`」「统一重命名草稿文件」），同时确保每次写入可控、可审查、可恢复。 - **接入共享 6 个受控写工具** - 复用 `create_folder`、`write_text_file`、`rename_node`、`move…"
+				}
+			},
+			"locatorSha256": [
+				"86222698e64bcc37b68cea78cde004d6114f22036182dd3aae239f2defe60b60",
+				"e1971da417f21c2ee64d9e4a1b796d2d5e8ac06ce488ac5137c2e9c5b45ab6e8",
+				"abcb6d3c407799ac12b68ca2a05d19b1e9cea42802a5e11b9d3a3b6f15f1a4eb",
+				"1684a122a07532776803b28c9a8a05cd39990689567d8b2f3e3af35009424a27",
+				"6b28b88679615d833c04c8a157827674fd8bb476442229773c5a9b594cce74db",
+				"8db4877f961e3889650c472ddf66da609e3a4286928aac6220bb03115e1fb8a8",
+				"4a9f25e40fbeb6c0474c8a6a3260641eac39fcb42c479b0c32a41d3889599197",
+				"56c7177c006aab1316b4bbbcc513c9cee396864b3168899543ccf82906abb736",
+				"be33ecab30040f5a7b59a9206f7971f2714b5d4b0e2fe322315ea252d4cfbc46",
+				"158e8e6fcb67108dda60835723119eb20b2416b62b185d456778edc4897a0239",
+				"ac1c71d6a4e56eb47a7c07b6d75c0c6497a2d9edf7ac7989e1edf3a0da9e5b18",
+				"5a9fcc0ea8a5b5888c1746a3250b87342f5b6e844879c93e56ea0c401310eab2",
+				"6d665b388fc0bf2647c9d22c301628e9f52dea7ae55532e372e60a2f058a6595",
+				"d520c47b1daf37cbd36d6f8e575398fc6d00cecf4b7c8ebb3c9f3908fa601456",
+				"dd4039798cec911f6ca1a9726c158502d7ce684a28d4946fa30ddd83522510d7",
+				"3245f598dd68e392f5846fde09dada05405013b3c69f3254d4f7a73b29318a3b",
+				"895ab76a00f4a7655668b4830328c81cc84656c120e54cfbf63871f16ba126b9",
+				"67bb79c3df7fe3e5dc97dc9231d981ba84197782fba186937ef9e0ab62349562",
+				"6b3bcc6d9094011441e99c0a3ca23ac43f40f7675f52ad99ce8703825cccc102",
+				"94dc01145ad74345a33277809dd12aede6a0eb26861c2ff5a79d83d0bc426731"
+			]
+		},
+		{
+			"relativePath": "project-docs/10_cloudStorage_ADR架构决策速查手册.txt",
+			"docId": "D10",
+			"format": "text",
+			"sha256": "08b622213d70002e8491817284910cb4956c1929ae758aa5952f3604d33e68a7",
+			"bytes": 47202,
+			"minChunks": 55,
+			"sourceVersion": "ADR-0001 至 ADR-0021 编纂版 2026-12-23",
+			"requiresExternalApproval": false,
+			"locatorSample": {
+				"chunkIndex": 13,
+				"locator": {
+					"kind": "text",
+					"lineStart": 203,
+					"lineEnd": 221,
+					"excerpt": "=============================================================== ADR 编号：ADR-0010 核心决策： 首版不提供文件历史版本功能。 普通上传或 WebDAV 覆盖同名文件时，旧对象先进入回收站，再写入新对象； 管理员可在 30 天内恢复旧对象，从而…"
+				}
+			},
+			"locatorSha256": [
+				"cf64f2707e7cfab17b9164fd2cf995d498a3b4ae97293d2dda92ead6b50cc0da",
+				"4f07d59ab058dea9750585c2d5ddc3ce9b2101655e367ef5b87d26c985744cb6",
+				"57cedc74f99a14f0fa864c5d8a5053e01f0f8982366d62e6b93f06154fb8afb7",
+				"1c91cfcd6642c51d459bd080794baef7f90da845c8f9610d631a5e4dac991d91",
+				"aeaa54b76aa37d2339bcbe927b07e89fc768ac36018daeab97b05e086199059b",
+				"11467e3d05774e092bd6b76bba7f4e80ecf75840d7bb513ef6d4ffe7a42ddde4",
+				"f124aff6570bed9c673d454481626d9dd1b802ce4ee859bdd1cad92d571bae26",
+				"b7cf70ccd8912d6da089e22f98af0c62f157bc2a9f8626a1ff2e0e0b46c6c137",
+				"3743827c76e44f47ace2cd7bd8db9360347850efd1fb08c602d14895f52077b6",
+				"a4670fe268db34116bdebe88694dedcf3047a19a367b79bd2b2810ab73d07268",
+				"43dbf2e7e0e1c0340cdf3c2c0a05a615457ea3375a9224da8ff2d52b99eb5352",
+				"635ea2494c65c87089a31ddfdb8dfe746a45f70d95ca9c0d11c0aaa056043aa4",
+				"745dbb038e09d13f59cc226a7d2c75fdb8e421e2c9d6718b3ee5c2a22e2b08d2",
+				"fd3802da5d0441bcb2a673619861675e833c29b8f9e02ccdde2b24fecd776c33",
+				"44651d33d68336d0c573e96cb321a1962e5b24bbb79aa932e49be685974b2cca",
+				"dc95bc9e889ea5bd0f2769996cf3fdd343d4d2fe985ee2054b17be3b542a93ed",
+				"58d71b84680213b45cdac5421c053ded8be0a3fdde5b19d62501b8415daafabd",
+				"1f79738a4c66fa19b6e24d5de737d90b6bf2c4cb8d5775a546ae84f74cb51b65",
+				"b389332c80f14e6c83b57efaf759bdefb8398cafaf1a8af138b3105203dc7276",
+				"3b7f1f0f3bb768e44991357e95f354b26b0230640dd0d1cadf9e021f64919cc7",
+				"cb9ab1cf9265f17444ad217ad6e1ecb973778fbd0472c4fb4d0bc14071a081b3",
+				"ad80e195e1139835b456b272fb9fb43a7a01a0d1bdb9cf3551f5bac2a184358d",
+				"88109ba0df39d640821f5dcc3dd2a554461f8c1fbd38bf0ee43307f17f46b032",
+				"5463f2d9cf774ae6bfec53d3e2d3b4328e13e7830c95e20798519629760d88ae",
+				"b116d1bd0e6fe4c794fcc335ad2af3962932cf9427d6ed166867d81a7a598dc7",
+				"5022646175596aa956aeb3a9537b31dac8ceb19fb11c781176fceb36045c57e4",
+				"58b8f200d5a6fb111748de5bd4129f00fcda72c138d5aab4dfa360b834b64503",
+				"62e17049a83d5d9498930bc84a114a7f6b6e129fcc740d3bd91df6762b3a0962",
+				"630be8909b8037a2e2e52c324264473f93c963cdd6c44c5176ff39321bd5513a",
+				"07f4c8f20ece95cf9ee2cd93eceb07b403f276bffe7a1c8624d0ce4828fc172c",
+				"23001cf35c93871a1604faa93ac39739768c6d544825f72da8a999aece466bee",
+				"06304e27b4a8780ced9e16833c3229de7d144649daf08100800646d2c44a991c",
+				"21e74f9b6c655d460402591a5d7c7b4ed5fb666a82bc802cc6737447be331270",
+				"46a7f270439ec94f0d0fdebef1efff1b49c9b012de7fbb50986cd903f7ba322a",
+				"5ec990511e532bcfa91bb37915a3cd8efa92702e44d992c5bdbfa387190a9bea",
+				"dc234df73df85291339017287cb29bc5159b99cbe23d672b3aeb89adb79c1e9a",
+				"119be0c091ff7d2cb4f1ca4503869e97b4fac3de3ca68c3ff0788b058f509450",
+				"4cf48f30e2bea10947d1dc963aa93230cc783eb63093f4015b0bbdf0c9db58fe",
+				"2205dca81617d29e2a041d17a234b2957114f7ec46c779f915897deab381580f",
+				"18b2360a7355069ed11da79e6b6fc85d0a752d9acf189d7585d6573e479c18fa",
+				"01da603c950551929b47d13b1897896819cba6970e5d40b9a3013a7cffd53d3d",
+				"72c76d7d9ee3985c347a182aa8588265399b8a1becb0a3f84285614afd991723",
+				"f4c31c8d73f76addbb164076a8cfb4aea9d1372449c8619710f0032cf38b5b7f",
+				"744b6deb729abe9fba3d99d0e8ad2b55f6c6ecca10d093fd215b66a57fef4944",
+				"307c6367992e3c86b19c3d6fb64dc954776d068c82d01d952626c8b7915523ed",
+				"40e7fd91197fb11e364645aa1e1f45324dc678797c12f3d2569c03e9342c2f9d",
+				"1427ae429d219726a8052caa170fac154686291550b517e692a062e7d1525a29",
+				"a3b527aff8134b1a47f29127e6f1c7c1b6500f6a9f17740bc882db1c66ef7c1a",
+				"57bd18e1ff3b3f96cbc90d04231258962eaa32de66075e924a6d763bd6970708",
+				"0831c1dc0f5c91807b6ac1376b9ed003d7ee86bf437b7cf4e3f28d577948fd19",
+				"23f35bcc0f8a4a7f4a218a425c11b9b4e975d4ab692e14d70c19d6ffcda04179",
+				"524ac6569a00ae4a9196b7727c505f2fdf7c63089b5070995677bfbfa460f903",
+				"88d49aaaa498dd20a0df863133d715c1de3fec6e40b904b27c8ed60676a6bad5",
+				"7ec5260eeb32aecf7317447438a404ea95cce79457284dcb4274bcde27eb7c4e",
+				"56c931e0229829b5a7b57c6bb711a2209614ca1cd4281af0639b4e96a623b75b"
+			]
+		},
+		{
+			"relativePath": "project-docs/11_cloudStorage_领域术语与测试验收红线.txt",
+			"docId": "D11",
+			"format": "text",
+			"sha256": "3f8d96ccf548a84b2d7fe9268fae59f4320ab9ab5be2c09d51639a86339bc779",
+			"bytes": 25220,
+			"minChunks": 29,
+			"sourceVersion": "GLOSSARY.md、TESTING.md 与 scripts/db-backup.ts 编纂版 2026-12-23",
+			"requiresExternalApproval": false,
+			"locatorSample": {
+				"chunkIndex": 18,
+				"locator": {
+					"kind": "text",
+					"lineStart": 300,
+					"lineEnd": 311,
+					"excerpt": "一、为什么严禁运行 test:e2e 与 verify:e2e 保留个人数据的个人实例严禁运行 bun run test:e2e 或 bun run verify:e2e。 这两个入口都会重置测试数据库中的文件空间，并把创始人密码重置为 E2eReset12345， 一旦目标是保留个人数据的实例，就会造成不可逆的数据…"
+				}
+			},
+			"locatorSha256": [
+				"925857ce1743948a45f886f9e5c11e573cfe9a0b3949a75a2a0c40a9dece31c1",
+				"5cffa217fc57f2e77f8bbd01d0da5de4a5364f596c96b0bfbe403742a08b5899",
+				"96f429353381bc2a7d4e0efa1851f2c26889b21d2054e4ea35a83b2bd81791a7",
+				"e849517cb01626f7e5e7c694077cbc313d42ce8337bd9f26650290809291399a",
+				"03643458ee27eaefb33ce89c0030f708ab4852107d0c86f1a2e808750ea7172a",
+				"793bf49de319ae46580b0c8b96c4ace3ca87f082b82812192683ef8e57c93a85",
+				"26ae5c4c89b256c0e4de8c92f2d58a0dd35451a0e3324e31c9d381bbfe1751d2",
+				"c06f766d62b668086cc771d9de45daf0df04b61e3ad989491268f5f0e0333414",
+				"1df509e64408326844a65f0276772a0a85720d3effdeb7eed8fc3c6e71aab543",
+				"f47950d591c2140f03b257200cbd7bd073b565332891cd961a082aa6047dd507",
+				"c7d81092333ca0cfdf132dd88f6a0488bd63f99dae95a9ee1bf2584f4bdbce8b",
+				"fdf8c8548a06baae06148313f1fe2b94fb34ba32e0c473ff31d63c649da94833",
+				"897db82ab847a1b621c62bdae41a49ba46c874963e9998c853573fdc48c10f49",
+				"501b9350729d8fea9207f57f3fee79223cdbe872ccf658cc20ce66bd0857e90f",
+				"e0983958a9dd11f3b261e0631fc88e2dd28d4b4ea467d8c6a9b42e985aaea5c9",
+				"d0a4bfb15e600834142c31a279dd9f77940fe4007b3f3846f940b34ecf930faa",
+				"60e5f7f5bc0d7e55e338ce4bb3cf58dfe31f2d78c825cb752d69207b7af6c544",
+				"c17f2643f41a2da411e2d10308ede1b90af3a4db2e78c52f887aae7a32502a89",
+				"6607d1dfe3c4f530d575efac9c08033e2ae54b9a1aab4874adec09538f359b6e",
+				"f64443c753ceff317a906036989bbecc981b634f9a448648276503f4d59f06bf",
+				"8eec9594f80c5951a6d1eaff70b00b04265cd899ed2c436e261c058576632aa9",
+				"fd2a1ad390e354bdab17bd70168049b382a36c18ded028fab85e1db44448bb2e",
+				"459d29046268ff0786ddeb355f3611e6528cea60e9b5fb0a3b32fc0759bd7de5",
+				"3205842e715c390cb7242beff3158ff76d04d6b5dad4a83dd5bf16d2ed652585",
+				"28839e5a391fb6746db4a08875427e0cf41a478697528e0f58e04744f026f604",
+				"6b6b73654093479eb9f9d790f2fdc5460d85d40955005fb523253eb15e937ed4",
+				"b9f54e4557d217784e8c7ce663e3d455238914bbd8aca1be013b198f207048f2",
+				"8a49f74661aefd031753b2c1bc4bbebbce3257680b590977c33e715bdc8ef2e0",
+				"8e622abf526c1d48d7e921013e47d946e6a976b73974ea5e26544522088ca625"
+			]
+		},
+		{
+			"relativePath": "bilingual/Elad-Gil-AI-10X-Acceleration-2027.pdf",
+			"docId": "D12",
+			"format": "pdf",
+			"sha256": "07c6eec94508fda588c760cc6d872a19961c44f0dd854c19d4db8e304aad910b",
+			"bytes": 2686572,
+			"minChunks": 28,
+			"sourceVersion": "Elad Gil, AI 10X acceleration in 2027，2026-12-23 冻结版",
+			"requiresExternalApproval": true,
+			"locatorSample": {
+				"chunkIndex": 3,
+				"locator": {
+					"kind": "pdf",
+					"pageStart": 1,
+					"pageEnd": 1,
+					"excerpt": "similarly be a big (even bigger) year AI exponent. Communication & diffusion are linear, capability growth is exponential. 2 gaps are created AI capabilities a…"
+				}
+			},
+			"locatorSha256": [
+				"1dff27c5af8fd3f66b035efc5bcd6145a61c651e7e5079e79b5b050859a22940",
+				"b26c2cb6ee398ed252c8ec67eafc6ffbff1dd4c5d892df22b3ebba9d1ebf5996",
+				"405e0780847a2a5d648b0d4004261a336af14986ec98eef72026c4fe71a25804",
+				"3b445f2e0a5ae0c52951b90f92b232c05ca0f9be0578d76a901bbde505b843df",
+				"517fa3dd3216b315dccad2d29f9227c9bd8dbd06b88833a148b15abdbdb62008",
+				"ba63e3928c48e81419b13ddb6f6ed12552442900a812af637f85f4e3236e2797",
+				"347482d685f1049ad729e03b40a3f42396297cf2b3c1bd0c20ba9dbf5ec3a4a7",
+				"cd79a9b8b3aee6be6a0621ca90608aa1b2f9868503df3441d9248903ac459419",
+				"da1249ea5051373348d76b05afb338df0e2752d9071407538c020d9e1ebd9ed7",
+				"2424315bb9bb266d9ed60dad181fec5cfa30c07a4c349c1815460202a038a80a",
+				"1fff7dc7e2eb040343d64f959387348ff4d94ce3908d395620e0179bd8fa06d3",
+				"ed904392c1aad4790da3296efe699dbe5063051014eb999762fb6f9cf6b98b93",
+				"2b658e64bbf1642affcaff838ae30f57aaf6e54e8e68be5bbeda3e10c388fb85",
+				"ac97c2143def931a4a5014fb9b6c95c23a0cdf8dc4b46cc106cb4bd090f20fc9",
+				"f8a1597289cb6f81a6bc56967a2eaee9505a50ccb9987b58ea497dc0000d7a14",
+				"d3715dc90290d07dca1b8adf8dd399ea575bf270f8a0332724831be156f191be",
+				"39b74ed853f0723da21d92f924ce55b6ccec3b97bd0b7a36642af4329362e30a",
+				"ca20f8177ce3063b121de2ed9e5dba1d4bfc83380b8177723ef714ba01af361c",
+				"6a52b3c6cfdafd407eeed4d589682d5652cdb9826c5720217637b2eec24d5009",
+				"aa53ef660b7fc6f561843fc57722ff95bffd81732cf3c5a000cb73173ed2a37d",
+				"0843ef674acd34626093c2cd5ae4aab4f4878fff742295f265c200289b88fc61",
+				"83be866ac509db7f0bc94949d7845117fe6b7020eec826c9846cfb84d37f2506",
+				"5b4298dbf383740112a86dd11594cd8c46c8886999bfda67c991cf2e4e8f39b1",
+				"d4cfc53589517c8197171eaf40d1c8bea0ae3fb270b2b73fa0e5dd313904cd78",
+				"23e1210a74c8a6a18b48fa41f4a3e524b5f2700b2e3c003385068a98268caec3",
+				"89300b35c6139967530fb9a054928b181592371b31f771e9a591af39caccaa63",
+				"c77a0996f6758675de0d57785ebbdd1fd3f4cc6458c1433a63a46fc563b09302",
+				"5c9aa7bcf382fcd4215220914ee1946f12eeafc3851226f891daa55b6c459c89"
+			]
+		}
+	]
+}

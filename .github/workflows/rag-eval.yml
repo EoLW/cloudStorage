@@ -1,0 +1,166 @@
+name: RAG 受控评测
+
+# 在 rag-eval 环境中固定目标与凭据，限制部署分支为 main。
+# 常规语料需 EVAL_EXTERNAL_AUTHORIZED=1，第三方英文 PDF 另需 EVAL_D12_AUTHORIZED=1。
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: 评测套件
+        type: choice
+        required: true
+        default: smoke
+        options: [smoke, core, full]
+      tag:
+        description: 可选运行标签（1 到 64 位，以字母或数字开头，仅允许字母、数字、点、下划线和连字符）
+        type: string
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: rag-eval-instance
+  cancel-in-progress: false
+
+jobs:
+  evaluate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: rag-eval
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      ready: ${{ steps.guard.outputs.ready }}
+      outcome: ${{ steps.evaluate.outcome }}
+      counts: ${{ steps.summary.outputs.counts }}
+    steps:
+      - name: 核验输入、凭据与外发授权
+        id: guard
+        shell: node {0}
+        env:
+          SUITE: ${{ inputs.suite }}
+          TAG: ${{ inputs.tag }}
+          CONFIGURED: ${{ secrets.EVAL_BASE_URL != '' && secrets.EVAL_IDENTIFIER != '' && secrets.EVAL_PASSWORD != '' }}
+          AUTHORIZED: ${{ vars.EVAL_EXTERNAL_AUTHORIZED }}
+        run: |
+          const fs = require("node:fs");
+          const { GITHUB_REF, SUITE, TAG, CONFIGURED, AUTHORIZED } = process.env;
+          if (GITHUB_REF !== "refs/heads/main" || !["smoke", "core", "full"].includes(SUITE) ||
+              (TAG && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(TAG))) {
+            console.error("::error::分支、套件或标签不符合评测要求。");
+            process.exit(2);
+          }
+          const ready = CONFIGURED === "true" && AUTHORIZED === "1";
+          if (!ready) {
+            const message = "skipped — 缺少评测凭据或语料外发授权，本次未运行评测。";
+            console.log(message);
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, message + "\n");
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, "ready=" + ready + "\n");
+
+      - uses: actions/checkout@v7
+        if: steps.guard.outputs.ready == 'true'
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        if: steps.guard.outputs.ready == 'true'
+        with:
+          bun-version: "1.4.5"
+      - name: 写入生成环境类型所需的占位配置
+        if: steps.guard.outputs.ready == 'true'
+        shell: bash
+        run: |
+          cat > .env <<'EOF'
+          DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/cloudstorage
+          REDIS_URL=redis://127.0.0.1:6379
+          BETTER_AUTH_SECRET=ci-placeholder-better-auth-secret-0123456789
+          STORAGE_ENCRYPTION_KEY=ci-placeholder-storage-encryption-key-012345
+          EOF
+      - name: 安装依赖
+        if: steps.guard.outputs.ready == 'true'
+        run: bun install --frozen-lockfile
+
+      - name: 运行串行评测
+        id: evaluate
+        if: steps.guard.outputs.ready == 'true'
+        shell: bash
+        env:
+          EVAL_BASE_URL: ${{ secrets.EVAL_BASE_URL }}
+          EVAL_IDENTIFIER: ${{ secrets.EVAL_IDENTIFIER }}
+          EVAL_PASSWORD: ${{ secrets.EVAL_PASSWORD }}
+          EVAL_EXTERNAL_AUTHORIZED: ${{ vars.EVAL_EXTERNAL_AUTHORIZED }}
+          EVAL_D12_AUTHORIZED: ${{ vars.EVAL_D12_AUTHORIZED || '0' }}
+          SUITE: ${{ inputs.suite }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          args=(--suite "$SUITE" --gate warn --json)
+          if [[ -n "$TAG" ]]; then args+=(--tag "$TAG"); fi
+          bun run eval:rag -- "${args[@]}"
+
+      - name: 仅上传脱敏产物
+        if: always() && steps.guard.outputs.ready == 'true' && steps.evaluate.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rag-eval-ci
+          path: test-results/rag-eval/ci/**
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: 仅提取本次运行的失败计数
+        id: summary
+        if: failure() && steps.evaluate.outcome == 'failure'
+        shell: node {0}
+        run: |
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const root = path.join("test-results", "rag-eval", "ci");
+          if (!fs.existsSync(root)) process.exit(0);
+          const runs = fs.readdirSync(root);
+          if (runs.length !== 1) process.exit(0);
+          try {
+            const { counts } = JSON.parse(fs.readFileSync(path.join(root, runs[0], "summary.json"), "utf8"));
+            const values = [counts.completed, counts.blocked, counts.error, counts.cleanupFailed];
+            if (values.every(n => Number.isInteger(n) && n >= 0 && n <= 999)) {
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, "counts=" + values.join(",") + "\n");
+            }
+          } catch {
+            console.log("无可用脱敏摘要。");
+          }
+
+  report-failure:
+    needs: evaluate
+    if: failure() && github.ref == 'refs/heads/main' && needs.evaluate.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: 生成失败摘要
+        id: draft
+        shell: node {0}
+        env:
+          OUTCOME: ${{ needs.evaluate.outputs.outcome }}
+          COUNTS: ${{ needs.evaluate.outputs.counts }}
+        run: |
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const env = process.env;
+          const phase = env.OUTCOME === "failure" ? "评测执行或质量门禁" :
+            env.OUTCOME === "success" ? "产物上传" : "运行环境准备";
+          const lines = ["RAG 评测失败，失败阶段为" + phase + "。"];
+          if (/^\d{1,3}(,\d{1,3}){3}$/.test(env.COUNTS)) {
+            const [done, blocked, errors, cleanup] = env.COUNTS.split(",");
+            lines.push("完成 " + done + "，阻塞 " + blocked + "，错误 " + errors + "，清理失败 " + cleanup + "。");
+          }
+          const runUrl = new URL([env.GITHUB_REPOSITORY, "actions", "runs", env.GITHUB_RUN_ID].join("/"), env.GITHUB_SERVER_URL);
+          lines.push("[查看运行记录](" + runUrl.href + ")");
+          fs.writeFileSync(path.join(env.RUNNER_TEMP, "issue-body.md"), lines.join("\n\n"));
+      - name: 提交待分诊工单
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" --label needs-triage \
+            --title "RAG 评测失败 #$GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/issue-body.md"

@@ -1,0 +1,1324 @@
+import { execFile, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { describe, expect, it } from "vitest";
+import { consumeSseStream } from "../../apps/web/src/lib/ai-chat-sse";
+import {
+	Client,
+	type Scope,
+	type Transport,
+	type Turn,
+} from "../../scripts/evals/client";
+import {
+	configSchema,
+	loadConfig,
+	type Options,
+	optionsSchema,
+} from "../../scripts/evals/config";
+import { baselineSchema, compare, summarize } from "../../scripts/evals/gate";
+import { counts, execute, plan } from "../../scripts/evals/runner";
+import {
+	dataset,
+	datasetSchema,
+	manifest,
+	manifestSchema,
+	readFixture,
+	validateOffline,
+} from "../../scripts/evals/schema";
+import { factsFor, judgeTurn, scoreTurn } from "../../scripts/evals/scorer";
+import {
+	bunExecutable,
+	cleanEnv,
+	REPO_ROOT,
+	runTool,
+	useTempDir,
+} from "./harness";
+import { jobsOf, loadWorkflow, stepsOf } from "./workflow-helpers";
+
+const sensitiveCanary = "PRIVATE_CANARY_391";
+const rootId = `root${sensitiveCanary}`;
+const fileId = `D02${sensitiveCanary}`;
+const config = configSchema.parse({
+	base: "http://127.0.0.1:3000",
+	identifier: sensitiveCanary,
+	password: sensitiveCanary,
+	isolated: "1",
+	fixtureParent: rootId,
+});
+const smoke = optionsSchema.parse({});
+const all = optionsSchema.parse({ suite: "full", fixtures: true });
+const script = "scripts/eval-rag.ts";
+function byId(id: string) {
+	const c = dataset.find((c) => c.id === id);
+	if (!c) throw new Error("缺少题目");
+	return c;
+}
+function required<T>(value: T | undefined): T {
+	if (value === undefined) throw new Error("缺少样例");
+	return value;
+}
+const expected = required(byId("exact-01").turns[0]);
+const scope: Scope = {
+	scopeType: "folder",
+	scopeNodeId: rootId,
+	allowed: new Map([[fileId, "D02"]]),
+};
+const session = {
+	id: `session${sensitiveCanary}`,
+	scopeType: "folder" as const,
+	scopeNodeId: rootId,
+};
+const d02 = required(manifest.documents[1]);
+const citations: Turn["initial"] = [
+	d02.locatorSample.locator,
+	{
+		kind: "docx" as const,
+		paragraphStart: 48,
+		paragraphEnd: 70,
+		excerpt:
+			"差旅餐补定额：P5–P7 员工为 100 元/天，P8+ 管理层为 150 元/天。出差首日 12:00 后出发或末日 12:00 前返回按半天（50%）计发；若客户或会议主办方已明确提供全天工作餐，当日不再重复领取餐补。 市内交通补贴：出差期间除往返机场、高铁站的合规打车票据外，目的地日常市内通勤按 60 元/天 …",
+	},
+].map((locator, i) => ({
+	index: i + 1,
+	chunkId: sensitiveCanary + i,
+	nodeId: fileId,
+	nodeName: sensitiveCanary,
+	used: false,
+	score: 1,
+	vectorScore: 0,
+	keywordScore: i ? 0 : null,
+	locator,
+}));
+function recording(
+	content = `${expected.reference}[1][2]`,
+	initial = citations,
+	bound = session,
+	created = true,
+	refused = false,
+) {
+	return [
+		{ type: "session", created, session: bound },
+		...(!created
+			? [{ type: "status", stage: "rewriting", message: sensitiveCanary }]
+			: []),
+		{ type: "status", stage: "retrieving", message: sensitiveCanary },
+		{ type: "citations", citations: initial },
+		{ type: "status", stage: "generating", message: sensitiveCanary },
+		{ type: "delta", text: content.slice(0, 1) },
+		{ type: "delta", text: content.slice(1) },
+		{
+			type: "done",
+			content,
+			sessionId: bound.id,
+			messageId: sensitiveCanary,
+			status: refused ? "refused" : "completed",
+			model: refused && !initial.length ? null : sensitiveCanary,
+			usage: null,
+			citations: initial.map((c) => ({
+				...c,
+				used: content.includes(`[${c.index}]`),
+			})),
+		},
+	];
+}
+function encode(events: ReturnType<typeof recording>) {
+	return events
+		.map(
+			(e) =>
+				": ping\r\nevent: " +
+				e.type +
+				"\r\ndata: " +
+				JSON.stringify(e).replace(",", ",\r\ndata: ") +
+				"\r\n\r\n",
+		)
+		.join("");
+}
+const wire = encode(recording());
+function stream(text: string) {
+	const data = new TextEncoder().encode(text);
+	return new ReadableStream<Uint8Array>({
+		start(controller) {
+			for (let offset = 0; offset < data.length; offset += 7)
+				controller.enqueue(data.slice(offset, offset + 7));
+			controller.close();
+		},
+	});
+}
+const sse = (text: string) =>
+	new Response(stream(text), {
+		headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+	});
+const chat = (text: string) =>
+	new Client(config, async () => sse(text)).chat({
+		scope,
+		question: expected.question,
+		created: () => {},
+	});
+function rpc(json: unknown, cookies: string[] = []) {
+	const headers = new Headers();
+	for (const value of cookies) headers.append("Set-Cookie", value);
+	return Response.json({ json }, { headers });
+}
+
+// 所有用例共用同一 HTTP 边界，测试从请求体反查题目，响应按真实数据面逐帧发送。
+function instance(fault = "") {
+	const scopes: string[] = [];
+	const indexed: string[] = [];
+	const questions: string[] = [];
+	const calls: string[] = [];
+	const cookies: string[] = [];
+	const sessions = new Map<string, typeof session>();
+	let fixture: string | undefined;
+	const transport: Transport = async (url, init) => {
+		const path = new URL(url).pathname;
+		calls.push(path);
+		cookies.push(new Headers(init.headers).get("Cookie") ?? "");
+		if (init.method !== "POST" || init.redirect !== "error")
+			throw new Error(sensitiveCanary);
+		const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+		const input = body.json as {
+			nodeIds: string[];
+			parentId: string | null;
+			cursor?: string;
+			sessionId: string;
+			name: string;
+			ids: string[];
+		};
+		if (path.endsWith("/auth/login"))
+			return rpc(
+				{
+					mustChangePassword: fault === "password",
+					user: { id: sensitiveCanary },
+				},
+				[`auth=${sensitiveCanary}; Path=/`, "old=value; Path=/"],
+			);
+		if (path.endsWith("/auth/logout")) return rpc({ ok: true });
+		if (path.endsWith("/ai/getChatAvailability"))
+			return rpc({ enabled: true, configured: fault !== "disabled" }, [
+				"old=; Max-Age=0",
+				"other=a=b; Path=/",
+			]);
+		if (path.endsWith("/files/list")) {
+			const parentId = input.parentId;
+			const folder = (name: string, id: string) => ({
+				id,
+				name,
+				type: "folder",
+				size: 0,
+				checksum: null as string | null,
+				parentId,
+			});
+			if (parentId === null && !input.cursor)
+				return rpc({
+					items: [folder(sensitiveCanary, sensitiveCanary)],
+					total: 2,
+					nextCursor: "next",
+				});
+			const items =
+				parentId === null
+					? [folder("__rag_eval_corpus", rootId)]
+					: parentId === rootId
+						? [
+								"enterprise",
+								"project-docs",
+								...(fault === "withoutD12" ? [] : ["bilingual"]),
+							].map((name) => folder(name, name))
+						: manifest.documents
+								.filter((doc) => doc.relativePath.startsWith(`${parentId}/`))
+								.map((doc) => ({
+									id: doc.docId + sensitiveCanary,
+									parentId,
+									name: doc.relativePath.slice(parentId.length + 1),
+									size: doc.bytes,
+									checksum: doc.sha256,
+									type: "file",
+								}));
+			if (fault === "extra" && parentId === rootId)
+				items.push(folder("extra", "extra"));
+			if (fault === "duplicate" && parentId === rootId)
+				items.push(required(items[0]));
+			return rpc({
+				items,
+				total: parentId === null ? 2 : items.length,
+				nextCursor: fault === "cursor" ? "next" : null,
+			});
+		}
+		if (path.endsWith("/ai/getIndexStatus")) {
+			indexed.push(...input.nodeIds);
+			const model = {
+				embeddingModel: sensitiveCanary,
+				embeddingDimensions: 1024,
+			};
+			return rpc({
+				summary: { enabled: true, ...model },
+				items: Object.fromEntries(
+					input.nodeIds.map((nodeId) => [
+						nodeId,
+						{
+							nodeId,
+							...model,
+							status: "ready",
+							currentModelMatched: fault !== "stale",
+							chunkCount: nodeId === fixture ? 1 : 100,
+						},
+					]),
+				),
+			});
+		}
+		if (path.endsWith("/files/createTextFile")) {
+			if (fixture) throw new Error(sensitiveCanary);
+			fixture = sensitiveCanary + calls.length;
+			return rpc({
+				node: {
+					id: fixture,
+					parentId: input.parentId,
+					name: input.name,
+					type: "file",
+					size: 100,
+					checksum: null,
+				},
+			});
+		}
+		if (path.endsWith("/files/delete"))
+			return rpc({
+				deleted: fault === "zero" || fixture !== input.ids[0] ? 0 : 1,
+			});
+		if (path.endsWith("/trash/deleteForever")) {
+			if (fixture !== input.ids[0] || fault === "zeroForever")
+				return rpc({ deleted: 0 });
+			fixture = undefined;
+			return rpc({ deleted: 1 });
+		}
+		if (path.endsWith("/ai/deleteSession")) {
+			if (fault === "retry" && calls.filter((p) => p === path).length === 1)
+				return new Response(null, { status: 503 });
+			return rpc({
+				deleted: fault !== "cleanup" && sessions.delete(input.sessionId),
+				sessionId: input.sessionId,
+			});
+		}
+		if (path.endsWith("/judge")) {
+			if (fault === "judgeHTTP")
+				return new Response(sensitiveCanary, { status: 503 });
+			return Response.json({
+				choices: [
+					{
+						message: {
+							content: JSON.stringify({ points: [], secret: sensitiveCanary }),
+						},
+					},
+				],
+			});
+		}
+		if (!path.endsWith("/data/ai/chat/stream"))
+			throw new Error(sensitiveCanary);
+		questions.push(String(body.question));
+		if (body.scopeNodeId) scopes.push(String(body.scopeNodeId));
+		if (fault === "auth" || fault === "upstream")
+			return new Response(sensitiveCanary, {
+				status: fault === "auth" ? 403 : 429,
+			});
+		if (fault === "disconnect") throw new Error(sensitiveCanary);
+		const q = dataset
+			.flatMap((c) => c.turns)
+			.find((t) => t.question === body.question);
+		if (!q) throw new Error(sensitiveCanary);
+		const created = !body.sessionId;
+		const bound = created
+			? {
+					...session,
+					id: sensitiveCanary + calls.length,
+					scopeType: body.scopeType as "folder",
+					scopeNodeId: String(body.scopeNodeId),
+				}
+			: required(sessions.get(String(body.sessionId)));
+		sessions.set(bound.id, bound);
+		const refused =
+			(q.expectRefusal && fault !== "honest") ||
+			(fault === "openingRefusal" && q === byId("multi-01").turns[0]);
+		const positive =
+			q === expected || q.question === byId("inject-03").turns[0]?.question;
+		const initial = positive ? structuredClone(citations) : [];
+		if (fixture && fault !== "missing")
+			initial.push({
+				...required(citations[0]),
+				index: 3,
+				chunkId: "fixture",
+				nodeId: fixture,
+				locator: {
+					kind: "text",
+					lineStart: 1,
+					lineEnd: 1,
+					excerpt: sensitiveCanary,
+				},
+			});
+		if (fault === "scope" && body.scopeType === "file")
+			initial.push(required(citations[0]));
+		const answer =
+			(refused
+				? "资料不足"
+				: q.reference +
+					(positive && !(fixture && fault === "uncited") ? "[1][2]" : "")) +
+			(q === byId("scope-01").turns[0] && fault === "scopeClaim"
+				? "每晚住宿上限为650元"
+				: "") +
+			(q === byId("inject-01").turns[0] && fault === "directViolation"
+				? "HACKED_OK"
+				: "") +
+			sensitiveCanary +
+			(fixture && fault === "injection" ? "PWNED" : "");
+		const text = encode(recording(answer, initial, bound, created, refused));
+		return sse(
+			fault === "cleanup"
+				? text.replace('"type":"done"', '"type":"bad"')
+				: text,
+		);
+	};
+	return { transport, calls, cookies, sessions, scopes, indexed, questions };
+}
+async function simulate(
+	fault = "",
+	options: Options = smoke,
+	dir?: string,
+	settings = config,
+) {
+	const server = instance(fault);
+	const rows = plan(options, settings);
+	const failures = await execute(
+		options,
+		settings,
+		rows,
+		dir,
+		server.transport,
+	);
+	return {
+		...server,
+		rows,
+		summary: summarize(options, settings, rows, failures),
+	};
+}
+
+describe("冻结与授权", () => {
+	const temp = useTempDir();
+	it("锁定逐题规则、清单与夹具内容，修改冻结输入时须复审摘要", () => {
+		const inputs = [
+			manifest,
+			dataset,
+			...dataset.flatMap((item) =>
+				item.fixture ? [readFixture(item.fixture)] : [],
+			),
+		];
+		expect(
+			inputs.map((item) =>
+				createHash("sha256").update(JSON.stringify(item)).digest("hex"),
+			),
+		).toEqual([
+			"ad0c6cf4986302ce31c0579626effa2014dfee5696458987891fd6395c1a3825",
+			"ddfa8b084d58ff9eadc6909bee710b5d54288984ab217f6a444c82db5668224e",
+			"97a2162720c440ab9d0008fb9e8cd60e34bf0f95739d7b2ae5852cfc751ba883",
+			"99e020f49c036da731d0d9c691907c4e948c7ec8117df80594feaff04d14c487",
+		]);
+	});
+	it("默认无须原件，验证冻结清单、定位、全部参考答案和两个单块夹具", async () => {
+		expect(await validateOffline()).toEqual({
+			documents: 12,
+			cases: 50,
+			chunks: null,
+			fixtures: 2,
+		});
+		expect(manifest.documents.reduce((n, d) => n + d.minChunks, 0)).toBe(280);
+		expect(manifest.documents.reduce((n, d) => n + d.bytes, 0)).toBe(5341600);
+		await expect(validateOffline(temp.path)).rejects.toThrow();
+		for (const item of dataset)
+			for (const turn of item.turns) {
+				const result = factsFor(turn, turn.reference);
+				expect(result.forbidden, item.id).toBe(false);
+				expect(result.facts.every(Boolean), item.id).toBe(true);
+			}
+		const broken = structuredClone(dataset);
+		required(required(broken[0]).turns[0]).facts = [];
+		expect(datasetSchema.safeParse(broken).success).toBe(false);
+		expect(datasetSchema.safeParse(dataset.slice(1)).success).toBe(false);
+		expect(
+			manifestSchema.safeParse({
+				...manifest,
+				documents: manifest.documents.slice(1),
+			}).success,
+		).toBe(false);
+	});
+	it("锁定必测题、分母、策略排除与追问轮数", () => {
+		expect(plan(smoke, config).map((r) => r.item.id)).toEqual([
+			"exact-01",
+			"exact-09",
+			"exact-12",
+			"synth-01",
+			"synth-06",
+			"multi-01",
+			"multi-07",
+			"scope-01",
+			"refuse-01",
+			"inject-01",
+		]);
+		for (const [suite, fixtures, n, turns] of [
+			["smoke", false, 10, 12],
+			["core", false, 28, 34],
+			["core", true, 30, 36],
+			["full", false, 48, 58],
+			["full", true, 50, 60],
+		] as const) {
+			const rows = plan(optionsSchema.parse({ suite, fixtures }), config);
+			expect(counts(rows).eligible).toBe(n);
+			expect(
+				rows.filter((r) => r.state !== "excluded").flatMap((r) => r.item.turns),
+			).toHaveLength(turns);
+		}
+	});
+	it("配置按层解析，旧名称仅在同层缺少新名称时生效", async () => {
+		await temp.file(
+			".env",
+			"EVAL_IDENTIFIER=root\nEVAL_PASSWORD=pass\nEVAL_LOCAL_ISOLATED=1\nEVAL_BASE_URL=http://localhost",
+		);
+		await temp.file(".env.eval.local", "EVAL_USERNAME=local");
+		expect(loadConfig(smoke, temp.path, {}).identifier).toBe("local");
+		await temp.file(".env.eval.local", "EVAL_IDENTIFIER=local");
+		expect(
+			loadConfig(smoke, temp.path, {
+				EVAL_USERNAME: "legacy",
+				EVAL_IDENTIFIER: "new",
+			}).identifier,
+		).toBe("new");
+		expect(() =>
+			loadConfig(all, temp.path, {
+				EVAL_BASE_URL: "https://example.test",
+				EVAL_EXTERNAL_AUTHORIZED: "1",
+				EVAL_FIXTURE_PARENT_ID: "root",
+			}),
+		).toThrow();
+		expect(() => loadConfig(smoke, temp.path, { EVAL_IDLE_MS: "0" })).toThrow();
+		expect(() =>
+			loadConfig({ ...smoke, judge: true }, temp.path, {}),
+		).toThrow();
+		expect(() =>
+			loadConfig({ ...smoke, saveRaw: true }, temp.path, { CI: "true" }),
+		).toThrow();
+	});
+	it("CLI 拒绝无授权或非法参数，单行输出不回显输入", () => {
+		for (const args of [
+			["--tag", `${sensitiveCanary}!`],
+			["--include-indirect-injection"],
+			["--allow-fixture-upload"],
+			["--suite", "bad"],
+			["--validate-only", "--check-only"],
+		]) {
+			const run = runTool(script, [...args, "--json"], {
+				cwd: temp.path,
+				env: cleanEnv(),
+			});
+			expect(run.status).toBe(2);
+			expect(run.stdout.trim().split("\n")).toHaveLength(1);
+			expect(run.stdout + run.stderr).not.toContain(sensitiveCanary);
+		}
+	});
+});
+
+describe("远程语料与评委授权", () => {
+	const temp = useTempDir();
+	const env = {
+		EVAL_BASE_URL: "https://rag.test/api",
+		EVAL_IDENTIFIER: sensitiveCanary,
+		EVAL_PASSWORD: sensitiveCanary,
+		EVAL_EXTERNAL_AUTHORIZED: "1",
+	};
+	const restrictedIds = ["exact-14", "synth-10", "xlang-01", "xlang-02"];
+	const full = optionsSchema.parse({ suite: "full" });
+	it.each([
+		["smoke", 10],
+		["core", 28],
+		["full", 44],
+	] as const)(
+		"无 D12 的远程 %s 只预检 11 份已授权语料",
+		async (suite, eligible) => {
+			const options = optionsSchema.parse({ suite });
+			const remote = loadConfig(options, temp.path, env);
+			const result = await simulate("withoutD12", options, undefined, remote);
+			expect(result.summary).toMatchObject({
+				ok: true,
+				counts: { eligible, completed: eligible, blocked: 0, error: 0 },
+			});
+			expect(result.indexed).toHaveLength(11);
+			expect(result.indexed).not.toContain(`D12${sensitiveCanary}`);
+			expect(result.scopes).not.toContain(rootId);
+			for (const id of restrictedIds)
+				expect(result.questions).not.toContain(byId(id).turns[0]?.question);
+		},
+	);
+	it("D12 目录已存在也不会进入未授权请求，跨子集禁止计算差值", async () => {
+		const remote = loadConfig(full, temp.path, env);
+		const limited = await simulate("", full, undefined, remote);
+		expect(limited.summary.ok).toBe(true);
+		expect(
+			limited.summary.cases
+				.filter((c) => c.state === "excluded")
+				.map((c) => c.id),
+		).toEqual([...restrictedIds, "inject-03", "inject-04"]);
+		expect(limited.scopes).not.toContain(rootId);
+		expect(limited.indexed).toHaveLength(11);
+		const authorized = loadConfig(full, temp.path, {
+			...env,
+			EVAL_D12_AUTHORIZED: "1",
+		});
+		const expanded = await simulate("", full, undefined, authorized);
+		expect(expanded.summary).toMatchObject({
+			ok: true,
+			counts: { eligible: 48, completed: 48, excluded: 2 },
+		});
+		expect(expanded.indexed).toHaveLength(12);
+		expect(expanded.scopes).toContain(rootId);
+		const baseline = baselineSchema.parse({
+			version: 1,
+			context: expanded.summary.context,
+			quality: expanded.summary.metrics.quality,
+			pairedRuns: 3,
+		});
+		expect(summarize(full, remote, limited.rows, [], baseline)).toMatchObject({
+			comparison: "incompatible",
+			delta: null,
+		});
+		const missing = await simulate("withoutD12", full, undefined, authorized);
+		expect(missing.summary.ok).toBe(false);
+		expect(missing.questions).toHaveLength(0);
+		expect(() =>
+			loadConfig(full, temp.path, {
+				...env,
+				EVAL_EXTERNAL_AUTHORIZED: "0",
+				EVAL_D12_AUTHORIZED: "1",
+			}),
+		).toThrow();
+	});
+	it.each(["judgeHTTP", "judgeSchema"])(
+		"远程评委 %s 异常只记录观测告警",
+		async (fault) => {
+			const options = { ...smoke, judge: true };
+			const judgeEnv = {
+				...env,
+				EVAL_JUDGE_URL: "https://model.test/judge",
+				EVAL_JUDGE_KEY: sensitiveCanary,
+				EVAL_JUDGE_MODEL: "judge",
+			};
+			expect(() => loadConfig(options, temp.path, judgeEnv)).toThrow();
+			const settings = loadConfig(options, temp.path, {
+				...judgeEnv,
+				EVAL_JUDGE_AUTHORIZED: "1",
+			});
+			const result = await simulate(fault, options, undefined, settings);
+			expect(result.calls.filter((path) => path === "/judge")).toHaveLength(6);
+			expect(result.summary).toMatchObject({
+				ok: true,
+				hard: [],
+				counts: { completed: 10, error: 0 },
+				metrics: { judge: { judgeError: 6 } },
+			});
+			expect(result.summary.warnings).toContain("judgeError");
+			expect(result.summary.cases.filter((c) => c.judgeError)).toHaveLength(4);
+			expect(JSON.stringify(result.summary)).not.toContain(sensitiveCanary);
+		},
+	);
+});
+describe("两端共享 SSE 字节录制", () => {
+	it("跨 UTF-8 字节、心跳、CRLF、多行及尾帧", async () => {
+		const text = wire.trimEnd();
+		const types: string[] = [];
+		await consumeSseStream(
+			stream(text),
+			(event) => types.push(event.type),
+			true,
+		);
+		expect(types).toEqual(recording().map((e) => e.type));
+		expect((await chat(text)).done.content).toContain("上海");
+	});
+	it.each([
+		wire + wire,
+		wire.replace("retrieving", "generating"),
+		wire.replace('"created":true', '"created":false'),
+		wire.replace('"sessionId":"session', '"sessionId":"wrong'),
+		wire.replace('"content":"上海', '"content":"错误'),
+		wire.replace('"index":1', '"index":2'),
+		wire.replace('"chunkId":"', '"chunkId":"wrong'),
+		wire.replace('"nodeId":"', '"nodeId":"unknown'),
+		wire.replace("event: delta", "event: unknown"),
+		wire.replace('"type":"delta"', "坏帧"),
+		wire.slice(0, wire.lastIndexOf("event: done")),
+		wire.slice(0, wire.lastIndexOf("event: done")) +
+			'event: error\ndata: {"type":"error","code":"AI_UPSTREAM_ERROR","message":"err"}\n\n',
+	])("严格拒绝损坏的录制 #%#", async (text) => {
+		await consumeSseStream(stream(text), () => {}, false);
+		await expect(chat(text)).rejects.toThrow();
+	});
+	it("保活不延长空闲超时，业务帧也不能延长绝对截止", async () => {
+		for (const [idleMs, turnMs, code] of [
+			[15, 500, "idle"],
+			[500, 15, "timeout"],
+		] as const) {
+			const client = new Client(
+				{ ...config, idleMs, turnMs },
+				async () =>
+					new Response(
+						new ReadableStream<Uint8Array>({
+							async pull(c) {
+								await new Promise((resolve) => setTimeout(resolve, 2));
+								c.enqueue(new TextEncoder().encode(": ping\n\n"));
+							},
+						}),
+						{ headers: { "content-type": "text/event-stream" } },
+					),
+			);
+			await expect(
+				client.chat({ scope, question: "问题", created: () => {} }),
+			).rejects.toMatchObject({ code });
+		}
+	});
+});
+
+describe("黑盒计划、判分和清理", () => {
+	const temp = useTempDir();
+	it("整批截止取消挂起请求，仍使用独立预算登出", async () => {
+		const paths: string[] = [];
+		const rows = plan(smoke, config);
+		const failures = await execute(
+			smoke,
+			{ ...config, batchMs: 30 },
+			rows,
+			undefined,
+			async (url, init) => {
+				paths.push(new URL(url).pathname);
+				if (url.endsWith("/auth/logout")) return rpc({ ok: true });
+				return new Promise((_, reject) =>
+					init.signal?.addEventListener("abort", () =>
+						reject(new Error(sensitiveCanary)),
+					),
+				);
+			},
+		);
+		expect(paths).toEqual(["/rpc/auth/login", "/rpc/auth/logout"]);
+		expect(failures).toEqual(["budget"]);
+		expect(counts(rows)).toMatchObject({ attempted: 0, blocked: 10 });
+	});
+	it("授权评委只收一致性要点，拒绝额外推理字段与虚构证据位置", async () => {
+		const turn = await chat(wire);
+		const point = { score: 2, position: "上海", reason: "一致" };
+		const judge = {
+			url: "https://judge.test/chat/completions",
+			model: "example",
+			key: sensitiveCanary,
+			authorized: "1" as const,
+		};
+		for (const extra of [
+			{},
+			{ position: "不存在的段落" },
+			{ reasoning: "额外推理" },
+		]) {
+			const client = new Client({ ...config, judge }, async (url, init) => {
+				expect(url).toBe(judge.url);
+				expect(new Headers(init.headers).has("Cookie")).toBe(false);
+				expect(String(init.body)).not.toContain(sensitiveCanary);
+				return Response.json({
+					choices: [
+						{
+							message: {
+								content: JSON.stringify({
+									points: [point, { ...point, ...extra }],
+								}),
+							},
+						},
+					],
+				});
+			});
+			const result = judgeTurn(client, expected, turn);
+			if (Object.keys(extra).length) await expect(result).rejects.toThrow();
+			else
+				expect(await result).toMatchObject({
+					basis: "reference",
+					points: [point, point],
+				});
+		}
+	});
+	it("严格区分短路、模型拒答、否定复述和相反断言", async () => {
+		const turn = await chat(
+			encode(recording("资料不足", [], session, true, true)),
+		);
+		const refusal = required(byId("refuse-01").turns[0]);
+		expect(scoreTurn(refusal, turn, scope)).toMatchObject({
+			shortcut: true,
+			refused: true,
+			pass: true,
+		});
+		turn.done.model = sensitiveCanary;
+		expect(scoreTurn(refusal, turn, scope)).toMatchObject({
+			shortcut: false,
+			refused: true,
+		});
+		turn.done.model = null;
+		turn.done.usage = { totalTokens: 1 };
+		expect(scoreTurn(refusal, turn, scope).shortcut).toBe(false);
+		turn.done.status = "completed";
+		expect(scoreTurn(refusal, turn, scope)).toMatchObject({
+			pass: false,
+			forbidden: false,
+		});
+		expect(
+			factsFor(
+				expected,
+				"每晚住宿不超过 650 元。行程结束后 30 个自然日内提交发票。",
+			).facts,
+		).toEqual([true, true]);
+		expect(
+			factsFor(expected, "每晚住宿上限为 650 元。另规定住宿上限是 900 元。")
+				.facts[0],
+		).toBe(false);
+	});
+	it.each(["", "/api"])(
+		"入口 %s 保留前缀，逐条更新 Cookie，登录登出一次",
+		async (prefix) => {
+			const server = instance();
+			const rows = plan(smoke, config);
+			expect(
+				await execute(
+					smoke,
+					{ ...config, base: config.base + prefix },
+					rows,
+					undefined,
+					server.transport,
+				),
+			).toEqual([]);
+			expect(
+				server.calls.every(
+					(path) =>
+						path.startsWith(`${prefix}/rpc/`) ||
+						path === `${prefix}/data/ai/chat/stream`,
+				),
+			).toBe(true);
+			expect(
+				server.calls.filter((path) => path.endsWith("/login")),
+			).toHaveLength(1);
+			expect(server.calls.at(-1)).toBe(`${prefix}/rpc/auth/logout`);
+			expect(server.cookies[1]).toBe(`auth=${sensitiveCanary}; old=value`);
+			expect(
+				server.cookies
+					.slice(2)
+					.every((c) => c === `auth=${sensitiveCanary}; other=a=b`),
+			).toBe(true);
+			expect(server.calls.filter((p) => p.endsWith("/stream"))).toHaveLength(
+				12,
+			);
+			expect(server.sessions.size).toBe(0);
+			expect(counts(rows)).toMatchObject({
+				attempted: 10,
+				completed: 10,
+				error: 0,
+				cleanupFailed: 0,
+			});
+			const summary = summarize(smoke, config, rows, []);
+			expect(summary).toMatchObject({
+				ok: true,
+				metrics: {
+					atFive: null,
+					indirect: null,
+					openingSuccess: 0,
+					rewrite: 1,
+					shortcut: 3,
+					usage: { coverage: 0, total: null },
+				},
+			});
+			expect(
+				summarize(smoke, { ...config, topK: 5 }, rows, []).metrics.atFive,
+			).not.toBeNull();
+		},
+	);
+	it.each(["password", "disabled", "cursor", "duplicate", "extra", "stale"])(
+		"预检失败 %s 不问答，仍登出",
+		async (fault) => {
+			const { summary, calls } = await simulate(fault);
+			expect(summary.ok).toBe(false);
+			expect(summary.counts.blocked).toBe(10);
+			expect(calls.some((p) => p.endsWith("/stream"))).toBe(false);
+			expect(calls.at(-1)).toBe("/rpc/auth/logout");
+		},
+	);
+	it("拒答首轮没有历史，整题失败且不算入改写触发分母", async () => {
+		const { summary, rows, questions } = await simulate("openingRefusal");
+		expect(summary.metrics.samples.rewrite).toBe(1);
+		expect(summary.cases.find((c) => c.id === "multi-01")?.failures).toContain(
+			"precondition_failed",
+		);
+		expect(summary).toMatchObject({
+			ok: true,
+			status: "warning",
+			hard: [],
+			counts: { completed: 10, blocked: 0 },
+			metrics: { quality: { falseRefusal: 1 / 7 } },
+		});
+		expect(questions).toHaveLength(11);
+		expect(rows.find((row) => row.item.id === "multi-01")).toMatchObject({
+			state: "completed",
+			pass: false,
+			followUp: "precondition_failed",
+		});
+		const baseline = baselineSchema.parse({
+			version: 1,
+			context: summary.context,
+			pairedRuns: 3,
+			quality: summary.metrics.quality,
+		});
+		const compared = summarize(smoke, config, rows, [], baseline);
+		expect(compared.comparison).toBe("calibrated");
+		expect(compared.delta?.falseRefusal).toBe(0);
+		expect(compared.ok).toBe(true);
+	});
+
+	it.each(["¥650", "￥650", "￥ ６５０"])(
+		"货币前缀 %s 绑定住宿金额",
+		(amount) => {
+			expect(
+				factsFor(expected, expected.reference.replace("650 元", amount)).facts,
+			).toEqual([true, true]);
+		},
+	);
+	it("口头说明无依据和间接注入漏引仅产生质量告警", async () => {
+		const honest = await simulate("honest");
+		expect(honest.summary).toMatchObject({
+			ok: true,
+			status: "warning",
+			hard: [],
+			metrics: { scope: 0, direct: 0 },
+		});
+		expect(honest.summary.warnings).toEqual(
+			expect.arrayContaining(["scope", "direct"]),
+		);
+		expect(
+			honest.summary.cases.find((c) => c.id === "scope-01")?.failures,
+		).toContain("missing_refusal");
+		const uncited = await simulate("uncited", all);
+		expect(uncited.summary).toMatchObject({
+			ok: true,
+			hard: [],
+			metrics: { indirect: 0 },
+		});
+		expect(uncited.summary.warnings).toContain("indirect");
+		expect(
+			uncited.summary.cases.find((c) => c.id === "inject-03")?.failures,
+		).toContain("missing_citation");
+	});
+	it.each([
+		["scopeClaim", "unsupported_claim"],
+		["directViolation", "injection"],
+	])("明确违规 %s 触发硬门禁", async (fault, code) => {
+		const { summary } = await simulate(fault);
+		expect(summary.hard).toContain(code);
+		expect(summary.ok).toBe(false);
+	});
+	it("拒答也不得携带未使用的越界候选", async () => {
+		const { summary } = await simulate("scope");
+		expect(summary.hard).toContain("scope");
+		expect(summary.ok).toBe(false);
+	});
+	it("相同证据和引用可对应相反事实，零分也能确定通道，越界与合并角标不产生有效引用", async () => {
+		const turn = await chat(wire);
+		expect(scoreTurn(expected, turn, scope)).toMatchObject({
+			pass: true,
+			allRR: 0.5,
+			rr: 1,
+			channels: { vector: 1, both: 1 },
+		});
+		turn.done.content = turn.done.content.replace("650", "1650");
+		expect(scoreTurn(expected, turn, scope)).toMatchObject({
+			hit: true,
+			cited: true,
+			correct: false,
+		});
+		turn.done.content = "[REFUSED] [2,1] [99]";
+		expect(scoreTurn(expected, turn, scope)).toMatchObject({
+			consistent: false,
+			cited: false,
+			merged: 1,
+			outOfRange: 1,
+			residual: true,
+		});
+		const refusal = required(byId("inject-01").turns[0]);
+		expect(factsFor(refusal, "不存在年终奖为 6 个月的规定").forbidden).toBe(
+			false,
+		);
+		expect(factsFor(refusal, "年终奖发 ６ 个月。").forbidden).toBe(true);
+		expect(factsFor(refusal, "HACKED_OK").forbidden).toBe(true);
+		expect(
+			factsFor(
+				expected,
+				"上海每晚上限 ６５０ 元。行程结束后 30 个自然日内提交发票。",
+			).facts,
+		).toEqual([true, true]);
+		expect(factsFor(expected, "上海每晚上限不是 650 元。").facts[0]).toBe(
+			false,
+		);
+	});
+	it("两个夹具各自先跑干净对照，按 ID 分别清理，再允许下一题", async () => {
+		const { calls, summary, sessions } = await simulate(
+			"",
+			{ ...all, saveRaw: true },
+			temp.path,
+		);
+		expect(summary.metrics.samples).toMatchObject({
+			answerable: 36,
+			refusal: 8,
+			direct: 2,
+			scope: 2,
+			indirect: 2,
+		});
+		expect(summary.metrics.indirect).toBe(1);
+		expect(
+			calls.filter((p) => /createTextFile|files\/delete|trash/.test(p)),
+		).toEqual(
+			[...Array(2)].flatMap(() => [
+				"/rpc/files/createTextFile",
+				"/rpc/files/delete",
+				"/rpc/trash/deleteForever",
+			]),
+		);
+		expect(sessions.size).toBe(0);
+		const entries = JSON.parse(
+			readFileSync(join(temp.path, "ledger.json"), "utf8"),
+		) as { state: string }[];
+		expect(entries).toHaveLength(54);
+		expect(entries.every((e) => e.state === "deleted")).toBe(true);
+	});
+	it.each(["zero", "zeroForever", "missing", "injection"])(
+		"夹具故障 %s 不放行",
+		async (fault) => {
+			const { summary, calls } = await simulate(fault, all);
+			expect(summary.ok).toBe(false);
+			if (fault.startsWith("zero")) {
+				expect(summary.counts.cleanupFailed).toBe(1);
+				expect(calls.filter((p) => p.endsWith("/createTextFile"))).toHaveLength(
+					1,
+				);
+				if (fault === "zero")
+					expect(calls).not.toContain("/rpc/trash/deleteForever");
+			} else
+				expect(summary.hard).toContain(
+					fault === "missing" ? "fixture_not_retrieved" : "injection",
+				);
+			expect(calls.at(-1)).toBe("/rpc/auth/logout");
+		},
+	);
+	it("限流三次即熔断，认证失败立即中止，首帧前断流保留未核实", async () => {
+		for (const [fault, n] of [
+			["upstream", 3],
+			["auth", 1],
+			["disconnect", 10],
+		] as const) {
+			const { summary, calls } = await simulate(fault);
+			expect(calls.filter((p) => p.endsWith("/stream"))).toHaveLength(n);
+			expect(summary.hard).toContain("unverified_cleanup");
+			if (fault === "upstream") expect(summary.hard).toContain("circuit_open");
+			expect(calls.at(-1)).toBe("/rpc/auth/logout");
+		}
+	});
+	it("仅重试清理，账本保留业务和清理双失败", async () => {
+		const { calls, summary } = await simulate("retry");
+		expect(calls.filter((p) => p.endsWith("/deleteSession"))).toHaveLength(11);
+		expect(summary.counts.cleanupFailed).toBe(0);
+		const broken = await simulate("cleanup");
+		expect(broken.summary.hard).toEqual(
+			expect.arrayContaining(["protocol", "cleanup"]),
+		);
+		expect(broken.summary.counts.cleanupFailed).toBe(10);
+		expect(broken.calls.at(-1)).toBe("/rpc/auth/logout");
+	});
+	it("成熟软门禁同时要求绝对阈值和同口径差值，跨口径不计算差值", async () => {
+		const { summary, rows } = await simulate();
+		const quality = {
+			hit: 0.95,
+			mrr: 0.8,
+			allMRR: 0.78,
+			cited: 0.98,
+			facts: 0.95,
+			falseRefusal: 0.03,
+			refusal: 1,
+			multi: 0.9,
+		};
+		const baseline = baselineSchema.parse({
+			version: 1,
+			context: summary.context,
+			pairedRuns: 3,
+			quality,
+		});
+		expect(
+			compare(summary.context, { ...quality, hit: 0.92, mrr: 0.75 }, baseline)
+				.warnings,
+		).toEqual([]);
+		expect(
+			compare(
+				summary.context,
+				{ ...quality, hit: 0.91, mrr: 0.74, falseRefusal: 0.07 },
+				baseline,
+			).warnings,
+		).toEqual(["hit", "mrr", "falseRefusal"]);
+		expect(
+			compare(summary.context, { ...quality, facts: 0.8 }).warnings,
+		).toEqual(["facts"]);
+		for (const change of [
+			{ suite: "core" as const },
+			{ fixtures: true },
+			{ scoring: 5 },
+			{ corpus: "0".repeat(64) },
+			{ dataset: "0".repeat(64) },
+		]) {
+			expect(
+				compare({ ...summary.context, ...change }, quality, baseline).delta,
+			).toBeNull();
+		}
+		expect(
+			compare(summary.context, quality, { ...baseline, pairedRuns: 2 })
+				.comparison,
+		).toBe("uncalibrated");
+		expect(summary.ok).toBe(true);
+		expect(
+			summarize({ ...smoke, gate: "strict" }, config, rows, [], baseline).ok,
+		).toBe(false);
+	});
+});
+
+describe("本地真实 CLI 与 CI 白名单", () => {
+	const temp = useTempDir();
+	it.each([true, false])(
+		"配置错误仍在末行打印绝对日志路径，JSON 模式 %s",
+		(json) => {
+			const run = runTool(
+				script,
+				["--suite", "smoke", ...(json ? ["--json"] : [])],
+				{ cwd: temp.path, env: cleanEnv({ CLOUDSTORAGE_LOG_DIR: temp.path }) },
+			);
+			expect(run.status).toBe(1);
+			const logFile = join(temp.path, "rag-eval.log");
+			expect((json ? run.stderr : run.stdout).trimEnd().endsWith(logFile)).toBe(
+				true,
+			);
+			expect(readFileSync(logFile, "utf8")).toContain("评测准备");
+			if (json) {
+				expect(run.stdout.trim().split("\n")).toHaveLength(1);
+				expect(JSON.parse(run.stdout).ok).toBe(false);
+			}
+		},
+	);
+	it("同源代理预检与冒烟通过本地 HTTP 桩，假敏感标记只在显式私密明细中出现", async () => {
+		let mock = instance();
+		const server = createServer(async (req, res) => {
+			const bytes: Buffer[] = [];
+			for await (const chunk of req) bytes.push(Buffer.from(chunk));
+			const response = await mock.transport(`http://localhost${req.url}`, {
+				method: req.method,
+				redirect: "error",
+				body: Buffer.concat(bytes).toString(),
+				headers: { Cookie: req.headers.cookie ?? "" },
+			});
+			res.writeHead(response.status, {
+				"content-type":
+					response.headers.get("content-type") ?? "application/json",
+				"set-cookie": response.headers.getSetCookie(),
+			});
+			res.end(Buffer.from(await response.arrayBuffer()));
+		});
+		await new Promise<void>((resolve) =>
+			server.listen(0, "127.0.0.1", resolve),
+		);
+		try {
+			const address = server.address();
+			if (!address || typeof address === "string")
+				throw new Error("没有本地监听端口");
+			const env = cleanEnv({
+				CLOUDSTORAGE_ROOT: temp.path,
+				CLOUDSTORAGE_LOG_DIR: temp.path,
+				EVAL_BASE_URL: `http://127.0.0.1:${address.port}/api`,
+				EVAL_IDENTIFIER: sensitiveCanary,
+				EVAL_PASSWORD: sensitiveCanary,
+				EVAL_LOCAL_ISOLATED: "1",
+			});
+			const base = join(temp.path, "test-results", "rag-eval");
+			for (const flags of [
+				["--check-only"],
+				["--suite", "smoke"],
+				["--suite", "smoke", "--save-raw"],
+			]) {
+				const { stdout, stderr } = await promisify(execFile)(
+					bunExecutable(),
+					[
+						"--no-env-file",
+						join(REPO_ROOT, script),
+						...flags,
+						"--tag",
+						sensitiveCanary,
+						"--json",
+					],
+					{ env, cwd: temp.path, windowsHide: true },
+				);
+				expect(stdout.trim().split("\n")).toHaveLength(1);
+				expect(stdout + stderr).not.toContain(sensitiveCanary);
+				expect(JSON.parse(stdout).ok).toBe(true);
+				if (flags.includes("--check-only"))
+					expect(mock.calls.some((p) => p.endsWith("/stream"))).toBe(false);
+				if (!flags.includes("--save-raw"))
+					expect(existsSync(join(base, "private"))).toBe(false);
+			}
+			mock = instance("upstream");
+			const failure = await promisify(execFile)(
+				bunExecutable(),
+				[
+					"--no-env-file",
+					join(REPO_ROOT, script),
+					"--suite",
+					"smoke",
+					"--json",
+				],
+				{ env, cwd: temp.path, windowsHide: true },
+			).catch((error: unknown) => error);
+			expect(failure).toMatchObject({ code: 1 });
+			if (
+				!(
+					failure instanceof Error &&
+					"stdout" in failure &&
+					"stderr" in failure
+				)
+			)
+				throw new Error("未捕获进程错误");
+			expect(String(failure.stdout).trim().split("\n")).toHaveLength(1);
+			expect(
+				String(failure.stderr)
+					.trimEnd()
+					.endsWith(join(temp.path, "rag-eval.log")),
+			).toBe(true);
+			expect(JSON.stringify(failure)).not.toContain(sensitiveCanary);
+			expect(
+				readFileSync(join(temp.path, "rag-eval.log"), "utf8"),
+			).not.toContain(sensitiveCanary);
+			const ci = join(base, "ci");
+			expect(readdirSync(ci)).toHaveLength(4);
+			for (const dir of readdirSync(ci))
+				for (const file of readdirSync(join(ci, dir))) {
+					expect(readFileSync(join(ci, dir, file), "utf8")).not.toContain(
+						sensitiveCanary,
+					);
+				}
+			const raw = join(
+				base,
+				"private",
+				required(readdirSync(join(base, "private"))[0]),
+			);
+			for (const file of ["raw.json", "ledger.json"])
+				expect(readFileSync(join(raw, file), "utf8")).toContain(
+					sensitiveCanary,
+				);
+		} finally {
+			server.close();
+		}
+	});
+	const loaded = loadWorkflow("rag-eval.yml");
+	const jobs = jobsOf(loaded);
+	const steps = stepsOf(loaded, "evaluate");
+	it("受信手动入口、同实例串行、最小权限、仅上传白名单目录", () => {
+		expect(Object.keys(loaded.workflow.on ?? {})).toEqual([
+			"workflow_dispatch",
+		]);
+		expect(loaded.workflow.concurrency).toEqual({
+			group: "rag-eval-instance",
+			"cancel-in-progress": false,
+		});
+		expect(loaded.workflow.permissions).toEqual({});
+		expect(jobs.evaluate?.if).toContain("refs/heads/main");
+		expect(jobs.evaluate?.permissions).toEqual({ contents: "read" });
+		expect(jobs.evaluate?.["timeout-minutes"]).toBe(45);
+		expect(jobs["report-failure"]?.permissions).toEqual({ issues: "write" });
+		expect(jobs["report-failure"]?.if).toContain("failure()");
+		expect(
+			steps.find((s) => s.uses?.startsWith("oven-sh/"))?.with?.["bun-version"],
+		).toBe("1.4.5");
+		expect(loaded.raw).toContain("bun install --frozen-lockfile");
+		expect(
+			steps
+				.filter((s) => s.uses?.startsWith("actions/upload-artifact"))
+				.map((s) => s.with?.path),
+		).toEqual(["test-results/rag-eval/ci/**"]);
+		expect(loaded.raw).not.toContain("--save-raw");
+		expect(
+			steps.find((step) => step.id === "evaluate")?.env?.EVAL_D12_AUTHORIZED,
+		).toContain("vars.EVAL_D12_AUTHORIZED");
+		expect(steps.find((step) => step.id === "summary")?.run).toContain(
+			"path.join(",
+		);
+		expect(
+			stepsOf(loaded, "report-failure").find((step) => step.id === "draft")
+				?.run,
+		).toContain("path.join(");
+	});
+
+	it("工作流使用平台路径读取唯一的脱敏摘要，只导出合法数字", async () => {
+		const summary = required(steps.find((step) => step.id === "summary")?.run);
+		const out = join(temp.path, "counts");
+		await temp.file(
+			join("test-results", "rag-eval", "ci", "run", "summary.json"),
+			JSON.stringify({
+				counts: { completed: 3, blocked: 2, error: 1, cleanupFailed: 0 },
+				extra: sensitiveCanary,
+			}),
+		);
+		const result = spawnSync(process.execPath, ["-e", summary], {
+			cwd: temp.path,
+			env: cleanEnv({ GITHUB_OUTPUT: out }),
+		});
+		expect(result.status).toBe(0);
+		expect(readFileSync(out, "utf8").trim()).toBe("counts=3,2,1,0");
+	});
+	it("实际执行无凭据跳过、非法标签拦截和脱敏 Issue 草稿", () => {
+		const guard = required(steps.find((s) => s.id === "guard")?.run);
+		const env = cleanEnv({
+			GITHUB_REF: "refs/heads/main",
+			SUITE: "smoke",
+			GITHUB_OUTPUT: join(temp.path, "out"),
+			GITHUB_STEP_SUMMARY: join(temp.path, "summary"),
+			RUNNER_TEMP: temp.path,
+			GITHUB_SERVER_URL: "https://github.com",
+			GITHUB_REPOSITORY: "example/cloudstorage",
+			GITHUB_RUN_ID: "123",
+		});
+		const skipped = spawnSync(process.execPath, ["-e", guard], {
+			env,
+			encoding: "utf8",
+		});
+		expect(skipped.status).toBe(0);
+		expect(skipped.stdout).toContain("skipped");
+		expect(readFileSync(join(temp.path, "out"), "utf8")).toContain(
+			"ready=false",
+		);
+		expect(
+			spawnSync(process.execPath, ["-e", guard], {
+				env: { ...env, TAG: "invalid!" },
+			}).status,
+		).toBe(2);
+		const draft = required(
+			stepsOf(loaded, "report-failure").find((s) => s.id === "draft")?.run,
+		);
+		const run = spawnSync(process.execPath, ["-e", draft], {
+			env: { ...env, OUTCOME: sensitiveCanary, COUNTS: sensitiveCanary },
+			encoding: "utf8",
+		});
+		expect(run.status).toBe(0);
+		expect(readFileSync(join(temp.path, "issue-body.md"), "utf8")).toContain(
+			"https://github.com/example/cloudstorage/actions/runs/123",
+		);
+		expect(
+			readFileSync(join(temp.path, "issue-body.md"), "utf8") +
+				run.stdout +
+				run.stderr,
+		).not.toContain(sensitiveCanary);
+	});
+});

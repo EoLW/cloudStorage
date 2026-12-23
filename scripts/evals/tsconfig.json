@@ -1,0 +1,15 @@
+{
+	"extends": "../../packages/config/tsconfig.base.json",
+	"compilerOptions": {
+		"types": ["node", "bun"],
+		"lib": ["ESNext", "DOM", "DOM.Iterable"],
+		"allowImportingTsExtensions": true,
+		"strict": true,
+		"noEmit": true
+	},
+	"include": [
+		"../eval-rag.ts",
+		"./**/*.ts",
+		"../../tests/tools/rag-eval.test.ts"
+	]
+}

@@ -59,6 +59,19 @@ export const E2E_SCOPE_RULES: readonly E2eScopeRule[] = [
 		scope: "none",
 	},
 	{
+		id: "rag-eval",
+		description: "RAG 评测脚本、题集、工具与机制测试及独立工作流。",
+		patterns: [
+			"scripts/eval-rag.ts",
+			"scripts/evals/**",
+			"tests/tools/rag-eval.test.ts",
+			"apps/server/tests/ai-rag-mechanics.test.ts",
+			".env.eval.example",
+			".github/workflows/rag-eval.yml",
+		],
+		scope: ["11-ai-rag"],
+	},
+	{
 		id: "e2e-infra",
 		description: "E2E 测试基建与配置：改动可能影响全部段落，必须运行全部 E2E。",
 		patterns: [

@@ -423,6 +423,44 @@ describe("映射分支", () => {
 	});
 });
 
+describe("RAG 评测资产范围", () => {
+	it("评测规则排在纯文档之后、通用配置之前", () => {
+		const ids = readScopeMap().rules.map((rule) => rule.id);
+		expect(ids.indexOf("rag-eval")).toBeGreaterThan(ids.indexOf("docs"));
+		expect(ids.indexOf("rag-eval")).toBeLessThan(ids.indexOf("e2e-infra"));
+	});
+	it.each([
+		"scripts/eval-rag.ts",
+		"scripts/evals/client.ts",
+		"scripts/evals/tsconfig.json",
+		"scripts/evals/rag-dataset.json",
+		"scripts/evals/corpus-manifest.json",
+		"scripts/evals/fixtures/injection-tag-escape.txt",
+		"scripts/evals/baselines/.gitkeep",
+		"tests/tools/rag-eval.test.ts",
+		"apps/server/tests/ai-rag-mechanics.test.ts",
+		".env.eval.example",
+		".github/workflows/rag-eval.yml",
+	])("%s 只触发 11-ai-rag", (file) => {
+		const { json } = scopeOf([file]);
+		expect(json.mode).toBe("subset");
+		expect(json.assignments).toEqual([
+			{ file, rule: "rag-eval", segments: ["11-ai-rag"] },
+		]);
+	});
+	it("与文档、共享 AI 模块及未知路径逐步取并集", () => {
+		const paths = ["scripts/evals/runner.ts", "docs/ai-rag.md"];
+		expect(scopeOf(paths).json.segments).toEqual(["11-ai-rag"]);
+		paths.push("packages/api/src/ai/retriever.ts");
+		expect(scopeOf(paths).json.segments).toEqual([
+			"11-ai-rag",
+			"12-mcp-server",
+		]);
+		paths.push("scripts/evals-other/unknown.ts");
+		expect(scopeOf(paths).json.segments).toEqual(SEGMENTS);
+	});
+});
+
 describe("--stdin 输出契约", () => {
 	it("stdout 只有一行 JSON，files 为规范化后的输入路径", () => {
 		const run = runTool(SCRIPT, ["--stdin", "--json"], {
