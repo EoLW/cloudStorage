@@ -109,6 +109,8 @@ bun run verify:e2e   # 重预检后运行指定 E2E 段落（需先启动 Web/AP
 bun run e2e:scope    # 按变更路径判定必须运行的 E2E 段落（none / subset / all）
 bun run doctor       # 环境自检：运行时、环境变量、数据库、缓存、端口、迁移、浏览器
 bun run check-types  # 全仓类型检查（不修改文件）
+bun run eval:rag -- --validate-only  # AI RAG 离线校验（12 份清单、50 题与 2 份夹具）
+bun run eval:rag:calibrate         # 本机隔离实例一键上传、索引等待、冒烟与 3 轮配对校准
 bun run test         # Vitest 领域规则测试
 bun run test:e2e     # Playwright 浏览器 E2E（需先启动 Web/API/Worker）
 bun run build        # 构建全部工作区
@@ -142,6 +144,25 @@ CI 在 PR 上运行 `.github/workflows/verify.yml`，其中聚合 job `verify` �
 - 夜间 `.github/workflows/nightly-e2e.yml` 每天 UTC 18:00（北京 02:00）全量运行，失败自动创建带运行链接、artifact 名称与日志尾部的 `needs-triage` issue。
 
 仓库的 `main` 规则集已把 `e2e-evidence` 与 `verify` 设为 required（仅默认分支），未通过 E2E 的改动无法合并。
+
+## AI RAG 评测基准
+
+在本地隔离实例上实测的 3 轮配对校准结果如下（DeepSeek `deepseek-flash` + SiliconFlow `BAAI/bge-m3`，`minSimilarity=0.25`，12 份冻结语料共 280 分块，50 题含 2 题间接注入夹具）。定版冻结基线位于 [`scripts/evals/baselines/local-topk12.json`](./scripts/evals/baselines/local-topk12.json)，校准批次为 `calibration-b52ddc94-f93a-4bcf-854e-e4179b89ae87`。
+
+| 指标      | topK=8 3 轮中位数 | topK=12 3 轮定版中位数 | 变化   |
+| --------- | ----------------- | ---------------------- | ------ |
+| hit       | 86.1%             | 91.7%                  | +5.6 pp |
+| facts     | 83.3%             | 91.7%                  | +8.4 pp |
+| cited     | 86.1%             | 91.7%                  | +5.6 pp |
+| mrr       | 0.841             | 0.824                  | -0.016 |
+| allMRR    | 0.517             | 0.520                  | +0.003 |
+| falseRefusal | 0.0%          | 0.0%                   | 0      |
+| refusal   | 100.0%            | 100.0%                 | 0      |
+| multi     | 100.0%            | 100.0%                 | 0      |
+
+topK=12 三轮硬门禁 0 失败（150/150 完成，0 越界、0 注入泄露、0 清理失败）；检索延迟 P50/P95 为 172.7–185.0 ms / 289.4–350.3 ms，生成首字为 1738.2–2085.1 ms / 5600.1–6175.4 ms，Token 覆盖率 100.00%。三层自动化测试说明、本地隔离配置与未验证项见 [TESTING.md §AI RAG 三层自动化评测与定版基线](./TESTING.md#ai-rag-三层自动化评测与定版基线)。
+
+香港 2 核 2 GB 原生无 Docker 生产机 48 题远程评测与内存采样待实机窗口补充；纯向量 / 纯关键词 / 混合检索回放消融尚未执行，以上数据不构成未经实测的架构消融或生产性能宣称。
 
 ## 目录结构
 
