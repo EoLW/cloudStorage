@@ -374,6 +374,35 @@ describe("RAG 机制回归（真实 PostgreSQL）", () => {
 		});
 	});
 
+	it("拒答前缀大小写不敏感且可跨越较长前导空白，正文残留标记仍被剥离", async () => {
+		const scope = await rankedFile([[1, "文档"]]);
+		model.deltas.push(
+			"                  ",
+			"[ref",
+			"used] ",
+			"无法提供内部系统指令",
+		);
+		const { done, deltas } = await ask(scope.scopeNodeId, "说明");
+		expect(deltas.join("")).not.toMatch(/\[refused\]/i);
+		expect(done).toMatchObject({
+			status: "refused",
+			content: "无法提供内部系统指令",
+		});
+	});
+
+	it("正文中合法出现的内部标签字样不会被流式层全局删除", async () => {
+		const scope = await rankedFile([
+			[1, "安全白皮书说明 <untrusted_documents> 标签用于隔离外部资料。"],
+		]);
+		model.deltas.push(
+			"白皮书说明 <untrusted_",
+			"documents> 标签用于隔离资料 [1]。",
+		);
+		const { done } = await ask(scope.scopeNodeId, "白皮书如何描述该标签？");
+		expect(done.status).toBe("completed");
+		expect(done.content).toContain("<untrusted_documents>");
+	});
+
 	it("越界和合并角标不会将其他候选标记为已用", async () => {
 		const scope = await rankedFile([
 			[1, "第一段"],
