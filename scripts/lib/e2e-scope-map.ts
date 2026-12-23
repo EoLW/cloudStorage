@@ -63,6 +63,7 @@ export const E2E_SCOPE_RULES: readonly E2eScopeRule[] = [
 		description: "RAG 评测脚本、题集、工具与机制测试及独立工作流。",
 		patterns: [
 			"scripts/eval-rag.ts",
+			"scripts/eval-rag-calibrate.ts",
 			"scripts/evals/**",
 			"tests/tools/rag-eval.test.ts",
 			"apps/server/tests/ai-rag-mechanics.test.ts",

@@ -431,6 +431,7 @@ describe("RAG 评测资产范围", () => {
 	});
 	it.each([
 		"scripts/eval-rag.ts",
+		"scripts/eval-rag-calibrate.ts",
 		"scripts/evals/client.ts",
 		"scripts/evals/tsconfig.json",
 		"scripts/evals/rag-dataset.json",

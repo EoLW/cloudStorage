@@ -1,11 +1,24 @@
 import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import {
+	existsSync,
+	readdirSync,
+	readFileSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { consumeSseStream } from "../../apps/web/src/lib/ai-chat-sse";
+import {
+	calibrationOptions,
+	prepareCorpus,
+	runRounds,
+	saveCalibration,
+	spread,
+} from "../../scripts/evals/calibrate";
 import {
 	Client,
 	type Scope,
@@ -387,7 +400,7 @@ async function simulate(
 ) {
 	const server = instance(fault);
 	const rows = plan(options, settings);
-	const failures = await execute(
+	const { failures } = await execute(
 		options,
 		settings,
 		rows,
@@ -687,7 +700,7 @@ describe("黑盒计划、判分和清理", () => {
 	it("整批截止取消挂起请求，仍使用独立预算登出", async () => {
 		const paths: string[] = [];
 		const rows = plan(smoke, config);
-		const failures = await execute(
+		const { failures } = await execute(
 			smoke,
 			{ ...config, batchMs: 30 },
 			rows,
@@ -792,7 +805,7 @@ describe("黑盒计划、判分和清理", () => {
 					undefined,
 					server.transport,
 				),
-			).toEqual([]);
+			).toEqual({ failures: [], corpusRootId: rootId });
 			expect(
 				server.calls.every(
 					(path) =>
@@ -1113,33 +1126,14 @@ describe("本地真实 CLI 与 CI 白名单", () => {
 	);
 	it("同源代理预检与冒烟通过本地 HTTP 桩，假敏感标记只在显式私密明细中出现", async () => {
 		let mock = instance();
-		const server = createServer(async (req, res) => {
-			const bytes: Buffer[] = [];
-			for await (const chunk of req) bytes.push(Buffer.from(chunk));
-			const response = await mock.transport(`http://localhost${req.url}`, {
-				method: req.method,
-				redirect: "error",
-				body: Buffer.concat(bytes).toString(),
-				headers: { Cookie: req.headers.cookie ?? "" },
-			});
-			res.writeHead(response.status, {
-				"content-type":
-					response.headers.get("content-type") ?? "application/json",
-				"set-cookie": response.headers.getSetCookie(),
-			});
-			res.end(Buffer.from(await response.arrayBuffer()));
-		});
-		await new Promise<void>((resolve) =>
-			server.listen(0, "127.0.0.1", resolve),
+		const { server, url } = await listenLocal((url, init) =>
+			mock.transport(url, init),
 		);
 		try {
-			const address = server.address();
-			if (!address || typeof address === "string")
-				throw new Error("没有本地监听端口");
 			const env = cleanEnv({
 				CLOUDSTORAGE_ROOT: temp.path,
 				CLOUDSTORAGE_LOG_DIR: temp.path,
-				EVAL_BASE_URL: `http://127.0.0.1:${address.port}/api`,
+				EVAL_BASE_URL: url,
 				EVAL_IDENTIFIER: sensitiveCanary,
 				EVAL_PASSWORD: sensitiveCanary,
 				EVAL_LOCAL_ISOLATED: "1",
@@ -1321,4 +1315,578 @@ describe("本地真实 CLI 与 CI 白名单", () => {
 				run.stderr,
 		).not.toContain(sensitiveCanary);
 	});
+});
+
+const calibrationScript = "scripts/eval-rag-calibrate.ts";
+const healthy = {
+	status: "ok",
+	database: true,
+	redis: true,
+	queue: true,
+	storage: true,
+};
+const digest = (bytes: Uint8Array) =>
+	createHash("sha256").update(bytes).digest("hex");
+
+async function listenLocal(transport: Transport) {
+	const server = createServer(async (req, res) => {
+		const bytes: Buffer[] = [];
+		for await (const chunk of req) bytes.push(Buffer.from(chunk));
+		const body = Buffer.concat(bytes);
+		const headers = new Headers();
+		for (const [key, value] of Object.entries(req.headers))
+			if (typeof value === "string") headers.set(key, value);
+		try {
+			const response = await transport(`http://localhost${req.url}`, {
+				method: req.method,
+				redirect: "error",
+				body:
+					headers.get("content-type") === "application/octet-stream"
+						? body
+						: body.toString(),
+				headers,
+			});
+			res.writeHead(response.status, {
+				"content-type":
+					response.headers.get("content-type") ?? "application/json",
+				"set-cookie": response.headers.getSetCookie(),
+			});
+			res.end(Buffer.from(await response.arrayBuffer()));
+		} catch {
+			res.writeHead(500);
+			res.end(sensitiveCanary);
+		}
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const address = server.address();
+	if (!address || typeof address === "string")
+		throw new Error("没有本地监听端口");
+	return { server, url: `http://127.0.0.1:${address.port}/api` };
+}
+
+// 仅替换 HTTP 出口。服务端按偏移拼接原始字节，并独立核验每片和整份内容。
+function uploadServer(fault = "") {
+	const original = instance(fault);
+	const paths: string[] = [];
+	const chunks: Buffer[] = [];
+	let created = false;
+	let polls = 0;
+	let parentExists = false;
+	let cancelled: unknown;
+	const uploadId = `upload-${sensitiveCanary}`;
+	const leaseId = `lease-${sensitiveCanary}`;
+	let name = "";
+	let size = 0;
+	const transport: Transport = async (url, init) => {
+		const { pathname, searchParams } = new URL(url);
+		paths.push(pathname);
+		if (pathname.endsWith("/health"))
+			return Response.json({ ...healthy, queue: fault !== "unhealthy" });
+		const headers = new Headers(init.headers);
+		if (pathname.includes("/data/uploads/")) {
+			const part = Buffer.from(init.body as Uint8Array);
+			const valid =
+				headers.get("cookie")?.includes(sensitiveCanary) &&
+				headers.get("x-upload-lease") === leaseId &&
+				Number(headers.get("content-length")) === part.length &&
+				headers.get("x-chunk-checksum") === digest(part) &&
+				Number(searchParams.get("offset")) === Buffer.concat(chunks).length;
+			if (!valid || fault === "chunk")
+				return new Response(null, { status: 400 });
+			chunks.push(part);
+			const uploadedBytes = Buffer.concat(chunks).length;
+			return Response.json({
+				uploadedBytes,
+				completed: uploadedBytes === size,
+			});
+		}
+		const { json } = JSON.parse(String(init.body)) as {
+			json: {
+				name: string;
+				parentId: string | null;
+				conflict: string;
+				size: number;
+				id: string;
+				action: string;
+				leaseId: string;
+				nodeId: string;
+			};
+		};
+		if (
+			fault === "empty" &&
+			pathname.endsWith("/files/list") &&
+			json.parentId === null
+		)
+			return rpc({ items: [], total: 0, nextCursor: null });
+		if (
+			pathname.endsWith("/files/list") &&
+			json.parentId === rootId &&
+			!parentExists &&
+			fault !== "extra"
+		) {
+			const items = ["enterprise", "project-docs"].map((id) => ({
+				id,
+				parentId: rootId,
+				name: id,
+				type: "folder",
+				checksum: null,
+				size: 0,
+			}));
+			return rpc({ items, total: items.length, nextCursor: null });
+		}
+		if (pathname.endsWith("/files/createFolder")) {
+			if (
+				fault === "empty" &&
+				json.parentId === null &&
+				json.name === "__rag_eval_corpus"
+			)
+				return rpc({
+					node: {
+						id: rootId,
+						parentId: null,
+						name: json.name,
+						type: "folder",
+						checksum: null,
+						size: 0,
+					},
+				});
+			if (json.parentId !== rootId || json.name !== "bilingual")
+				throw new Error("意外目录");
+			parentExists = true;
+			return rpc({
+				node: {
+					id: "bilingual",
+					parentId: rootId,
+					name: "bilingual",
+					type: "folder",
+					checksum: null,
+					size: 0,
+				},
+			});
+		}
+		if (
+			pathname.endsWith("/files/list") &&
+			json.parentId === "bilingual" &&
+			!created
+		)
+			return rpc({ items: [], total: 0, nextCursor: null });
+		if (pathname.endsWith("/uploads/create")) {
+			if (json.conflict !== "skip" || json.parentId !== "bilingual")
+				throw new Error("不安全的上传参数");
+			name = json.name;
+			size = json.size;
+			return rpc({
+				mode: "local",
+				chunkSize: size > 1000 ? 512 * 1024 : 3,
+				task: { id: uploadId },
+			});
+		}
+		if (pathname.endsWith("/uploads/lease")) {
+			if (json.id !== uploadId || json.action !== "acquire")
+				throw new Error("租约请求不正确");
+			return rpc({ leaseId });
+		}
+		if (pathname.endsWith("/uploads/cancel")) {
+			cancelled = json;
+			return rpc({ ok: true });
+		}
+		if (pathname.endsWith("/uploads/complete")) {
+			if (json.id !== uploadId || json.leaseId !== leaseId)
+				throw new Error("租约不一致");
+			created = true;
+			return rpc({
+				node: {
+					id: `D12${sensitiveCanary}`,
+					type: "file",
+					name,
+					parentId: "bilingual",
+					size,
+					checksum: digest(Buffer.concat(chunks)),
+				},
+			});
+		}
+		if (pathname.endsWith("/ai/indexNode")) {
+			if (Object.keys(json).length !== 1) throw new Error("不允许强制重建");
+			return rpc({ nodeId: json.nodeId, status: "pending", enqueued: true });
+		}
+		const response = await original.transport(url, init);
+		if (
+			pathname.endsWith("/files/list") &&
+			json.parentId === "project-docs" &&
+			fault === "hash"
+		) {
+			const page = (await response.json()) as {
+				json: { items: { checksum: string }[] };
+			};
+			required(page.json.items[0]).checksum = "mismatch";
+			return rpc(page.json);
+		}
+		if (
+			pathname.endsWith("/ai/getIndexStatus") &&
+			fault !== "empty" &&
+			++polls === 1
+		) {
+			const data = (await response.json()) as {
+				json: { items: Record<string, { status: string }> };
+			};
+			required(data.json.items[`D12${sensitiveCanary}`]).status =
+				fault === "failed" || fault === "skipped" ? fault : "unindexed";
+			return rpc(data.json);
+		}
+		return response;
+	};
+	return {
+		transport,
+		paths,
+		chunks,
+		original,
+		get cancelled() {
+			return cancelled;
+		},
+	};
+}
+
+describe("本机语料准备与串行校准", () => {
+	const temp = useTempDir();
+	function settings(
+		options: Record<string, unknown> = {},
+		transport?: Transport,
+	) {
+		return {
+			root: temp.path,
+			config: { ...config, fixtureParent: undefined },
+			corpusDir: temp.path,
+			options: calibrationOptions.parse(options),
+			transport,
+			progress: () => {},
+		};
+	}
+	function cliEnv(base: string, overrides: NodeJS.ProcessEnv = {}) {
+		return cleanEnv({
+			CLOUDSTORAGE_LOG_DIR: temp.path,
+			CLOUDSTORAGE_ROOT: temp.path,
+			EVAL_BASE_URL: base,
+			EVAL_LOCAL_ISOLATED: "1",
+			EVAL_IDENTIFIER: sensitiveCanary,
+			EVAL_PASSWORD: sensitiveCanary,
+			EVAL_CORPUS_DIR: temp.path,
+			...overrides,
+		});
+	}
+	it("本机隔离、凭据、参数必须在联网前通过检查，失败日志末行使用绝对路径", () => {
+		for (const [base, env, args, code] of [
+			["https://example.org", { EVAL_EXTERNAL_AUTHORIZED: "1" }, [], 2],
+			["http://localhost", { EVAL_LOCAL_ISOLATED: "0" }, [], 2],
+			["http://localhost", { EVAL_PASSWORD: "" }, [], 2],
+			["http://localhost", { EVAL_CORPUS_DIR: "" }, [], 2],
+			["http://localhost", {}, ["--runs", "0"], 2],
+			["http://localhost", {}, ["--runs", "1.5"], 2],
+			["http://localhost", {}, ["--tag", "bad!"], 2],
+			["http://localhost", {}, ["--dry-run"], 1],
+		] as const) {
+			const result = runTool(calibrationScript, [...args, "--json"], {
+				cwd: temp.path,
+				env: cliEnv(base, env),
+			});
+			expect(result.status, result.stderr).toBe(code);
+			expect(
+				result.stderr
+					.trimEnd()
+					.endsWith(join(temp.path, "rag-eval-calibrate.log")),
+			).toBe(true);
+			expect(result.stdout.trim().split("\n")).toHaveLength(1);
+			expect(JSON.parse(result.stdout).ok).toBe(false);
+			expect(result.stdout + result.stderr).not.toContain(sensitiveCanary);
+		}
+	});
+	it("只读演练报告差集，不创建、触发索引或问答", async () => {
+		const mock = uploadServer();
+		const input = settings({ dryRun: true }, mock.transport);
+		expect(input.options.runs).toBe(3);
+		const result = await prepareCorpus(input);
+		expect(result.counts).toEqual({
+			missing: 1,
+			skippedExisting: 11,
+			uploaded: 0,
+		});
+		expect(
+			mock.paths.every((path) => /\/(login|logout|list|health)$/.test(path)),
+		).toBe(true);
+		expect(mock.paths.at(-1)).toBe("/rpc/auth/logout");
+	});
+	const bytes = Buffer.from([0, 255, 1, 2, 254, 0, 128, 10]);
+	it("空目录从根节点开始创建，语料齐备时直接核验索引", async () => {
+		const empty = uploadServer("empty");
+		const result = await prepareCorpus(
+			settings({}, empty.transport),
+			(await binaryDocs()).slice(-1),
+		);
+		expect(result.rootId).toBe(rootId);
+		expect(empty.paths.filter((p) => p.endsWith("/createFolder"))).toHaveLength(
+			2,
+		);
+		const existing = instance();
+		const transport: Transport = async (url, init) =>
+			url.endsWith("/health")
+				? Response.json(healthy)
+				: existing.transport(url, init);
+		expect((await prepareCorpus(settings({}, transport))).counts).toEqual({
+			skippedExisting: 12,
+			missing: 0,
+			uploaded: 0,
+		});
+		expect(
+			existing.calls.some(
+				(p) => p.includes("create") || p.includes("indexNode"),
+			),
+		).toBe(false);
+	});
+	async function binaryDocs() {
+		const docs = structuredClone(manifest.documents);
+		const doc = required(docs.at(-1));
+		doc.sha256 = digest(bytes);
+		doc.bytes = bytes.length;
+		writeFileSync(await temp.file(doc.relativePath, ""), bytes);
+		return docs;
+	}
+	it("真实回环 HTTP 传递 Cookie 和三片二进制，幂等跳过 11 份，索引仅触发一次", async () => {
+		const mock = uploadServer();
+		const { server, url } = await listenLocal(mock.transport);
+		try {
+			const input = settings();
+			input.config.base = url;
+			const result = await prepareCorpus(input, await binaryDocs());
+			expect(result.counts).toEqual({
+				skippedExisting: 11,
+				uploaded: 1,
+				missing: 1,
+			});
+			expect(Buffer.concat(mock.chunks)).toEqual(bytes);
+			expect(mock.chunks).toHaveLength(3);
+			expect(mock.paths[0]).toBe("/api/health");
+			expect(
+				mock.paths.filter((p) => p.endsWith("/ai/indexNode")),
+			).toHaveLength(1);
+			expect(
+				mock.paths.filter((p) => p.endsWith("/ai/getIndexStatus")),
+			).toHaveLength(2);
+			expect(mock.paths.at(-1)).toBe("/api/rpc/auth/logout");
+			expect(mock.cancelled).toBeUndefined();
+		} finally {
+			server.close();
+		}
+	});
+	it.each(["extra", "hash", "password", "unhealthy"])(
+		"异常 %s 必须在创建任何内容前中止",
+		async (fault) => {
+			const mock = uploadServer(fault);
+			await expect(
+				prepareCorpus(settings({}, mock.transport)),
+			).rejects.toThrow();
+			expect(
+				mock.paths.some((path) => /create|delete|indexNode|stream/.test(path)),
+			).toBe(false);
+			if (fault !== "unhealthy")
+				expect(mock.paths.at(-1)).toBe("/rpc/auth/logout");
+			else expect(mock.paths).toEqual(["/health"]);
+		},
+	);
+	it.each(["chunk", "failed", "skipped"])(
+		"上传或索引异常 %s 带逻辑编号且只取消未完成的任务",
+		async (fault) => {
+			const mock = uploadServer(fault);
+			await expect(
+				prepareCorpus(settings({}, mock.transport), await binaryDocs()),
+			).rejects.toThrow(
+				fault === "chunk" ? "D12 上传失败" : `D12 index_${fault}`,
+			);
+			expect(mock.paths.at(-1)).toBe("/rpc/auth/logout");
+			if (fault === "chunk")
+				expect(mock.cancelled).toEqual({
+					id: `upload-${sensitiveCanary}`,
+					leaseId: `lease-${sensitiveCanary}`,
+				});
+			else expect(mock.cancelled).toBeUndefined();
+		},
+	);
+	it("索引超时后登出，不强制重建也不进入预检", async () => {
+		const mock = uploadServer();
+		const input = settings({}, mock.transport);
+		input.config.indexTimeoutMs = 50;
+		await expect(prepareCorpus(input, await binaryDocs())).rejects.toThrow(
+			"index_timeout",
+		);
+		expect(
+			mock.paths.filter((path) => path.endsWith("/getIndexStatus")),
+		).toHaveLength(1);
+		expect(
+			mock.paths.filter((path) => path.endsWith("/indexNode")),
+		).toHaveLength(1);
+		expect(mock.paths.at(-1)).toBe("/rpc/auth/logout");
+	});
+	it("冒烟硬失败立即止损，不产生全量和基线", async () => {
+		const mock = instance("scope");
+		await expect(
+			runRounds(settings({}, mock.transport), rootId),
+		).rejects.toThrow("smoke");
+		expect(mock.calls.filter((p) => p.endsWith("/login"))).toHaveLength(2);
+		expect(mock.calls.filter((p) => p.endsWith("/logout"))).toHaveLength(2);
+	});
+	it("跳过冒烟时隔离夹具自动使用本次父节点，一轮只生成诊断基线", async () => {
+		const mock = instance();
+		const result = await runRounds(
+			settings({ runs: "1", skipSmoke: true, fixtures: true }, mock.transport),
+			rootId,
+		);
+		expect(result.calibrated).toBe(false);
+		expect(result.baseline.pairedRuns).toBe(1);
+		expect(
+			mock.calls.filter((path) => path.endsWith("/createTextFile")),
+		).toHaveLength(2);
+		expect(mock.calls.filter((path) => path.endsWith("/login"))).toHaveLength(
+			2,
+		);
+	});
+	it("三轮配对生成中位数、范围、逐题翻转率、白名单基线和私密诊断", async () => {
+		expect(spread([3, 1, 5, 2])).toEqual({
+			min: 1,
+			max: 5,
+			median: 2.5,
+			range: 4,
+		});
+		expect(spread([4, 5, 1])).toEqual({ min: 1, max: 5, median: 4, range: 4 });
+		const mock = instance();
+		const phases: string[] = [];
+		let stage = 0;
+		const transport: Transport = async (url, init) => {
+			if (url.endsWith("/login")) stage++;
+			const response = await mock.transport(url, init);
+			if (
+				stage === 4 &&
+				url.endsWith("/stream") &&
+				String(init.body).includes(expected.question)
+			) {
+				return sse((await response.text()).replaceAll("650 元", "900 元"));
+			}
+			return response;
+		};
+		const input = settings(
+			{ writeBaseline: "snapshots/local.json" },
+			transport,
+		);
+		const result = await runRounds(
+			{ ...input, progress: (message) => phases.push(message) },
+			rootId,
+		);
+		expect(stage).toBe(5);
+		expect(phases.filter((x) => x.includes("校准第"))).toHaveLength(3);
+		expect(result.calibrated).toBe(true);
+		expect(result.flaky).toContain("exact-01");
+		const base = join(temp.path, "test-results", "rag-eval");
+		const ci = join(base, "ci");
+		const baseline = readFileSync(
+			join(ci, result.batch, "baseline.json"),
+			"utf8",
+		);
+		expect(readFileSync(join(temp.path, "snapshots/local.json"), "utf8")).toBe(
+			baseline,
+		);
+		expect(baselineSchema.parse(JSON.parse(baseline))).toEqual(result.baseline);
+		expect(result.baseline.pairedRuns).toBe(3);
+		const report = readFileSync(
+			join(ci, result.batch, "calibration-report.md"),
+			"utf8",
+		);
+		expect(report).toContain("| exact-01 | 2 | 100.00% |");
+		expect(report + baseline).not.toContain(sensitiveCanary);
+		expect(report + baseline).not.toContain(expected.reference);
+		const privateFile = join(base, "private", result.batch, "bad-cases.md");
+		expect(readFileSync(privateFile, "utf8")).toContain("缺失要点");
+		if (process.platform !== "win32")
+			expect(statSync(privateFile).mode & 0o777).toBe(0o600);
+		const ids = readdirSync(ci).filter(
+			(dir) =>
+				dir !== result.batch &&
+				JSON.parse(readFileSync(join(ci, dir, "summary.json"), "utf8")).context
+					.suite === "full",
+		);
+		expect(ids).toHaveLength(3);
+		const path = join(ci, required(ids[0]), "summary.json");
+		const data = JSON.parse(readFileSync(path, "utf8"));
+		data.context.scoring++;
+		writeFileSync(path, JSON.stringify(data));
+		expect(() => saveCalibration(temp.path, ids)).toThrow("上下文");
+		data.hard = ["scope"];
+		writeFileSync(path, JSON.stringify(data));
+		expect(() => saveCalibration(temp.path, ids)).toThrow();
+	});
+	// 本机显式提供外部原件时，再通过真实 Bun 子进程验证整条命令链。CI 不依赖第三方文档。
+	const originals = process.env.CLOUDSTORAGE_TEST_RAG_CORPUS;
+	if (originals)
+		it("外部冻结原件通过本机 HTTP 桩完成 CLI 演练、上传、冒烟、三轮全量", async () => {
+			const mock = uploadServer();
+			const { server, url } = await listenLocal(mock.transport);
+			try {
+				const run = async (...args: string[]) =>
+					promisify(execFile)(
+						bunExecutable(),
+						[
+							"--no-env-file",
+							join(REPO_ROOT, calibrationScript),
+							...args,
+							"--json",
+						],
+						{
+							env: cliEnv(url, { EVAL_CORPUS_DIR: originals }),
+							cwd: temp.path,
+							windowsHide: true,
+						},
+					);
+				const dry = await run("--dry-run");
+				expect(JSON.parse(dry.stdout)).toMatchObject({
+					status: "dry-run",
+					counts: { skippedExisting: 11, uploaded: 0 },
+				});
+				expect(mock.chunks).toHaveLength(0);
+				const actual = await run("--with-fixtures");
+				expect(actual.stdout.trim().split("\n")).toHaveLength(1);
+				expect(actual.stdout + actual.stderr).not.toContain(sensitiveCanary);
+				expect(JSON.parse(actual.stdout)).toMatchObject({
+					ok: true,
+					calibrated: true,
+					counts: { uploaded: 1 },
+					baseline: {
+						pairedRuns: 3,
+						context: { suite: "full", fixtures: true },
+					},
+				});
+				expect(digest(Buffer.concat(mock.chunks))).toBe(
+					required(manifest.documents.at(-1)).sha256,
+				);
+				const before = mock.paths.length;
+				const skip = await run(
+					"--skip-upload",
+					"--skip-smoke",
+					"--with-fixtures",
+					"--runs",
+					"1",
+				);
+				expect(JSON.parse(skip.stdout)).toMatchObject({
+					status: "diagnostic",
+					counts: { skippedExisting: 12, uploaded: 0 },
+				});
+				const remaining = mock.paths.slice(before);
+				expect(
+					remaining.filter((path) => path.endsWith("/login")),
+				).toHaveLength(2);
+				expect(remaining.some((path) => path.includes("/uploads/"))).toBe(
+					false,
+				);
+				expect(
+					remaining.filter((path) => path.endsWith("/createTextFile")),
+				).toHaveLength(2);
+			} finally {
+				server.close();
+			}
+		});
 });

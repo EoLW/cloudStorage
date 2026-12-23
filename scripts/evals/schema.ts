@@ -377,13 +377,18 @@ export function readFixture(name: string): string {
 	);
 }
 
+export function readVerifiedDocument(corpusDir: string, doc: CorpusDoc) {
+	const buffer = readFileSync(join(corpusDir, doc.relativePath));
+	if (buffer.length !== doc.bytes || sha256(buffer) !== doc.sha256)
+		throw new Error("语料内容与冻结清单不一致");
+	return buffer;
+}
+
 async function extractCorpus(
 	corpusDir: string,
 	doc: CorpusDoc,
 ): Promise<ExtractedChunk[]> {
-	const buffer = readFileSync(join(corpusDir, doc.relativePath));
-	if (buffer.length !== doc.bytes || sha256(buffer) !== doc.sha256)
-		throw new Error("语料内容与冻结清单不一致");
+	const buffer = readVerifiedDocument(corpusDir, doc);
 	const result = await extractDocument({
 		nodeName: basename(doc.relativePath),
 		buffer,

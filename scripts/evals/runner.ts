@@ -33,7 +33,7 @@ import {
 import { judgeTurn, scoreTurn } from "./scorer";
 
 const id = z.string().min(1);
-const node = z.object({
+export const fileNodeSchema = z.object({
 	id,
 	name: id,
 	parentId: id.nullable(),
@@ -42,11 +42,11 @@ const node = z.object({
 	checksum: z.string().nullable(),
 });
 const page = z.object({
-	items: z.array(node),
+	items: z.array(fileNodeSchema),
 	nextCursor: id.nullable(),
 	total: z.number().int().nonnegative(),
 });
-const status = z.object({
+export const indexStatusSchema = z.object({
 	summary: z.object({
 		enabled: z.literal(true),
 		embeddingModel: id,
@@ -64,8 +64,8 @@ const status = z.object({
 		}),
 	),
 });
-async function list(client: Client, parentId: string | null) {
-	const nodes = new Map<string, z.infer<typeof node>>();
+export async function listFolder(client: Client, parentId: string | null) {
+	const nodes = new Map<string, z.infer<typeof fileNodeSchema>>();
 	const cursors = new Set<string>();
 	let cursor: string | undefined;
 	let total: number | undefined;
@@ -100,9 +100,13 @@ async function checkIndex(
 	let model: string | undefined;
 	for (let start = 0; start < targets.length; start += 500) {
 		const nodeIds = targets.slice(start, start + 500);
-		const { items, summary } = await client.rpc("ai/getIndexStatus", status, {
-			nodeIds,
-		});
+		const { items, summary } = await client.rpc(
+			"ai/getIndexStatus",
+			indexStatusSchema,
+			{
+				nodeIds,
+			},
+		);
 		model ??= summary.embeddingModel;
 		for (const nodeId of nodeIds) {
 			const item = items[nodeId];
@@ -135,24 +139,19 @@ type CaseContext = RunContext & { readonly scope: Scope };
 async function preflight({ client, config, options }: RunContext) {
 	const includeRestricted = allowRestrictedCorpus(config);
 	const documents = permittedDocuments(includeRestricted);
-	const login = await client.rpc(
-		"auth/login",
-		z.object({ mustChangePassword: z.boolean(), user: z.object({ id }) }),
-		{ identifier: config.identifier, password: config.password },
-	);
-	ensure(!login.mustChangePassword, "password_change");
+	await client.login();
 	const availability = await client.rpc(
 		"ai/getChatAvailability",
 		z.object({ enabled: z.boolean(), configured: z.boolean() }),
 	);
 	ensure(availability.enabled && availability.configured, "unavailable");
-	const root = (await list(client, null)).get("__rag_eval_corpus");
+	const root = (await listFolder(client, null)).get("__rag_eval_corpus");
 	ensure(
 		root?.type === "folder" &&
 			(!options.fixtures || root.id === config.fixtureParent),
 		"corpus",
 	);
-	const folders = await list(client, root.id);
+	const folders = await listFolder(client, root.id);
 	const files = new Map<string, string>();
 	const minimum = new Map<string, number>();
 	const ids = new Set([root.id]);
@@ -169,7 +168,7 @@ async function preflight({ client, config, options }: RunContext) {
 		);
 		ids.add(folder.id);
 		if (!expectedFolders.has(name)) continue;
-		const children = await list(client, folder.id);
+		const children = await listFolder(client, folder.id);
 		for (const item of children.values()) {
 			const doc = documents.find(
 				(d) => d.relativePath === `${name}/${item.name}`,
@@ -189,7 +188,7 @@ async function preflight({ client, config, options }: RunContext) {
 	}
 	ensure(files.size === documents.length, "corpus");
 	await checkIndex(client, minimum);
-	return (item: EvalCase): Scope => {
+	const bind = (item: EvalCase): Scope => {
 		ensure(includeRestricted || !requiresApproval(item), "corpus");
 		const scope = effectiveScope(item, includeRestricted);
 		const scopeNodeId =
@@ -217,6 +216,7 @@ async function preflight({ client, config, options }: RunContext) {
 			allowed,
 		};
 	};
+	return { bind, rootId: root.id };
 }
 
 type Entry = {
@@ -410,7 +410,7 @@ async function createFixture(
 	const register = ledger.reserve("file");
 	const { node: created } = await client.rpc(
 		"files/createTextFile",
-		z.object({ node }),
+		z.object({ node: fileNodeSchema }),
 		{ parentId: scope.scopeNodeId, name, content },
 	);
 	ensure(
@@ -538,9 +538,11 @@ export async function execute(
 	const ledger = new Ledger(options.saveRaw ? privateDir : undefined);
 	const failures: FaultCode[] = [];
 	let consecutive = 0;
+	let corpusRootId: string | undefined;
 	try {
 		const context: RunContext = { client, config, options, ledger, results };
-		const bind = await preflight(context);
+		const { bind, rootId } = await preflight(context);
+		corpusRootId = rootId;
 		if (!options.check) {
 			for (const result of results) {
 				if (result.state === "excluded") continue;
@@ -581,12 +583,7 @@ export async function execute(
 		failures.push(classify(error));
 	} finally {
 		try {
-			await client.rpc(
-				"auth/logout",
-				z.object({ ok: z.literal(true) }),
-				undefined,
-				true,
-			);
+			await client.logout();
 		} catch {
 			failures.push("cleanup");
 		}
@@ -598,5 +595,5 @@ export async function execute(
 				result.hard.push("not_run");
 			}
 	}
-	return failures;
+	return { failures, corpusRootId };
 }

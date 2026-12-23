@@ -32,6 +32,7 @@ export const configSchema = z.object({
 	idleMs: timeout.default(120000),
 	batchMs: timeout.default(2100000),
 	cleanupMs: timeout.default(10000),
+	indexTimeoutMs: timeout.default(600000),
 	breaker: z.coerce.number().int().positive().default(3),
 	judge: z
 		.object({
@@ -88,13 +89,12 @@ export const optionsSchema = z
 	);
 export type Options = z.infer<typeof optionsSchema>;
 
-function configLayers(root: string, source: NodeJS.ProcessEnv) {
+export function localEvalEnv(root: string) {
 	const file = join(root, ".env.eval.local");
-	return [
-		readRootEnv(root),
-		existsSync(file) ? parseEnvFile(readFileSync(file, "utf8")) : {},
-		source,
-	];
+	return existsSync(file) ? parseEnvFile(readFileSync(file, "utf8")) : {};
+}
+function configLayers(root: string, source: NodeJS.ProcessEnv) {
+	return [readRootEnv(root), localEvalEnv(root), source];
 }
 export function corpusDirectory(root: string) {
 	return (
@@ -139,6 +139,7 @@ export function loadConfig(
 		idleMs: env.EVAL_IDLE_MS,
 		batchMs: env.EVAL_BATCH_MS,
 		cleanupMs: env.EVAL_CLEANUP_MS,
+		indexTimeoutMs: env.EVAL_INDEX_TIMEOUT_MS,
 		breaker: env.EVAL_BREAKER,
 		judge: options.judge
 			? {

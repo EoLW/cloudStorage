@@ -1,6 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
 	corpusDirectory,
@@ -88,43 +87,23 @@ async function runEvaluation() {
 		reporter.finish({ ok: true, status: "validated", ...validation });
 	}
 	const config = loadConfig(options, root);
-	const { plan, counts, execute } = await import("./evals/runner");
-	const { saveReport } = await import("./evals/report");
-	const { summarize, baselineSchema } = await import("./evals/gate");
+	const { evaluate } = await import("./evals/evaluate");
+	const { baselineSchema } = await import("./evals/gate");
 	const baseline = options.baseline
 		? baselineSchema.parse(
 				JSON.parse(readFileSync(resolve(root, options.baseline), "utf8")),
 			)
 		: undefined;
-	const runId = randomUUID();
-	const base = join(root, "test-results", "rag-eval");
-	const privateDir = options.saveRaw ? join(base, "private", runId) : undefined;
-
-	const results = plan(options, config);
-	const start = `执行计划 ${JSON.stringify(counts(results))}`;
-	reporter.info(start);
-	log.write(`${start}\n`);
-	if (options.check)
-		reporter.info("认证预检会登录、写入审计日志并登出，不调用模型。");
-	const failures = await execute(options, config, results, privateDir);
-	const summary = summarize(options, config, results, failures, baseline);
-	if (privateDir)
-		writeFileSync(
-			join(privateDir, "raw.json"),
-			JSON.stringify({ version: 1, results, failures }, null, 2),
-			{ mode: 0o600 },
-		);
-	saveReport(join(base, "ci", runId), summary);
-	const line =
-		summary.status +
-		" " +
-		JSON.stringify(summary.counts) +
-		" 硬门禁 " +
-		JSON.stringify(summary.hard) +
-		" 软门禁告警 " +
-		JSON.stringify(summary.warnings);
-	log.write(`${line}\n`);
-	reporter.info(line);
+	const { summary } = await evaluate({
+		root,
+		options,
+		config,
+		baseline,
+		progress: (line) => {
+			reporter.info(line);
+			log?.write(`${line}\n`);
+		},
+	});
 	if (!options.check)
 		reporter.info(`质量指标 ${JSON.stringify(summary.metrics.quality)}`);
 	if (!summary.ok) showFailureLog();

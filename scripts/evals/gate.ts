@@ -8,7 +8,7 @@ import { dataset, manifest, permittedDocuments } from "./schema";
 const hash = (value: unknown) =>
 	createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const fingerprint = z.string().regex(/^[a-f0-9]{64}$/);
-const contextSchema = z.strictObject({
+export const contextSchema = z.strictObject({
 	corpus: fingerprint,
 	dataset: fingerprint,
 	scoring: z.number().int().positive(),
@@ -16,7 +16,7 @@ const contextSchema = z.strictObject({
 	fixtures: z.boolean(),
 });
 const rate = z.number().min(0).max(1);
-const qualitySchema = z.strictObject({
+export const qualitySchema = z.strictObject({
 	hit: rate,
 	mrr: rate,
 	allMRR: rate,
@@ -44,7 +44,7 @@ const floors = {
 	refusal: 0.9,
 	multi: 0.85,
 } satisfies Record<Metric, number>;
-const keys = Object.keys(floors) as Metric[];
+export const qualityKeys = Object.keys(floors) as Metric[];
 
 export function compare(
 	context: Baseline["context"],
@@ -57,7 +57,7 @@ export function compare(
 			hash(contextSchema.parse(baseline.context));
 	const delta: Partial<Record<Metric, number>> = {};
 	const warnings: Metric[] = [];
-	for (const key of keys) {
+	for (const key of qualityKeys) {
 		const value = quality[key];
 		if (value === null) continue;
 		const direction = key === "falseRefusal" ? -1 : 1;

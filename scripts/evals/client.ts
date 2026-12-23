@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Config } from "./config";
 import type { FaultCode } from "./reasons";
@@ -322,19 +323,18 @@ export class Client {
 	remaining() {
 		return this.deadline - performance.now();
 	}
-	private async post(path: string, body: unknown, signal: AbortSignal) {
-		const headers = new Headers({ "Content-Type": "application/json" });
+	private async send(path: string, signal: AbortSignal, init: RequestInit) {
+		const headers = new Headers(init.headers);
 		const cookie = [...this.cookies]
 			.filter(([, c]) => c.expires > Date.now())
 			.map(([name, c]) => `${name}=${c.value}`)
 			.join("; ");
 		if (cookie) headers.set("Cookie", cookie);
 		const response = await this.transport(this.config.base + path, {
-			method: "POST",
+			...init,
 			redirect: "error",
 			signal,
 			headers,
-			body: JSON.stringify(body),
 		});
 		signal.throwIfAborted();
 		for (const set of response.headers.getSetCookie()) {
@@ -356,13 +356,91 @@ export class Client {
 		checkHttp(response);
 		return response;
 	}
-	rpc<T>(path: string, schema: z.ZodType<T>, input?: unknown, cleanup = false) {
+	private post(path: string, body: unknown, signal: AbortSignal) {
+		return this.send(path, signal, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(body),
+		});
+	}
+	async login() {
+		const { identifier, password } = this.config;
+		const login = await this.rpc(
+			"auth/login",
+			z.object({ mustChangePassword: z.boolean(), user: z.object({ id }) }),
+			{ identifier, password },
+		);
+		ensure(!login.mustChangePassword, "password_change");
+	}
+	async logout() {
+		await this.rpc(
+			"auth/logout",
+			z.object({ ok: z.literal(true) }),
+			undefined,
+			true,
+		);
+	}
+	async health() {
+		await bounded(
+			Math.min(this.remaining(), this.config.turnMs),
+			"timeout",
+			async (signal) => {
+				const response = await this.send("/health", signal, { method: "GET" });
+				z.object({
+					status: z.literal("ok"),
+					database: z.literal(true),
+					redis: z.literal(true),
+					queue: z.literal(true),
+					storage: z.literal(true),
+				}).parse(await response.json());
+			},
+		);
+	}
+	async uploadChunk(
+		taskId: string,
+		leaseId: string,
+		offset: number,
+		content: Uint8Array<ArrayBuffer>,
+		size: number,
+	) {
+		await bounded(
+			Math.min(this.remaining(), this.config.turnMs),
+			"timeout",
+			async (signal) => {
+				const path = `/data/uploads/${encodeURIComponent(taskId)}/chunks?offset=${offset}`;
+				const response = await this.send(path, signal, {
+					method: "POST",
+					headers: {
+						"content-type": "application/octet-stream",
+						"content-length": String(content.length),
+						"x-chunk-checksum": createHash("sha256")
+							.update(content)
+							.digest("hex"),
+						"x-upload-lease": leaseId,
+					},
+					body: content,
+				});
+				const end = offset + content.byteLength;
+				z.object({
+					uploadedBytes: z.literal(end),
+					completed: z.literal(end === size),
+				}).parse(await response.json());
+			},
+		);
+	}
+	rpc<T>(
+		path: string,
+		schema: z.ZodType<T>,
+		input?: unknown,
+		cleanup = false,
+		timeoutMs = this.config.turnMs,
+	) {
 		const limit = cleanup
 			? this.config.cleanupMs
-			: Math.min(this.remaining(), this.config.turnMs);
+			: Math.min(this.remaining(), timeoutMs);
 		return bounded(
 			limit,
-			cleanup || limit === this.config.turnMs ? "timeout" : "budget",
+			cleanup || limit === timeoutMs ? "timeout" : "budget",
 			async (signal) => {
 				const response = await this.post(
 					`/rpc/${path}`,

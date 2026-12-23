@@ -9,6 +9,7 @@
 	},
 	"include": [
 		"../eval-rag.ts",
+		"../eval-rag-calibrate.ts",
 		"./**/*.ts",
 		"../../tests/tools/rag-eval.test.ts"
 	]

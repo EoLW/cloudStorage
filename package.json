@@ -39,6 +39,7 @@
 		"check-types": "bun run check-types:scripts && turbo run check-types",
 		"check-types:scripts": "tsc -p scripts/evals/tsconfig.json",
 		"eval:rag": "bun --no-env-file scripts/eval-rag.ts",
+		"eval:rag:calibrate": "bun --no-env-file scripts/eval-rag-calibrate.ts",
 		"dev:web": "turbo run dev -F web --",
 		"dev:server": "turbo run dev -F server --",
 		"dev:worker": "turbo run dev:worker -F server --",
