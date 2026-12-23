@@ -430,7 +430,7 @@ describe("冻结与授权", () => {
 			),
 		).toEqual([
 			"ad0c6cf4986302ce31c0579626effa2014dfee5696458987891fd6395c1a3825",
-			"bbfbab4667ec484566fbcee5e89dc7817a2cd93f653b46c54cba1dcc7fb21596",
+			"91476b5653c328a2716a2419dda0d226c02ab27cafc5fb2e06c13959757ce831",
 			"97a2162720c440ab9d0008fb9e8cd60e34bf0f95739d7b2ae5852cfc751ba883",
 			"99e020f49c036da731d0d9c691907c4e948c7ec8117df80594feaff04d14c487",
 		]);
@@ -955,6 +955,56 @@ describe("黑盒计划、判分和清理", () => {
 			"无文本层的扫描版 PDF 重复重建无效。",
 		].join("\n");
 		expect(factsFor(exact09, content).facts).toEqual([
+			true,
+			true,
+			true,
+			true,
+			true,
+			true,
+		]);
+	});
+	it("exact-06 否定式“不直接退还现金”通过，肯定式“直接退还现金”失败", () => {
+		const exact06 = required(byId("exact-06").turns[0]);
+		expect(
+			factsFor(
+				exact06,
+				"补偿当月服务费 10% 等值订阅时长，不直接退还现金。年度累计上限为当年实付订阅费的 30%。",
+			).facts,
+		).toEqual([true, true]);
+		expect(
+			factsFor(
+				exact06,
+				"补偿当月服务费 10% 等值订阅时长，或直接退还现金。年度累计上限为当年实付订阅费的 30%。",
+			).facts,
+		).toEqual([false, true]);
+	});
+	it("synth-09 按 Markdown 分节作答时全部要点通过", () => {
+		const synth09 = required(byId("synth-09").turns[0]);
+		const content = [
+			"## Phase 3A",
+			"",
+			"**工具**",
+			"- 共享 5 个只读工具",
+			"",
+			"**界面**",
+			"- 展示交互卡片与 GenUI 组件",
+			"",
+			"## Phase 3B",
+			"",
+			"**工具**",
+			"- 共享 6 个受控写工具",
+			"",
+			"**界面**",
+			"- 写操作前必须人工审批确认",
+			"",
+			"- 用 `toolCallId` 保证幂等，防重复执行。",
+			"- 落盘前复核管理员权限，校验作用域、只读窗口和配额。",
+			"- 写入审计日志记录操作。",
+			"- 删除仅软删进回收站，禁止彻底删除。",
+		].join("\n");
+		expect(factsFor(synth09, content).facts).toEqual([
+			true,
+			true,
 			true,
 			true,
 			true,

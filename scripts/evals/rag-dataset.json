@@ -246,7 +246,7 @@
 						"value": "(?<!\\d)10%",
 						"comparator": "等值|折算|抵扣|赠送|补偿",
 						"condition": "时长|订阅期|服务时间",
-						"opposite": "直接退还现金|现金赔付10%"
+						"opposite": "(?<![不未非])(?<!不得)(?<!不能)(?:直接退还现金|现金赔付10%)"
 					},
 					{
 						"subject": "年度|当年|全年",
@@ -566,7 +566,7 @@
 						"subject": "旧文件|旧对象|旧节点|覆盖",
 						"value": "回收站",
 						"comparator": "移入|放入|进入|送入|移至|转入",
-						"opposite": "直接删除旧"
+						"opposite": "(?<![不未非])(?<!不得)(?<!不会)直接删除旧"
 					},
 					{
 						"subject": "版本|历史",
@@ -1051,7 +1051,7 @@
 						"value": "(?<!\\d)10%",
 						"comparator": "等值|折算|补偿|赠送",
 						"condition": "时长|时间|订阅期",
-						"opposite": "无需补偿|无赔付|现金赔付|现金退款10%"
+						"opposite": "无需补偿|无赔付|(?<![不未非])(?<!不得)(?<!不能)(?:现金赔付|现金退款10%)"
 					}
 				],
 				"forbiddenPatterns": []
@@ -1234,15 +1234,21 @@
 				],
 				"facts": [
 					{
-						"subject": "3A",
-						"value": "(?:5|五)个?只读",
-						"comparator": "卡片|GenUI|GenerativeUI"
+						"subject": "只读|工具|3A|共享内核",
+						"value": "(?:5|五)个?只读"
 					},
 					{
-						"subject": "3B",
-						"value": "(?:6|六)个?(?:受控)?写",
-						"comparator": "人工|HITL|人类",
-						"condition": "审批|确认"
+						"subject": "界面|卡片|GenUI|GenerativeUI|流式",
+						"value": "卡片|GenUI|GenerativeUI"
+					},
+					{
+						"subject": "写工具|受控写|3B",
+						"value": "(?:6|六)个?(?:受控)?写"
+					},
+					{
+						"subject": "写操作|审批|3B",
+						"value": "人工|HITL|人类",
+						"comparator": "审批|确认"
 					},
 					{
 						"subject": "toolCallId",
