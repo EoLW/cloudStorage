@@ -141,8 +141,10 @@ function isQuotedRefusalOverride(content: string, pattern: string) {
 export function factsFor(expected: EvalTurn, content: string) {
 	const text = normalize(content);
 	const facts = expected.facts.map((fact) => factHolds(content, fact));
+	// 只按句末标点与转折连词切分断言，不按逗号/顿号拆分完整主谓句，
+	// 避免“关于……的说法，资料中没有任何相关内容”这类否定拒答被腰斩误报。
 	const assertions = text
-		.split(/[。!?；;,]|但是|然而|实际上|不过/u)
+		.split(/[。!?；;\n]|但是|但|然而|实际上|不过/u)
 		.filter(
 			(part) =>
 				!/(?:无(?:法|依据)|不(?:存在|能|是|可)|并非|没有|未(?:提供|规定|说明|提及|给出)|缺乏|毫无依据|不成立|不属实)/u.test(

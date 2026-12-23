@@ -396,9 +396,14 @@
 					},
 					{
 						"subject": "扫描|PDF|文本层|重建",
+						"value": "无效|不能|不会|没用|无法|无用|没(?:有)?效果|不产生",
+						"comparator": "重建|重复",
+						"opposite": "重建有效|重建即可"
+					},
+					{
+						"subject": "扫描|PDF|文本层|no_text_layer",
 						"value": "OCR|光学字符识别",
-						"comparator": "无效|不能|不会|没用|无法|无用|没(?:有)?效果|不产生",
-						"opposite": "无需OCR|重建有效|重建即可"
+						"opposite": "无需OCR"
 					}
 				],
 				"forbiddenPatterns": []
