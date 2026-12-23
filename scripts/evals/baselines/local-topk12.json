@@ -1,0 +1,21 @@
+{
+	"version": 1,
+	"context": {
+		"corpus": "ad0c6cf4986302ce31c0579626effa2014dfee5696458987891fd6395c1a3825",
+		"dataset": "91476b5653c328a2716a2419dda0d226c02ab27cafc5fb2e06c13959757ce831",
+		"scoring": 3,
+		"suite": "full",
+		"fixtures": true
+	},
+	"pairedRuns": 3,
+	"quality": {
+		"hit": 0.9166666666666666,
+		"mrr": 0.8243386243386243,
+		"allMRR": 0.5203944203944205,
+		"cited": 0.9166666666666666,
+		"facts": 0.9166666666666666,
+		"falseRefusal": 0,
+		"refusal": 1,
+		"multi": 1
+	}
+}

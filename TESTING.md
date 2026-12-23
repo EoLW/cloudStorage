@@ -82,18 +82,100 @@ Playwright 由 `scripts/run-playwright.ts` 在启动子进程前设置 `TMP` / `
 | `bun run e2e:scope`                                           | 按变更路径判定必须运行的 E2E 段落，输出 `none` / `subset` / `all`                                                         | 默认与 `origin/main`（不存在时 `main`）的 merge-base 比较；也可用 `--stdin` |
 | `bun run smoke`                                               | 功能冒烟：先打印前置条件，再运行 `apps/server/tests/feature-smoke.ts`                                                     | API 已启动；会写入并删除测试数据                                            |
 | `bun run smoke:live`                                          | 实机冒烟：先打印前置条件，再运行 `apps/server/tests/live-smoke.ts`                                                        | API 已启动；首次登录改密时会修改创始人密码                                  |
+| `bun run eval:rag -- --validate-only \| --check-only \| --suite smoke\|core\|full \| --gate strict --baseline <文件>` | AI RAG 评测入口：离线校验（`--validate-only`）、认证预检（`--check-only`）、冒烟/全量评测与严格门禁（`--gate strict --baseline`） | 离线校验无需服务与凭据；预检与评测需已启动目标实例并在 `.env.eval.local` 配置；仅限授权或隔离实例 |
+| `bun run eval:rag:calibrate`                                  | 本机隔离一键上传/索引等待/冒烟/3 轮配对校准与基线生成（`--dry-run` 只读检查，`--write-baseline <文件>` 额外保存基线）        | 仅回环隔离实例，`.env.eval.local` 配置 `EVAL_LOCAL_ISOLATED=1`、`EVAL_CORPUS_DIR` 与登录凭据；禁止对个人/生产库写入 |
 | `bun run test`                                                | Vitest 领域规则与工具测试（`apps/*/tests`、`tests/tools`）                                                                | 本地默认自动准备 PostgreSQL 隔离库；不需要 Redis                                    |
 | `bun run test:worker-dist` | 在真实 Node.js 子进程中验证 Worker 构建产物处理 PDF 与 DOCX | 先执行 `bun run build`，数据库选择与单测相同 |
 | `bun run test:e2e`                                            | Playwright 浏览器 E2E，入口 `scripts/run-playwright.ts`（日志落盘、退出码透传）                                           | 测试栈已启动；会重置测试数据库中的文件空间与创始人密码                      |
 | `bun run lint`                                                | Biome 只读检查，不修改文件；CI 使用                                                                                       | 无                                                                          |
 | `bun run lint:fix`                                            | Biome 格式化与安全修复，**会直接写入文件**                                                                                | 无                                                                          |
 | `bun run check`                                               | 兼容旧用法的别名，等同 `lint:fix`，**会写入文件**                                                                         | 无                                                                          |
+| `bun run check-types:scripts`                                 | 评测脚本专用 TypeScript 类型检查（`scripts/evals/tsconfig.json`）                                                          | 无                                                                          |
 | `bun run docs:links`                                          | 文档相对链接检查；已接入 `verify` 的最后一步                                                                              | 在 git 仓库内运行                                                           |
 | `bun run worktree:bootstrap -- --path <目录> --branch <分支>` | 从 `integration/dev-environment-hardening`（可用 `--base` 覆盖）创建独立工作树、复制根 `.env`、安装依赖并执行类型检查自检 | 仓库根有 `.env`；目标路径与分支都不存在；只引导不清理                       |
 | `bun run tracker:check`                                       | **工单检查器**：检查 `.scratch/*/spec.md` 与 `.scratch/*/issues/*.md` 的状态、阻塞与验收勾选                              | `.scratch/` 存在；`--dir <feature>` 只看一个功能目录                        |
 
 其他常用命令：`bun run check-types`（全仓类型检查）、`bun run build`（构建受影响工作区）、
 `bun run db:migrate`（应用迁移）、`bun run prepare`（安装提交钩子）。
+
+## AI RAG 三层自动化评测与定版基线
+
+AI RAG 评测按确定性、离线契约与真实模型三层组织，明确日常验证与联网评测各自的边界：
+
+| 层级 | 入口与位置 | 验证内容与运行方式 |
+| --- | --- | --- |
+| L1 确定性机制回归 | `apps/server/tests/ai-rag-mechanics.test.ts` | 基于真实 PostgreSQL（`pgvector` + `pg_trgm`）验证两级门控混合检索的排序不变量、检索作用域与回收站隔离、提示词闭合标签转义与流式拒答协议；已随 `bun run verify` 的 Vitest 单测运行，不依赖外网模型。 |
+| L2 离线契约与单测 | `tests/tools/rag-eval.test.ts` 与 `bun run eval:rag -- --validate-only` | 不调用模型或数据库；单测覆盖评测客户端、判分、门禁、脱敏与校准契约，离线校验核对 12 份清单、50 题与 2 份单块夹具（传 `--corpus-dir` 时逐份核验原文哈希、分块与定位）。 |
+| L3 真实模型端到端校准与受控工作流 | `scripts/eval-rag.ts`、`scripts/eval-rag-calibrate.ts`、`.github/workflows/rag-eval.yml` | 在隔离实例上执行认证预检、冒烟、全量（50 题，含 2 题间接注入夹具）与 3 轮配对校准；受控工作流仅在 `main` 手动触发，缺少凭据或外发授权时显式跳过，只上传脱敏产物，不提供定时回归。 |
+
+### 本地隔离配置
+
+复制 `.env.eval.example` 为 `.env.eval.local`（已被 `.env*.local` 忽略，不入库），仅用于回环隔离实例，账号须已完成首次改密。**严禁对个人或生产数据库开启夹具或写入语料。**
+
+```bash
+cp .env.eval.example .env.eval.local
+bun run eval:rag -- --validate-only
+bun run eval:rag -- --check-only
+bun run eval:rag -- --suite smoke
+bun run eval:rag:calibrate -- --dry-run
+```
+
+- 直连填根地址（如 `http://127.0.0.1:3000`），同源代理在末尾加 `/api`；远程地址只支持 HTTPS。
+- `EVAL_CORPUS_DIR` 指向外部冻结语料包根目录，原文不入库；校准脚本会离线核验原件哈希、12 份语料共 280 个分块及定位。
+- `EVAL_LOCAL_ISOLATED=1` 只在本机隔离实例确认后设置。本地间接注入夹具还需固定 `EVAL_FIXTURE_PARENT_ID` 并同时传 `--include-indirect-injection --allow-fixture-upload`（`eval:rag:calibrate -- --with-fixtures` 会自动绑定本次定位的父节点）。
+- 常规语料外发需 `EVAL_EXTERNAL_AUTHORIZED=1`；第三方英文 PDF 另行授权（`EVAL_D12_AUTHORIZED=1`），未授权时远程 `full` 执行 44 题，授权后执行 48 题；本地隔离启用夹具时 `full` 执行 50 题。
+- `--validate-only` 完全离线；`--check-only` 会登录、写入审计日志并登出，但不调用模型。
+
+与定版基线同口径运行全量并启用严格门禁（需先在 `.env.eval.local` 固定夹具父节点并确认隔离实例）：
+
+```bash
+bun run eval:rag -- --suite full --include-indirect-injection --allow-fixture-upload --gate strict --baseline scripts/evals/baselines/local-topk12.json
+bun run eval:rag:calibrate -- --with-fixtures --runs 3 --write-baseline <新基线路径>
+```
+
+`--write-baseline` 拒绝覆盖已存在的文件；定版基线冻结后请使用新路径保留原结果。
+
+### 定版冻结基线
+
+冻结基线位于 `scripts/evals/baselines/local-topk12.json`，配置为 DeepSeek `deepseek-flash` + SiliconFlow `BAAI/bge-m3`，`topK=12`、`minSimilarity=0.25`、12 份冻结语料共 280 分块、50 题（含 2 题间接注入夹具），来自 3 轮配对校准批次 `calibration-b52ddc94-f93a-4bcf-854e-e4179b89ae87`。
+
+- 3 轮硬门禁 0 失败：150/150 完成，0 越界、0 注入泄露、0 清理失败。
+- 中位数指标：hit 91.7%（极差 2.8%）、mrr 0.824、allMRR 0.520、cited 91.7%、facts 91.7%、falseRefusal 0.0%（三轮全 0）、refusal 100.0%、multi 100.0%。
+- 相比默认 `topK=8` 的 3 轮中位数（hit 86.1%、facts 83.3%），`topK=12` 的 hit 与 facts 分别提升 +5.6 pp / +8.4 pp。
+- 延迟（每轮 P50 / P95 范围）：检索 172.7–185.0 ms / 289.4–350.3 ms；生成首字 1738.2–2085.1 ms / 5600.1–6175.4 ms；Token 覆盖率 100.00%（不含向量化、追问改写与评委）。
+
+### 香港 2 核 2 GB 原生无 Docker 生产机 48 题远程评测与 1 秒周期内存采样
+
+在获授权低峰窗口，以普通管理员临时评测账号在专用语料目录执行远程全量 48 题（`prod-hk-2gb`，禁用 2 题间接注入夹具），环境与配置如下：
+
+- **运行环境**：香港 2 核 2 GB 原生无 Docker 宿主机，原生 PostgreSQL + Redis + PM2 三进程（`cloudstorage-web`、`cloudstorage-server`、`cloudstorage-worker`）全程 online，`/health` 返回 200 ok。
+- **配置与语料**：未修改 `/admin/ai` 全局配置（DeepSeek `deepseek-flash` + SiliconFlow `BAAI/bge-m3` 1024 维，`topK=8`、`minSimilarity=0.25`）；临时账号上传 12 份冻结语料（含获授权外发的 D12 英文 PDF，共 280 个分块），测后已删除临时账号与临时凭据。
+- **采样口径**：1 秒周期持续 346 秒，前 60 秒空闲基线 → `--check-only` 与 48 题 `full` 串行执行 → 后 60 秒恢复基线；结果为串行采样峰值，不与并发容量混为一谈。
+
+| 采样阶段 | 三进程常驻内存（RSS） | 整机 MemAvailable |
+| --- | --- | --- |
+| 评测前 60 秒空闲均值 | 三进程合计 435.8 MiB | 1109.3 MiB |
+| 全程峰值 | `cloudstorage-web` 72.5 MiB、`cloudstorage-server` 204.8 MiB、`cloudstorage-worker` 176.2 MiB；同刻三进程合计峰值 453.2 MiB（较空闲均值仅增 +17.4 MiB） | 最小值 1078.3 MiB |
+| 评测后 60 秒恢复均值 | 三进程合计 444.0 MiB | 1098.6 MiB |
+
+远程 48 题运行摘要 ID 为 `c62a36cf-855b-4a97-a7c4-d547c9e7a42b`，耗时约 4 分 31 秒，48/48 完成、0 失败、0 清理失败、硬门禁 `[]` 零触发。质量与延迟结果如下（与本地 `topK=8` 召回水平一致，印证调优至 `topK=12` 的跨环境泛化收益）：
+
+| 指标 | 实测值 |
+| --- | --- |
+| hit / cited | 86.1% / 86.1% |
+| mrr / allMRR | 0.841 / 0.503 |
+| facts / falseRefusal | 91.7% / 8.3% |
+| refusal / multi | 100.0% / 100.0% |
+| 检索延迟 P50 / P95 | 426.8 ms / 886.8 ms |
+| 生成首字延迟 P50 / P95 | 1837.8 ms / 9241.3 ms |
+| 总耗时 P50 / P95 | 3229.3 ms / 11398.5 ms |
+| Token 覆盖率 | 100.00%（58/58 轮） |
+
+### 未验证项与使用边界
+
+以下项目尚未实测，文档不作未经实测的性能或安全夸大宣称：
+
+- 纯向量、纯关键词与两级门控混合检索的离线回放消融尚未执行；当前基线只反映端到端问答与检索观测，不用于宣称架构消融收益。
 
 ## Vitest 隔离库与构建产物验证
 
