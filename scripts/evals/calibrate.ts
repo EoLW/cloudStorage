@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { redact } from "../lib/redact";
 import { Client, classify, ensure, type Transport } from "./client";
 import {
 	type Config,
@@ -15,11 +16,11 @@ import { evaluate } from "./evaluate";
 import {
 	type Baseline,
 	baselineSchema,
-	contextSchema,
 	qualityKeys,
 	qualitySchema,
 } from "./gate";
-import { type Reason, reasonSchema } from "./reasons";
+import { ArtifactError, normalizeRunId, readRun } from "./offline";
+import type { Reason } from "./reasons";
 import { fileNodeSchema, indexStatusSchema, listFolder } from "./runner";
 import {
 	type CorpusDoc,
@@ -29,20 +30,23 @@ import {
 	validateOffline,
 } from "./schema";
 
-export const calibrationOptions = z.strictObject({
-	dryRun: z.boolean().default(false),
-	skipUpload: z.boolean().default(false),
-	skipSmoke: z.boolean().default(false),
-	fixtures: z.boolean().default(false),
-	runs: z
-		.string()
-		.regex(/^[1-9]\d*$/)
-		.default("3")
-		.transform(Number)
-		.refine(Number.isSafeInteger),
-	tag: optionsSchema.shape.tag.unwrap().default("cal"),
-	writeBaseline: z.string().trim().min(1).optional(),
-});
+export const calibrationOptions = z
+	.strictObject({
+		dryRun: z.boolean().default(false),
+		reindexFailed: z.boolean().default(false),
+		skipUpload: z.boolean().default(false),
+		skipSmoke: z.boolean().default(false),
+		fixtures: z.boolean().default(false),
+		runs: z
+			.string()
+			.regex(/^[1-9]\d*$/)
+			.default("3")
+			.transform(Number)
+			.refine(Number.isSafeInteger),
+		tag: optionsSchema.shape.tag.unwrap().default("cal"),
+		writeBaseline: z.string().trim().min(1).optional(),
+	})
+	.refine((o) => !o.reindexFailed || (!o.dryRun && !o.skipUpload));
 type CalibrationOptions = z.infer<typeof calibrationOptions>;
 type CalibrationInput = {
 	root: string;
@@ -221,29 +225,20 @@ const availabilitySchema = z.object({
 	enabled: z.boolean(),
 	configured: z.boolean(),
 });
-function formatIndexError(error: string | null | undefined) {
+function formatIndexError(error: string | null | undefined, config: Config) {
 	if (!error) return "";
-	const redacted = error
-		.replace(/[\r\n\t]+/g, " ")
-		.replace(/\s+/g, " ")
-		.trim()
-		.replace(/\bBearer\s+\S+/gi, "Bearer [REDACTED]")
-		.replace(/\bsk-[A-Za-z0-9_-]+/g, "sk-[REDACTED]")
-		.replace(
-			/\b(api[_-]?key|token|secret|password)\s*[:=]\s*\S+/gi,
-			"$1=[REDACTED]",
-		)
-		.replace(/(https?:\/\/[^\s?#]+)\?[^\s#]*/gi, "$1?[REDACTED]");
-	if (!redacted) return "";
-	const truncated =
-		redacted.length > 200 ? `${redacted.slice(0, 200)}…` : redacted;
-	return `: ${truncated}`;
+	const detail = redact(error, 200, [
+		config.password,
+		config.identifier,
+		config.judge?.key ?? "",
+	]);
+	return detail ? `: ${detail}` : "";
 }
 async function waitForIndexes(
 	client: Client,
 	docs: CorpusDoc[],
 	files: Map<string, string>,
-	config: Config,
+	{ config, options, progress }: CalibrationInput,
 ) {
 	const deadline = performance.now() + config.indexTimeoutMs;
 	const triggered = new Set<string>();
@@ -268,9 +263,22 @@ async function waitForIndexes(
 			ensure(nodeId, "corpus");
 			const item = items[nodeId];
 			ensure(item?.nodeId === nodeId, "index");
+			if (
+				item.status === "failed" &&
+				options.reindexFailed &&
+				!triggered.has(nodeId)
+			) {
+				pending = true;
+				enqueue.push({ nodeId, docId: doc.docId });
+				continue;
+			}
 			if (item.status === "failed" || item.status === "skipped") {
+				if (item.status === "failed" && !options.reindexFailed)
+					progress(
+						"请检查向量化配置与 Worker，修复后可传 --reindex-failed 重试失败索引",
+					);
 				const detail =
-					item.status === "failed" ? formatIndexError(item.error) : "";
+					item.status === "failed" ? formatIndexError(item.error, config) : "";
 				throw new CalibrationError(
 					`${doc.docId} index_${item.status}${detail}`,
 				);
@@ -327,6 +335,7 @@ export async function prepareCorpus(
 	await client.health();
 	try {
 		await client.login();
+		await client.checkRetrieval(progress);
 		const tree = await inspect(client, docs);
 		const skippedExisting = tree.files.size;
 		const missing = docs.filter((doc) => !tree.files.has(doc.docId));
@@ -369,78 +378,33 @@ export async function prepareCorpus(
 		}
 		ensure(new Set(tree.files.values()).size === docs.length, "corpus");
 		progress("等待全部文档索引就绪");
-		await waitForIndexes(client, docs, tree.files, config);
+		await waitForIndexes(client, docs, tree.files, input);
 		return { rootId, counts };
 	} finally {
 		await client.logout();
 	}
 }
 
-const latency = z.object({
-	p50: z.number().nonnegative().nullable(),
-	p95: z.number().nonnegative().nullable(),
-});
-const roundSchema = z.object({
-	version: z.literal(1),
-	ok: z.literal(true),
-	hard: z.array(reasonSchema).length(0),
-	context: contextSchema,
-	metrics: z.object({
-		quality: qualitySchema,
-		timingMs: z.object({
-			retrieval: latency,
-			generationFirst: latency,
-			shortcut: latency,
-		}),
-		usage: z.object({ coverage: z.number().min(0).max(1).nullable() }),
-	}),
-});
-const channelCount = z.number().int().nonnegative();
-const outcomeSchema = z.object({
-	item: z.object({ id }),
-	state: z.enum(["completed", "excluded"]),
-	pass: z.boolean(),
-	qualityIssues: z.array(reasonSchema),
-	hard: z.array(reasonSchema).length(0),
-	cleanup: z.array(reasonSchema).length(0),
-	turns: z.array(
-		z.object({
-			score: z.object({
-				channels: z.object({
-					vector: channelCount,
-					keyword: channelCount,
-					both: channelCount,
-					unknown: channelCount,
-				}),
-				facts: z.array(z.boolean()),
-			}),
-		}),
-	),
-});
-const rawSchema = z.object({
-	version: z.literal(1),
-	failures: z.array(reasonSchema).length(0),
-	results: z.array(outcomeSchema),
-});
-type Round = {
-	summary: z.infer<typeof roundSchema>;
-	outcomes: Map<string, z.infer<typeof outcomeSchema>>;
-};
-function readRound(base: string, runId: string): Round {
-	ensure(/^[a-f0-9-]{36}$/.test(runId));
-	const read = (tier: string, name: string): unknown =>
-		JSON.parse(readFileSync(join(base, tier, runId, name), "utf8"));
-	const summary = roundSchema.parse(read("ci", "summary.json"));
-	const { results } = rawSchema.parse(read("private", "raw.json"));
-	const outcomes = new Map(results.map((row) => [row.item.id, row]));
-	ensure(results.length === dataset.length && outcomes.size === dataset.length);
-	for (const item of dataset) {
-		const result = outcomes.get(item.id);
-		const excluded = item.fixture && !summary.context.fixtures;
-		ensure(result && result.state === (excluded ? "excluded" : "completed"));
-	}
-	return { summary, outcomes };
+function readRound(root: string, runId: string) {
+	const { original, source, results } = readRun(root, runId);
+	if (
+		original.context.suite !== "full" ||
+		results.some((r) => r.state === "excluded" && !r.item.fixture)
+	)
+		throw new CalibrationError("仅支持本机隔离 full 全量轮次");
+	if (
+		!source.ok ||
+		original.hard.length ||
+		!["passed", "warning"].includes(source.status)
+	)
+		throw new CalibrationError("校准轮次硬门禁未通过");
+	const quality = qualitySchema.parse(original.metrics.quality);
+	return {
+		summary: { ...original, metrics: { ...original.metrics, quality } },
+		outcomes: new Map(results.map((row) => [row.item.id, row])),
+	};
 }
+type Round = ReturnType<typeof readRound>;
 
 export function spread(values: number[]) {
 	const sorted = [...values].sort((a, b) => a - b);
@@ -459,14 +423,19 @@ export function spread(values: number[]) {
 
 function aggregateRounds(rounds: Round[]) {
 	const context = rounds[0]?.summary.context;
-	ensure(context?.suite === "full");
+	const config = rounds[0]?.summary.config;
+	ensure(config && context?.suite === "full");
 	for (const { summary } of rounds) {
 		if (
+			summary.config.topK !== config.topK ||
+			summary.config.minSimilarity !== config.minSimilarity ||
 			!summary.ok ||
 			summary.hard.length ||
 			JSON.stringify(summary.context) !== JSON.stringify(context)
 		)
-			throw new CalibrationError("校准轮次硬门禁未通过或上下文不一致");
+			throw new CalibrationError(
+				"校准轮次硬门禁未通过或上下文、声明检索参数不一致",
+			);
 	}
 	const metrics = qualityKeys.map((key) => {
 		const values = rounds.map((r) => r.summary.metrics.quality[key]);
@@ -505,6 +474,7 @@ function aggregateRounds(rounds: Round[]) {
 	const flaky = cases.filter((c) => c.flaky).map((c) => c.id);
 	return {
 		baseline,
+		declared: { topK: config.topK, minSimilarity: config.minSimilarity },
 		metrics,
 		cases,
 		flaky,
@@ -520,6 +490,8 @@ function calibrationReport(stats: Aggregate, rounds: Round[]) {
 		v === null ? "N/A" : `${(100 * v).toFixed(2)}%`;
 	const lines = [
 		"# RAG 校准汇总",
+		"",
+		`声明检索参数 topK=${stats.declared.topK ?? "未知"}，minSimilarity=${stats.declared.minSimilarity ?? "未知"}。未声明项无法验证。`,
 		"",
 		stats.calibrated
 			? "所有轮次通过硬门禁，基线已校准。"
@@ -652,38 +624,52 @@ export function saveCalibration(
 	runIds: string[],
 	writeBaseline?: string,
 ) {
-	const base = join(root, "test-results", "rag-eval");
-	ensure(new Set(runIds).size === runIds.length);
-	const rounds = runIds.map((runId) => readRound(base, runId));
-	const stats = aggregateRounds(rounds);
-	const batch = `calibration-${randomUUID()}`;
-	const ci = join(base, "ci", batch);
-	const privateDir = join(base, "private", batch);
-	mkdirSync(privateDir, { recursive: true, mode: 0o700 });
-	mkdirSync(ci, { recursive: true });
-	writeFileSync(
-		join(privateDir, "bad-cases.md"),
-		privateReport(stats, rounds),
-		{ mode: 0o600 },
-	);
-	writeFileSync(
-		join(ci, "calibration-report.md"),
-		calibrationReport(stats, rounds),
-	);
-	const json = `${JSON.stringify(stats.baseline, null, 2)}\n`;
-	writeFileSync(join(ci, "baseline.json"), json);
-	if (writeBaseline) {
-		const destination = resolve(root, writeBaseline);
-		mkdirSync(dirname(destination), { recursive: true });
-		writeFileSync(destination, json, { flag: "wx" });
+	try {
+		const ids = runIds.map(normalizeRunId);
+		if (!ids.length || new Set(ids).size !== ids.length)
+			throw new CalibrationError("轮次为空或包含重复 UUID");
+		if (writeBaseline && existsSync(resolve(root, writeBaseline)))
+			throw new CalibrationError("额外基线目标已存在，请指定新文件");
+		const base = join(root, "test-results", "rag-eval");
+		const rounds = ids.map((id) => readRound(root, id));
+		const stats = aggregateRounds(rounds);
+		const batch = `calibration-${randomUUID()}`;
+		const ci = join(base, "ci", batch);
+		const privateDir = join(base, "private", batch);
+		mkdirSync(privateDir, { recursive: true, mode: 0o700 });
+		mkdirSync(ci, { recursive: true });
+		writeFileSync(
+			join(privateDir, "bad-cases.md"),
+			privateReport(stats, rounds),
+			{ mode: 0o600 },
+		);
+		writeFileSync(
+			join(ci, "calibration-report.md"),
+			calibrationReport(stats, rounds),
+		);
+		const json = `${JSON.stringify(stats.baseline, null, 2)}\n`;
+		writeFileSync(join(ci, "baseline.json"), json);
+		if (writeBaseline) {
+			const destination = resolve(root, writeBaseline);
+			mkdirSync(dirname(destination), { recursive: true });
+			writeFileSync(destination, json, { flag: "wx" });
+		}
+		return {
+			batch,
+			declared: stats.declared,
+			calibrated: stats.calibrated,
+			flaky: stats.flaky,
+			flakyRate: stats.flakyRate,
+			baseline: stats.baseline,
+		};
+	} catch (err) {
+		if (err instanceof CalibrationError) throw err;
+		throw new CalibrationError(
+			err instanceof ArtifactError
+				? err.message
+				: "校准产物无效或批次写入失败，请核对目录及权限",
+		);
 	}
-	return {
-		batch,
-		calibrated: stats.calibrated,
-		flaky: stats.flaky,
-		flakyRate: stats.flakyRate,
-		baseline: stats.baseline,
-	};
 }
 
 export async function runRounds(input: CalibrationInput, rootId?: string) {

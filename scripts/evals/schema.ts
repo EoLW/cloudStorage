@@ -45,7 +45,7 @@ export const locatorSchema = z.discriminatedUnion("kind", [
 ]);
 
 // PostgreSQL jsonb 可改变键顺序。包含摘录才能区分同页或同段落内的不同分块。
-function locatorDigest(locator: z.infer<typeof locatorSchema>) {
+export function locatorDigest(locator: z.infer<typeof locatorSchema>) {
 	return sha256(JSON.stringify(locator, Object.keys(locator).sort()));
 }
 

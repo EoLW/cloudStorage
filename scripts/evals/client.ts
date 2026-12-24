@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { Config } from "./config";
+import { redact } from "../lib/redact";
+import { type Config, isolatedInstance } from "./config";
 import type { FaultCode } from "./reasons";
 import { locatorSchema } from "./schema";
 
 export type Transport = (url: string, init: RequestInit) => Promise<Response>;
 export class Fault extends Error {
-	constructor(readonly code: FaultCode) {
+	constructor(
+		readonly code: FaultCode,
+		readonly detail?: string,
+	) {
 		super(code);
 	}
 }
@@ -164,7 +168,7 @@ async function readChat(
 	let bound: Turn["session"] | undefined;
 	let initial: Turn["initial"] = [];
 	let terminal: Turn["done"] | undefined;
-	let failure: FaultCode | undefined;
+	let failure: Fault | undefined;
 	const timing: Turn["timing"] = {
 		session: 0,
 		rewrite: null,
@@ -254,18 +258,25 @@ async function readChat(
 				terminal = event;
 				state = "terminal";
 				break;
-			case "error":
+			case "error": {
 				ensure(state !== "start");
-				failure =
+				const code =
 					event.code === "AI_UPSTREAM_RATE_LIMITED"
 						? "rate_limit"
 						: event.code.startsWith("AI_UPSTREAM_")
 							? "upstream"
 							: "stream_error";
+				// 终帧来自不可信上游，只提取状态码与固定类别，绝不转发响应正文。
+				const message = redact(event.message, 500);
+				const status = message.match(
+					/(?:^|HTTP(?:\/[\d.]+)?|状态码?|status(?: code)?)[\s:：=]*([45]\d\d)\b/i,
+				)?.[1];
+				failure = new Fault(code, status ? `HTTP ${status}` : code);
 				state = "terminal";
+			}
 		}
 	}
-	if (failure) throw new Fault(failure);
+	if (failure) throw failure;
 	ensure(terminal && bound, "interrupted");
 	return { question, session: bound, initial, done: terminal, timing };
 }
@@ -311,7 +322,14 @@ function checkHttp(response: Response) {
 	ensure(response.status === 200, "http");
 }
 
+class ConfigForbidden extends Fault {
+	constructor() {
+		super("auth");
+	}
+}
+
 export class Client {
+	private role?: string;
 	private cookies = new Map<string, { value: string; expires: number }>();
 	private readonly deadline: number;
 	constructor(
@@ -353,6 +371,8 @@ export class Client {
 			if (!value || expires <= Date.now()) this.cookies.delete(name);
 			else this.cookies.set(name, { value, expires });
 		}
+		if (path === "/rpc/ai/getConfig" && response.status === 403)
+			throw new ConfigForbidden();
 		checkHttp(response);
 		return response;
 	}
@@ -367,10 +387,63 @@ export class Client {
 		const { identifier, password } = this.config;
 		const login = await this.rpc(
 			"auth/login",
-			z.object({ mustChangePassword: z.boolean(), user: z.object({ id }) }),
+			z.object({
+				mustChangePassword: z.boolean(),
+				user: z.object({ id, role: id.optional() }),
+			}),
 			{ identifier, password },
 		);
 		ensure(!login.mustChangePassword, "password_change");
+		this.role = login.user.role;
+	}
+	private async tryGetAiConfig() {
+		try {
+			return await this.rpc(
+				"ai/getConfig",
+				z.object({
+					retrieval: z.object({
+						topK: z.number().int().positive(),
+						minSimilarity: z.number().min(0).max(1),
+					}),
+				}),
+			);
+		} catch (error) {
+			if (!(error instanceof ConfigForbidden) || this.role !== "admin")
+				throw error;
+			// 停用与强制改密同样返回 403，确认普通受保护接口仍允许本次会话。
+			await this.rpc(
+				"ai/getChatAvailability",
+				z.object({ enabled: z.boolean(), configured: z.boolean() }),
+			);
+			return undefined;
+		}
+	}
+	async checkRetrieval(progress: (message: string) => void) {
+		const { topK, minSimilarity } = this.config;
+		if (
+			!isolatedInstance(this.config) ||
+			(topK === undefined && minSimilarity === undefined)
+		)
+			return;
+		const actual = await this.tryGetAiConfig();
+		if (!actual) {
+			progress("警告：普通管理员无权读取 AI 配置，无法核验声明的检索参数");
+			return;
+		}
+		const drift: string[] = [];
+		if (topK !== undefined && actual.retrieval.topK !== topK)
+			drift.push(`topK 声明 ${topK}，实际 ${actual.retrieval.topK}`);
+		if (
+			minSimilarity !== undefined &&
+			Math.abs(minSimilarity - actual.retrieval.minSimilarity) > 1e-6
+		)
+			drift.push(
+				`minSimilarity 声明 ${minSimilarity}，实际 ${actual.retrieval.minSimilarity}`,
+			);
+		if (drift.length) {
+			progress(`检索配置不一致，已停止评测。${drift.join("、")}`);
+			throw new Fault("config_drift");
+		}
 	}
 	async logout() {
 		await this.rpc(

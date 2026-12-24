@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { allowRestrictedCorpus, type Config, type Options } from "./config";
 import { type FaultCode, reasonSchema } from "./reasons";
-import { type CaseResult, counts, plan } from "./runner";
+import { buildPlan, type CaseResult, counts } from "./runner";
 import { dataset, manifest, permittedDocuments } from "./schema";
 
 const hash = (value: unknown) =>
@@ -196,7 +196,7 @@ function statistics(rows: CaseResult[], topK?: number) {
 	};
 }
 
-function hasRequiredTurns(row: CaseResult) {
+export function hasRequiredTurns(row: CaseResult) {
 	if (row.turns.length === row.item.turns.length) return true;
 	return (
 		row.item.category === "multi" &&
@@ -214,17 +214,54 @@ export function summarize(
 	failures: FaultCode[],
 	baseline?: Baseline,
 ) {
-	const context = contextSchema.parse({
+	const includeRestricted = allowRestrictedCorpus(config);
+	return summarizeResults(
+		{
+			context: evaluationContext(options, includeRestricted),
+			expected: buildPlan(options, includeRestricted),
+			options,
+			config: {
+				topK: config.topK,
+				minSimilarity: config.minSimilarity,
+				tag: options.tag ? hash(options.tag) : null,
+			},
+		},
+		results,
+		failures,
+		baseline,
+	);
+}
+export function evaluationContext(
+	options: Pick<Options, "suite" | "fixtures">,
+	includeRestricted: boolean,
+) {
+	return contextSchema.parse({
 		corpus: hash({
 			...manifest,
-			documents: permittedDocuments(allowRestrictedCorpus(config)),
+			documents: permittedDocuments(includeRestricted),
 		}),
 		dataset: hash(dataset),
 		scoring: 3,
 		suite: options.suite,
 		fixtures: options.fixtures,
 	});
-	const expected = plan(options, config);
+}
+export function summarizeResults(
+	{
+		context,
+		expected,
+		options,
+		config,
+	}: {
+		context: Baseline["context"];
+		expected: CaseResult[];
+		options: Pick<Options, "check" | "gate">;
+		config: Pick<Config, "topK" | "minSimilarity"> & { tag: string | null };
+	},
+	results: CaseResult[],
+	failures: FaultCode[],
+	baseline?: Baseline,
+) {
 	const eligible = results.filter((r) => r.state !== "excluded");
 	const complete =
 		expected.length === results.length &&
@@ -236,7 +273,10 @@ export function summarize(
 					? row.state === "excluded"
 					: options.check
 						? row.state === "pending"
-						: row.state === "completed" && hasRequiredTurns(row))
+						: row.state === "completed" &&
+							row.attempted &&
+							(!row.item.fixture || !!row.control) &&
+							hasRequiredTurns(row))
 			);
 		});
 	const hard = z
@@ -311,7 +351,7 @@ export function summarize(
 					: "declared",
 			topK: config.topK ?? null,
 			minSimilarity: config.minSimilarity ?? null,
-			tag: options.tag ? hash(options.tag) : null,
+			tag: config.tag,
 		},
 		hard,
 		warnings,

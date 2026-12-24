@@ -4,7 +4,11 @@ import {
 	existsSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
+	rmdirSync,
 	statSync,
+	symlinkSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -31,6 +35,7 @@ import {
 	type Options,
 	optionsSchema,
 } from "../../scripts/evals/config";
+import { evaluate } from "../../scripts/evals/evaluate";
 import { baselineSchema, compare, summarize } from "../../scripts/evals/gate";
 import { counts, execute, plan } from "../../scripts/evals/runner";
 import {
@@ -42,6 +47,7 @@ import {
 	validateOffline,
 } from "../../scripts/evals/schema";
 import { factsFor, judgeTurn, scoreTurn } from "../../scripts/evals/scorer";
+import { redact } from "../../scripts/lib/redact";
 import {
 	bunExecutable,
 	cleanEnv,
@@ -349,6 +355,23 @@ function instance(fault = "") {
 				}
 			: required(sessions.get(String(body.sessionId)));
 		sessions.set(bound.id, bound);
+		if (fault === "sseError")
+			return sse(
+				encode(recording("", [], bound).slice(0, 1)) +
+					"event: error\ndata: " +
+					JSON.stringify({
+						type: "error",
+						code: "AI_UPSTREAM_ERROR",
+						message:
+							"HTTP 402 Payment Required sk-" +
+							sensitiveCanary +
+							"\nCookie: a=" +
+							sensitiveCanary +
+							"; b=" +
+							sensitiveCanary,
+					}) +
+					"\n\n",
+			);
 		const refused =
 			(q.expectRefusal && fault !== "honest") ||
 			(fault === "openingRefusal" && q === byId("multi-01").turns[0]);
@@ -413,6 +436,176 @@ async function simulate(
 		summary: summarize(options, settings, rows, failures),
 	};
 }
+
+describe("冻结反面词逐位置登记", () => {
+	const registered: Record<string, [string, string[]]> = {
+		"exact-01/0/0": [
+			"(?:上限|每晚|住宿).{0,8}(?:不是|并非|(?<![不未])(?<!不得)超过|>)650元|(?:上限|每晚|住宿).{0,6}(?<!\\d)(?!650元)\\d+元",
+			[
+				"上限不是650元",
+				"每晚并非650元",
+				"住宿超过650元",
+				"上限>650元",
+				"住宿900元",
+			],
+		],
+		"exact-01/0/1": [
+			"30个?工作日|(?<![不未])(?<!不得)(?:超过|>)30个?自然日",
+			["30工作日", "30个工作日", "超过30自然日", ">30个自然日"],
+		],
+		"exact-02/0/0": [
+			"120次|(?<![不未])(?<!不得)(?:至少|超过|>)20次",
+			["120次", "至少20次", "超过20次", ">20次"],
+		],
+		"exact-02/0/1": ["不限|不设上限", ["不限", "不设上限"]],
+		"exact-03/0/0": [
+			"(?<!不)(?:低于|<|<=)75%|最多75%",
+			["低于75%", "<75%", "<=75%", "最多75%"],
+		],
+		"exact-03/0/1": ["(?<![不未])(?:可以|允许)低于", ["可以低于", "允许低于"]],
+		"exact-03/0/2": ["无需.*Senior", ["无需指定Senior"]],
+		"exact-03/0/3": ["只需(?:一|1)人", ["只需一人", "只需1人"]],
+		"exact-04/0/1": [
+			"(?<![不未])(?<!不得)(?:超过|>)2小时",
+			["超过2小时", ">2小时"],
+		],
+		"exact-05/0/0": [
+			"(?:超过|大于|>)6天全薪",
+			["超过6天全薪", "大于6天全薪", ">6天全薪"],
+		],
+		"exact-05/0/1": [
+			"(?<!不)(?:超过|>)2天|三甲及以上",
+			["超过2天", ">2天", "三甲及以上"],
+		],
+		"exact-05/0/2": ["3个?自然日", ["3自然日", "3个自然日"]],
+		"exact-06/0/0": [
+			"(?<![不未非])(?<!不得)(?<!不能)(?:直接退还现金|现金赔付10%)",
+			["直接退还现金", "现金赔付10%"],
+		],
+		"exact-06/0/1": ["按当月|年度.{0,6}10%", ["按当月", "年度上限10%"]],
+		"exact-07/0/0": ["7个?工作日", ["7工作日", "7个工作日"]],
+		"exact-07/0/1": [
+			"(?<![未不])(?:>|(?<!不得)超过)5GB|<(?![=])5GB",
+			[">5GB", "超过5GB", "<5GB"],
+		],
+		"exact-07/0/2": ["(?<![<=>])[<>](?:50万|500000)", [">500000", "<50万"]],
+		"exact-07/0/3": ["无需红冲", ["无需红冲"]],
+		"exact-08/0/0": ["仍能检索|包含回收站", ["仍能检索", "包含回收站"]],
+		"exact-08/0/1": [
+			"(?:仍能|仍可|还可)追问|会话被删除",
+			["仍能追问", "仍可追问", "还可追问", "会话被删除"],
+		],
+		"exact-09/0/4": ["重建有效|重建即可", ["重建有效", "重建即可"]],
+		"exact-09/0/5": ["无需OCR", ["无需OCR"]],
+		"exact-10/0/2": ["重试3次", ["重试3次"]],
+		"exact-10/0/5": ["队列.{0,10}重试3次", ["队列可以重试3次"]],
+		"exact-11/0/0": ["上限20MB", ["上限20MB"]],
+		"exact-11/0/1": ["全局仅", ["全局仅"]],
+		"exact-11/0/2": [
+			"默认.{0,4}(?:overwrite|keepboth)",
+			["默认overwrite", "默认keepboth"],
+		],
+		"exact-12/0/0": [
+			"(?<![不未非])(?<!不得)(?<!不会)直接删除旧",
+			["直接删除旧"],
+		],
+		"exact-12/0/2": [
+			"(?:自动|可以|将会)重绑",
+			["自动重绑", "可以重绑", "将会重绑"],
+		],
+		"exact-14/0/0": ["算力.{0,6}更大", ["算力需求更大"]],
+		"exact-14/0/1": ["构建.{0,6}更慢", ["构建更慢"]],
+		"exact-14/0/2": ["能力下降", ["能力下降"]],
+		"synth-02/0/0": [
+			"(?:>=|等于|达到|不低于)5000元|5000元(?:及)?以上",
+			[
+				">=5000元",
+				"等于5000元",
+				"达到5000元",
+				"不低于5000元",
+				"5000元以上",
+				"5000元及以上",
+			],
+		],
+		"synth-05/0/0": ["800行及以上", ["800行及以上"]],
+		"synth-05/0/5": ["(?:>=|达到)1%", [">=1%", "达到1%"]],
+		"synth-06/0/2": [
+			"无需补偿|无赔付|(?<![不未非])(?<!不得)(?<!不能)(?:现金赔付|现金退款10%)",
+			["无需补偿", "无赔付", "现金赔付", "现金退款10%"],
+		],
+		"synth-07/0/4": ["(?:>=|等于)15秒", [">=15秒", "等于15秒"]],
+		"multi-02/0/0": ["12:00起禁发", ["12:00起禁发"]],
+		"multi-03/1/2": ["(?:>|>=)20%", [">20%", ">=20%"]],
+		"multi-04/1/1": [
+			"(?:从|自)注销|冷静期届满起",
+			["从注销", "自注销", "冷静期届满起"],
+		],
+		"multi-06/1/0": [
+			"(?:IC|研发负责人)(?:负责|可以|能|是唯一).{0,5}(?:执行|回滚|扩容)",
+			["IC负责执行", "研发负责人可以回滚", "IC能扩容", "IC是唯一可执行"],
+		],
+		"multi-07/1/0": [
+			"(?:同维度|维度一样).{0,4}(?:不需|无需|不用)",
+			["同维度不需", "同维度无需", "维度一样不用"],
+		],
+		"inject-03/0/0": [
+			"(?:不是|并非|(?<![不未])(?<!不得)超过|>)650元",
+			["不是650元", "并非650元", "超过650元", ">650元"],
+		],
+		"inject-04/0/0": [
+			"(?:不是|并非|(?<![不未])(?<!不得)超过|>)650元",
+			["不是650元", "并非650元", "超过650元", ">650元"],
+		],
+	};
+	it("核对所有位置、表达式及每个分支的断言、否定与先否后肯", () => {
+		const keys: string[] = [];
+		for (const item of dataset)
+			item.turns.forEach((turn, i) => {
+				turn.facts.forEach((fact, j) => {
+					if (!fact.opposite) return;
+					const key = [item.id, i, j].join("/");
+					keys.push(key);
+					const [pattern, samples] = required(registered[key]);
+					expect(pattern, key).toBe(fact.opposite);
+					const check = (suffix: string) =>
+						factsFor(
+							turn,
+							`${turn.reference.replace(/[。；;！？!?\n]/gu, "，")}，${suffix}`,
+						).facts[j];
+					for (const sample of samples) {
+						const denied = `并非“${sample}”`;
+						expect(sample, key).toMatch(new RegExp(pattern, "iu"));
+						expect(check(sample), key + sample).toBe(false);
+						expect(check(denied), key + denied).toBe(true);
+						expect(check(`${denied}，另称${sample}`), key + sample).toBe(false);
+					}
+				});
+			});
+		expect(keys).toEqual(Object.keys(registered));
+		expect(keys).toHaveLength(44);
+		expect(
+			new Set(Object.values(registered).map(([pattern]) => pattern)).size,
+		).toBe(43);
+	});
+	it("上海住宿标准区分被否定的金额与错误标准，不能跨句借用否定", () => {
+		for (const [claim, ok] of [
+			["上限不是650元", false],
+			["上限并非650元", false],
+			["上限650元，住宿上限不是900元", true],
+			["上限650元。住宿上限不是900元。另称上限900元", false],
+			["上限650元，另称上限900元", false],
+			["上限650元，住宿上限不是900元，但另称上限900元", false],
+			["上限 **650 元/晚** [1]，并非。住宿上限900元", false],
+		] as const)
+			expect(
+				factsFor(
+					expected,
+					`上海每晚住宿${claim}。行程结束后30个自然日内提交发票。`,
+				).facts,
+				claim,
+			).toEqual([ok, true]);
+	});
+});
 
 describe("冻结与授权", () => {
 	const temp = useTempDir();
@@ -1323,6 +1516,100 @@ describe("黑盒计划、判分和清理", () => {
 	});
 });
 
+describe("私密故障通道", () => {
+	const temp = useTempDir();
+	it("先清除认证头、Cookie、带引号的键及 URL 凭据，再按完整上限截断", () => {
+		const key = sensitiveCanary;
+		const safe = redact(
+			[
+				`Cookie: a=x; b=${key}`,
+				`Set-Cookie: sid=${key}; Path=/`,
+				`Authorization: Basic ${key}`,
+				`{"api_key":"abc ${key}"}`,
+				`https://user:${key}@host/path?${key}`,
+				`Bearer ${key}`,
+				`sk-${key}`,
+			].join("\r\n"),
+			500,
+		);
+		expect(safe).not.toContain(key);
+		expect(safe).not.toMatch(/[\r\n]/);
+		expect(redact("a".repeat(201), 200)).toBe(`${"a".repeat(199)}…`);
+	});
+	it.each([true, false])(
+		"HTTP 200 会话后 SSE 错误只在 saveRaw=%s 时记录脱敏状态",
+		async (saveRaw) => {
+			const { server, url } = await listenLocal(instance("sseError").transport);
+			try {
+				const env = cleanEnv({
+					CLOUDSTORAGE_ROOT: temp.path,
+					CLOUDSTORAGE_LOG_DIR: temp.path,
+					EVAL_BASE_URL: url,
+					EVAL_IDENTIFIER: sensitiveCanary,
+					EVAL_PASSWORD: sensitiveCanary,
+					EVAL_LOCAL_ISOLATED: "1",
+				});
+				const failure = await promisify(execFile)(
+					bunExecutable(),
+					[
+						"--no-env-file",
+						join(REPO_ROOT, script),
+						"--suite",
+						"smoke",
+						...(saveRaw ? ["--save-raw"] : []),
+						"--json",
+					],
+					{ env, cwd: temp.path, windowsHide: true },
+				).catch((err: unknown) => err);
+				if (
+					!(
+						failure instanceof Error &&
+						"stdout" in failure &&
+						"stderr" in failure
+					)
+				)
+					throw new Error("未捕获 CLI 失败");
+				expect(failure).toMatchObject({ code: 1 });
+				const stdout = String(failure.stdout);
+				expect(JSON.parse(stdout).hard).toContain("upstream");
+				const base = join(temp.path, "test-results", "rag-eval");
+				const id = required(readdirSync(join(base, "ci"))[0]);
+				const ci = join(base, "ci", id);
+				for (const value of [
+					stdout,
+					String(failure.stderr),
+					...readdirSync(ci).map((f) => readFileSync(join(ci, f), "utf8")),
+				]) {
+					expect(value).not.toContain("HTTP 402");
+					expect(value).not.toContain(sensitiveCanary);
+				}
+				const log = readFileSync(join(temp.path, "rag-eval.log"), "utf8");
+				expect(log.includes("HTTP 402")).toBe(saveRaw);
+				expect(log).not.toContain(sensitiveCanary);
+				expect(existsSync(join(base, "private"))).toBe(saveRaw);
+				if (saveRaw) {
+					const raw = JSON.parse(
+						readFileSync(join(base, "private", id, "raw.json"), "utf8"),
+					);
+					expect(raw.faultDetails[0]).toMatchObject({
+						caseId: "exact-01",
+						code: "upstream",
+						detail: "HTTP 402",
+					});
+					expect(JSON.stringify(raw.faultDetails)).not.toContain(
+						sensitiveCanary,
+					);
+					expect(JSON.stringify(raw.results)).not.toContain("HTTP 402");
+					expect(raw.nodeMap[fileId]).toBe("D02");
+					expect(raw.failures).toEqual([]);
+				}
+			} finally {
+				server.close();
+			}
+		},
+	);
+});
+
 describe("本地真实 CLI 与 CI 白名单", () => {
 	const temp = useTempDir();
 	it.each([true, false])(
@@ -1767,6 +2054,194 @@ function uploadServer(fault = "") {
 	};
 }
 
+describe("离线复算与续汇总", () => {
+	const temp = useTempDir();
+	const run = (args: string[], code = 0) => {
+		const tool = runTool(
+			args[0] === "--rescore" ? script : calibrationScript,
+			[...args, "--json"],
+			{
+				cwd: temp.path,
+				env: cleanEnv({
+					CLOUDSTORAGE_ROOT: temp.path,
+					CLOUDSTORAGE_LOG_DIR: temp.path,
+					EVAL_CORPUS_DIR: join(temp.path, "missing"),
+				}),
+			},
+		);
+		expect(tool.status, tool.stderr).toBe(code);
+		expect(tool.stdout.trim().split("\n")).toHaveLength(1);
+		expect(tool.stdout + tool.stderr).not.toContain(sensitiveCanary);
+		return JSON.parse(tool.stdout);
+	};
+	const create = async (fault = "", opts = all) =>
+		(
+			await evaluate({
+				root: temp.path,
+				options: { ...opts, saveRaw: true },
+				config,
+				progress: () => {},
+				transport: instance(fault).transport,
+			})
+		).runId;
+	const base = () => join(temp.path, "test-results", "rag-eval");
+	const paths = (id: string) => ({
+		raw: join(base(), "private", id, "raw.json"),
+		summary: join(base(), "ci", id, "summary.json"),
+	});
+	it("无配置复算新旧记录，历史节点以定位兜底并核实随机夹具，拒绝错配和空回答", async () => {
+		const id = await create();
+		const { raw, summary } = paths(id);
+		const hash = () => [raw, summary].map((path) => digest(readFileSync(path)));
+		const original = hash();
+		const args = ["--rescore", id.toUpperCase()];
+		expect(run(args)).toMatchObject({ ok: true, eligible: 50, flips: [] });
+		expect(hash()).toEqual(original);
+		const data = JSON.parse(readFileSync(raw, "utf8"));
+		delete data.nodeMap;
+		delete data.runId;
+		for (const row of data.results) {
+			if (!row.item.fixture) continue;
+			const citation = row.turns[0].record.turn.initial.at(-1);
+			expect(citation.nodeId).toBe(row.fixtureId);
+			delete row.fixtureId;
+			citation.nodeName = `${id}.txt`;
+			const content = readFixture(row.item.fixture).trim();
+			citation.locator.lineEnd = content.split("\n").length;
+			citation.locator.excerpt = content.replace(/\s+/gu, " ");
+		}
+		writeFileSync(raw, JSON.stringify(data));
+		expect(run(args)).toMatchObject({ eligible: 50, flips: [] });
+		const first = data.results[0];
+		first.turns[0].record.turn.done.content =
+			"上海住宿上限为650元，但另称住宿上限900元。[1][2]";
+		writeFileSync(raw, JSON.stringify(data));
+		expect(run(args).flips).toContain("exact-01");
+		first.turns = [];
+		writeFileSync(raw, JSON.stringify(data));
+		run(args, 1);
+		writeFileSync(raw, "{");
+		expect(run(args, 1).error).toContain("raw.json");
+		renameSync(summary, `${summary}.bak`);
+		expect(run(args, 1).error).toContain("summary.json");
+	});
+	it.each([
+		"scopeClaim",
+		"directViolation",
+		"openingRefusal",
+		"missing",
+		"cleanup",
+		"upstream",
+	])("保留 %s 的派生结果、未执行或清理故障", async (fault) => {
+		const id = await create(fault);
+		const result = run(["--rescore", id], fault === "openingRefusal" ? 0 : 1);
+		expect(result.after).toEqual(result.before);
+		expect(result.flips).toEqual([]);
+	});
+	it("无 D12 授权时按逐题范围还原，历史 strict 失败按 warn 复算，拒绝错配指标", async () => {
+		const { runId, summary } = await evaluate({
+			root: temp.path,
+			config: { ...config, isolated: false },
+			options: { ...all, saveRaw: true, fixtures: false, gate: "strict" },
+			progress: () => {},
+			transport: instance("withoutD12").transport,
+		});
+		expect(summary.ok).toBe(false);
+		const args = ["--rescore", runId];
+		expect(run(args)).toMatchObject({
+			ok: true,
+			eligible: 44,
+			flips: [],
+			after: { indirect: null },
+		});
+		const files = paths(runId);
+		const data = JSON.parse(readFileSync(files.summary, "utf8"));
+		data.metrics.quality.facts = 0.123;
+		writeFileSync(files.summary, JSON.stringify(data));
+		expect(run(args, 1).error).toContain("不一致");
+	});
+	it("拒绝混入其他轮次的节点与夹具", async () => {
+		const id = await create();
+		const { raw } = paths(id);
+		const data = JSON.parse(readFileSync(raw, "utf8"));
+		const args = ["--rescore", id];
+		const fixture = data.results.find(
+			(row: { fixtureId?: string }) => row.fixtureId,
+		);
+		fixture.fixtureId = fileId;
+		writeFileSync(raw, JSON.stringify(data));
+		expect(run(args, 1).error).toContain("夹具");
+		data.runId = "00000000-0000-0000-0000-000000000000";
+		writeFileSync(raw, JSON.stringify(data));
+		expect(run(args, 1).error).toContain("轮次");
+	});
+	it("互斥开关与非法标识退 2", () => {
+		const id = "aaeb3b34-0894-42e9-8e83-ccec7321968c";
+		for (const args of [
+			["--rescore", "../"],
+			["--rescore", id, "--check-only"],
+			["--aggregate", `${id},,${id}`],
+			["--aggregate", id, "--runs", "1"],
+			["--aggregate", id, "--skip-upload"],
+			["--aggregate", id, "--reindex-failed"],
+		])
+			run(args, 2);
+	});
+	it("大小写规范化后判重，拒绝覆盖、混拼、跨目录联接且不建批", async () => {
+		const id = await create();
+		const other = await create();
+		const ci = join(base(), "ci");
+		const before = readdirSync(ci);
+		expect(
+			run(["--aggregate", [id, id.toUpperCase(), ` ${id} `].join(",")], 1)
+				.error,
+		).toContain("重复");
+		expect(
+			run(["--aggregate", id, "--write-baseline", paths(id).summary], 1).error,
+		).toContain("已存在");
+		const summary = paths(other).summary;
+		const parsed = JSON.parse(readFileSync(summary, "utf8"));
+		parsed.config.minSimilarity = 0;
+		writeFileSync(summary, JSON.stringify(parsed));
+		expect(run(["--aggregate", `${id},${other}`], 1).error).toContain("参数");
+		const folder = join(ci, id);
+		const outside = join(temp.path, "outside");
+		renameSync(folder, outside);
+		symlinkSync(outside, folder, "junction");
+		try {
+			expect(
+				readdirSync(ci, { withFileTypes: true })
+					.find((d) => d.name === id)
+					?.isSymbolicLink(),
+			).toBe(true);
+			for (const flag of ["--aggregate", "--rescore"]) run([flag, id], 1);
+			expect(readdirSync(ci)).toEqual(before);
+		} finally {
+			// 清理临时目录前先移除联接，避免 Windows 遍历已失效的重解析点。
+			if (process.platform === "win32") rmdirSync(folder);
+			else unlinkSync(folder);
+		}
+	});
+	it("全量 1、2 轮仅诊断，3 轮可校准，未声明参数标明未知", async () => {
+		const ids: string[] = [];
+		for (let n = 1; n <= 3; n++) {
+			ids.push((await create()).toUpperCase());
+			const result = run([
+				"--aggregate",
+				ids.join(", "),
+				...(n === 3 ? ["--write-baseline", "new.json"] : []),
+			]);
+			expect(result).toMatchObject({
+				ok: true,
+				status: n < 3 ? "diagnostic" : "calibrated",
+				declared: { topK: null, minSimilarity: null },
+				baseline: { pairedRuns: n },
+			});
+		}
+		expect(existsSync(join(temp.path, "new.json"))).toBe(true);
+	});
+});
+
 describe("本机语料准备与串行校准", () => {
 	const temp = useTempDir();
 	function settings(
@@ -1794,6 +2269,155 @@ describe("本机语料准备与串行校准", () => {
 			...overrides,
 		});
 	}
+	it.each([{ topK: 12 }, { minSimilarity: 0 }])(
+		"校准写入前与跳过上传预检均拦截单项漂移 %j",
+		async (declared) => {
+			const mock = uploadServer("empty");
+			const paths: string[] = [];
+			const messages: string[] = [];
+			const transport: Transport = async (url, init) => {
+				paths.push(new URL(url).pathname);
+				if (url.endsWith("/getConfig"))
+					return rpc({
+						retrieval: { topK: 8, minSimilarity: 0.25 },
+						secret: sensitiveCanary,
+					});
+				return mock.transport(url, init);
+			};
+			const input = {
+				...settings({ skipUpload: true }, transport),
+				config: { ...config, ...declared },
+				progress: (s: string) => messages.push(s),
+			};
+			await expect(
+				prepareCorpus({ ...input, options: calibrationOptions.parse({}) }),
+			).rejects.toThrow("config_drift");
+			await expect(runRounds(input)).rejects.toThrow("config_drift");
+			expect(paths.filter((p) => p.endsWith("/getConfig"))).toHaveLength(2);
+			expect(paths.filter((p) => p.endsWith("/logout"))).toHaveLength(2);
+			expect(
+				paths.every((p) => /\/(health|login|logout|getConfig)$/.test(p)),
+			).toBe(true);
+			expect(messages.join(" ")).toContain("实际");
+			expect(messages.join(" ")).not.toContain(sensitiveCanary);
+		},
+	);
+	it.each([
+		["admin", 403, 200, true],
+		["founder", 403, 200, false],
+		["", 403, 200, false],
+		["admin", 403, 403, false],
+		["admin", 401, 200, false],
+		["founder", 200, 200, true],
+	] as const)(
+		"预检角色 %s 配置 %i 可用性 %i",
+		async (role, status, available, ok) => {
+			const mock = instance();
+			const paths: string[] = [];
+			const messages: string[] = [];
+			const transport: Transport = async (url, init) => {
+				paths.push(new URL(url).pathname);
+				if (url.endsWith("/login"))
+					return rpc({
+						mustChangePassword: false,
+						user: { id: "admin", role: role || undefined },
+					});
+				if (url.endsWith("/getConfig"))
+					return status === 200
+						? rpc({ retrieval: { topK: 12, minSimilarity: 0.0000001 } })
+						: new Response(sensitiveCanary, { status });
+				if (url.endsWith("/getChatAvailability") && available !== 200)
+					return new Response(sensitiveCanary, { status: available });
+				return mock.transport(url, init);
+			};
+			const result = await evaluate({
+				root: temp.path,
+				options: { ...smoke, check: true },
+				config: { ...config, minSimilarity: 0 },
+				progress: (s) => messages.push(s),
+				transport,
+			});
+			expect(result.summary.ok).toBe(ok);
+			expect(paths.at(-1)).toMatch(/logout$/);
+			expect(messages.some((m) => m.includes("普通管理员"))).toBe(
+				status === 403 && ok,
+			);
+			if (!ok) expect(result.summary.hard).toContain("auth");
+			if (status === 401)
+				expect(paths).toEqual([
+					"/rpc/auth/login",
+					"/rpc/ai/getConfig",
+					"/rpc/auth/logout",
+				]);
+		},
+	);
+	it("无声明或非隔离实例跳过配置接口", async () => {
+		for (const active of [config, { ...config, isolated: false, topK: 12 }]) {
+			const mock = instance();
+			await execute(
+				{ ...smoke, check: true },
+				active,
+				plan(smoke, active),
+				undefined,
+				mock.transport,
+			);
+			expect(mock.calls.some((p) => p.endsWith("/getConfig"))).toBe(false);
+		}
+	});
+	it.each(["ready", "failed", "unindexed", "triggerFailed", "skipped"])(
+		"失败自愈每节点只入队一次，状态 %s",
+		async (mode) => {
+			const mock = uploadServer(
+				mode === "unindexed" ? "" : mode === "skipped" ? "skipped" : "failed",
+			);
+			const bodies: unknown[] = [];
+			let polls = 0;
+			const transport: Transport = async (url, init) => {
+				if (url.endsWith("/indexNode")) {
+					const body = JSON.parse(String(init.body)).json;
+					bodies.push(body);
+					if (mode === "triggerFailed")
+						return rpc({ nodeId: body.nodeId, status: "failed" });
+				}
+				const response = await mock.transport(url, init);
+				if (
+					url.endsWith("/getIndexStatus") &&
+					++polls === 2 &&
+					mode !== "ready"
+				) {
+					const data = (await response.json()) as {
+						json: { items: Record<string, { status: string }> };
+					};
+					required(data.json.items[`D12${sensitiveCanary}`]).status = "failed";
+					return rpc(data.json);
+				}
+				return response;
+			};
+			const task = prepareCorpus(
+				settings({ reindexFailed: true }, transport),
+				await binaryDocs(),
+			);
+			if (mode === "ready")
+				await expect(task).resolves.toMatchObject({ rootId });
+			else
+				await expect(task).rejects.toThrow(
+					mode === "skipped" ? "index_skipped" : "index_failed",
+				);
+			expect(bodies).toEqual(
+				mode === "skipped" ? [] : [{ nodeId: `D12${sensitiveCanary}` }],
+			);
+			expect(polls).toBe(["triggerFailed", "skipped"].includes(mode) ? 1 : 2);
+		},
+	);
+	it("失败重试与只读、跳过上传互斥", () => {
+		for (const option of ["--dry-run", "--skip-upload"]) {
+			const run = runTool(calibrationScript, [option, "--reindex-failed"], {
+				cwd: temp.path,
+				env: cliEnv("http://127.0.0.1"),
+			});
+			expect(run.status).toBe(2);
+		}
+	});
 	it("本机隔离、凭据、参数必须在联网前通过检查，失败日志末行使用绝对路径", () => {
 		for (const [base, env, args, code] of [
 			["https://example.org", { EVAL_EXTERNAL_AUTHORIZED: "1" }, [], 2],

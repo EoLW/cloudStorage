@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { openLogFileWriter, resolveLogFilePath } from "../lib/logs";
 import type { Transport } from "./client";
 import type { Config, Options } from "./config";
 import { type Baseline, summarize } from "./gate";
@@ -32,20 +33,33 @@ export async function evaluate({
 	progress(`执行计划 ${JSON.stringify(counts(results))}`);
 	if (options.check)
 		progress("认证预检会登录、写入审计日志并登出，不调用模型。");
-	const { failures, corpusRootId } = await execute(
+	const { failures, corpusRootId, faultDetails, nodeMap } = await execute(
 		options,
 		config,
 		results,
 		privateDir,
 		transport,
+		progress,
 	);
 	const summary = summarize(options, config, results, failures, baseline);
-	if (privateDir)
+	if (privateDir) {
 		writeFileSync(
 			join(privateDir, "raw.json"),
-			JSON.stringify({ version: 1, results, failures }, null, 2),
+			JSON.stringify(
+				{ version: 1, runId, results, failures, faultDetails, nodeMap },
+				null,
+				2,
+			),
 			{ mode: 0o600 },
 		);
+		if (faultDetails?.length) {
+			const log = openLogFileWriter({
+				name: "rag-eval",
+				filePath: resolveLogFilePath("rag-eval.log"),
+			});
+			for (const fault of faultDetails) log.write(`${JSON.stringify(fault)}\n`);
+		}
+	}
 	saveReport(join(base, "ci", runId), summary);
 	progress(
 		`${summary.status} ${JSON.stringify(summary.counts)} 硬门禁 ${JSON.stringify(summary.hard)} 软门禁告警 ${JSON.stringify(summary.warnings)}`,

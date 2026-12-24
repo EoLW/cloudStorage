@@ -5,8 +5,7 @@
 ## 基本配置
 
 - Agent 对话、代码注释、文档、说明性错误消息和提交说明默认使用简体中文。
-- 当需要代码生成、设置步骤、配置、库/API 文档或迁移说明时，优先使用 Context7 MCP 获取最新文档。
-- 互联网相关文档查询应使用 Context7 MCP。
+- 当需要代码生成、设置步骤、配置、库/API 文档或迁移说明时，优先使用 Context7 MCP 获取最新文档。联网查询文档应使用 Context7 MCP。
 
 ## 快速开始
 
@@ -28,16 +27,18 @@
 | 起测试栈     | 启动 PostgreSQL/Redis、迁移、自检、三进程 | `bun run doctor` → `bun run db:migrate` → `bun run dev`；[TESTING.md §测试栈](./TESTING.md#测试栈)                                                                                                                                      |
 | 跑 E2E       | 确认测试栈已启动，按变更路径选段落        | `bun run e2e:scope` → `bun run verify:e2e -- <段落...>`；证据门与手动兜底见 [TESTING.md §E2E 段落与证据门](./TESTING.md#e2e-段落与证据门)                                                                                               |
 | 跑冒烟       | 确认 API 已启动；先看前置条件             | `bun run smoke -- --check-only` → `bun run smoke` 或 `bun run smoke:live`；[TESTING.md §冒烟命令](./TESTING.md#冒烟命令)                                                                                                                |
+| 跑 RAG 评测 | 先用 `bun run eval:rag -- --validate-only` 离线校验 | 在线校准会登录并可能上传语料，仅限隔离实例。普通评测须加 `--save-raw` 才能离线 `--rescore`，`--aggregate` 用于本机隔离全量轮次。见 [TESTING.md §日常迭代与离线复盘](./TESTING.md#日常迭代与离线复盘) |
 | 开工单       | 读规格与议题模板，关单前跑检查器          | [docs/agents/issue-tracker.md](./docs/agents/issue-tracker.md)；`bun run tracker:check --dir <feature>`                                                                                                                                 |
 | 个人实例验收 | 核对目标、备份库和本地凭据                | `bun run acceptance -- --check-only` → `bun run acceptance`，探索任务单用 `bun run acceptance:dsh-brief`，备份与恢复用 `bun run db:backup` / `bun run db:restore`。见 [TESTING.md §个人实例预发布验收](./TESTING.md#个人实例预发布验收) |
 
 高频命令（完整语义见 TESTING.md 命令总表）：
 
-- `bun run verify`：验证链唯一入口（工单检查 → 只读 lint → 类型检查 → 单测 → 构建 → 文档链接）；需要 PostgreSQL 可用且迁移已应用，不启动服务、不重置数据。
+- `bun run verify`：验证链唯一入口，步骤和前置条件见 [TESTING.md 命令总表](./TESTING.md#命令总表)。
 - `bun run verify:e2e -- <段落ID...>|--all`：重预检后运行指定 E2E 段落；`--` 之后的参数透传给 Playwright。
 - `bun run e2e:scope`：按变更路径判定必须运行的 E2E 段落（默认与 `origin/main` 的 merge-base 比较，也可用 `--stdin`）；输出 `none`/`subset`/`all`，PR 上只写摘要、不阻断合并。
 - `bun run doctor`：环境自检：运行时版本、环境变量必填项、数据库、缓存、端口、迁移、Playwright 浏览器；每项给修复命令，关键项缺失时退出码 1。
 - `bun run lint` / `bun run lint:fix`：Biome 只读检查（CI 使用）/ 会写入文件的自动修复；`bun run check` 是 `lint:fix` 的兼容别名。
+- 单文件 Vitest 单测使用 `bun run test -- <路径>`，例如 `bun run test -- tests/tools/rag-eval.test.ts`，不要用 `bun test`。
 - `bun run test` / `bun run test:e2e`：Vitest 领域规则测试 / Playwright 浏览器 E2E（会重置测试数据库，禁止对生产数据库运行）。
 - `bun run tracker:check`：工单检查器；`--dir <feature>` 只看一个功能目录；已接入 `verify` 第一步。
 - `bun run worktree:bootstrap -- --path <目录> --branch <分支>`：从集成分支创建可编译工作树，复制根 `.env`、安装依赖并执行 `check-types` 自检；目标或分支已存在时直接报错且不留半成品。
