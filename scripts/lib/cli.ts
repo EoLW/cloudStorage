@@ -4,7 +4,10 @@
  * - 退出码：0 成功、1 检查失败、2 参数用法错误。
  * - `--json` 模式下 stdout 只输出一行 JSON，人工可读信息改走 stderr，
  *   保证机器可读输出不被进度日志污染。
+ * - 标准流统一走同步写入，避免 `process.exit()` 丢弃尚未刷新的管道缓冲。
  */
+
+import { writeStderr, writeStdout } from "./stdio";
 
 export const EXIT_OK = 0;
 export const EXIT_FAILURE = 1;
@@ -43,10 +46,10 @@ export function usageError(
 	usage?: string,
 ): never {
 	if (json) {
-		process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+		writeStdout(`${JSON.stringify({ ok: false, error: message })}\n`);
 	} else {
-		process.stderr.write(`${message}\n`);
-		if (usage) process.stderr.write(`${usage}\n`);
+		writeStderr(`${message}\n`);
+		if (usage) writeStderr(`${usage}\n`);
 	}
 	process.exit(EXIT_USAGE);
 }
@@ -89,9 +92,9 @@ export function createReporter(options: ReporterOptions = {}): Reporter {
 	let failed = false;
 	const line = (message: string) => {
 		if (json) {
-			process.stderr.write(`${message}\n`);
+			writeStderr(`${message}\n`);
 		} else {
-			process.stdout.write(`${message}\n`);
+			writeStdout(`${message}\n`);
 		}
 	};
 	return {
@@ -119,7 +122,7 @@ export function createReporter(options: ReporterOptions = {}): Reporter {
 		},
 		finish(payload) {
 			if (json) {
-				process.stdout.write(`${JSON.stringify(payload)}\n`);
+				writeStdout(`${JSON.stringify(payload)}\n`);
 			}
 			process.exit(payload.ok ? EXIT_OK : EXIT_FAILURE);
 		},

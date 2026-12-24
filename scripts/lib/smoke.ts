@@ -6,6 +6,7 @@ import {
 } from "./cli";
 import { resolveRootDir } from "./env";
 import { bunExecutable, runCommand } from "./exec";
+import { writeStderr, writeStdout } from "./stdio";
 
 /**
  * 冒烟命令的共用实现：两个正式入口（功能冒烟 / 实机冒烟）只提供配置。
@@ -63,10 +64,10 @@ function usageError(
 ): never {
 	const text = `${message}\n${usage(config)}`;
 	if (json) {
-		process.stderr.write(`${text}\n`);
-		process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+		writeStderr(`${text}\n`);
+		writeStdout(`${JSON.stringify({ ok: false, error: message })}\n`);
 	} else {
-		process.stderr.write(`${text}\n`);
+		writeStderr(`${text}\n`);
 	}
 	process.exit(EXIT_USAGE);
 }
@@ -211,7 +212,7 @@ export async function runSmokeCommand(config: SmokeConfig): Promise<never> {
 	const reporter = createReporter({ json });
 	const parsed = parseArgs(json, config, args);
 	if (parsed.help) {
-		process.stdout.write(`${usage(config)}\n`);
+		writeStdout(`${usage(config)}\n`);
 		process.exit(0);
 	}
 

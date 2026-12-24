@@ -19,6 +19,7 @@ import {
 import { resolveEnv } from "./lib/env";
 import { bunExecutable, runCommand } from "./lib/exec";
 import { resolveLogFilePath } from "./lib/logs";
+import { stderrSink, writeStderr } from "./lib/stdio";
 import { redactDiagnostic, toolOptions } from "./lib/tool-options";
 import { runWithLogCapture } from "./log-capture";
 
@@ -137,7 +138,7 @@ async function main() {
 			report.ok = false;
 			result.status = "失败";
 			result.detail = error instanceof Error ? error.message : "执行失败";
-			process.stderr.write(`✗ ${name}，${result.detail}\n`);
+			writeStderr(`✗ ${name}，${result.detail}\n`);
 		} finally {
 			result.durationMs = Date.now() - start;
 		}
@@ -234,8 +235,8 @@ async function main() {
 			},
 			name: "acceptance",
 			log: report.log,
-			stdout: process.stderr,
-			stderr: process.stderr,
+			stdout: stderrSink,
+			stderr: stderrSink,
 		});
 		if (result.code !== 0) throw new Error(`请检查浏览器日志 ${report.log}`);
 	});

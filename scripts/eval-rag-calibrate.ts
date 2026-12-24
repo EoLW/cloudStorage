@@ -15,6 +15,7 @@ import {
 	openLogFileWriter,
 	resolveLogFilePath,
 } from "./lib/logs";
+import { writeStdout } from "./lib/stdio";
 
 const { args, json } = parseJsonFlag(process.argv.slice(2));
 const reporter = createReporter({ json });
@@ -37,7 +38,7 @@ function fail(message: string, code: number): never {
 	if (code === EXIT_USAGE) reporter.info(usage);
 	reporter.info(`校准日志：${log?.filePath ?? logPath}`);
 	if (json)
-		process.stdout.write(
+		writeStdout(
 			`${JSON.stringify({ ok: false, status: "failed", error: message })}\n`,
 		);
 	process.exit(code);

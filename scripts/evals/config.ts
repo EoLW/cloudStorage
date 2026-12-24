@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { targetUrl } from "../lib/acceptance-env";
 import { parseEnvFile, readRootEnv, resolveRootDir } from "../lib/env";
+import { writeStderr } from "../lib/stdio";
 
 const flag = z
 	.enum(["0", "1"])
@@ -123,8 +124,7 @@ export function loadConfig(
 			env.EVAL_IDENTIFIER = layer.EVAL_IDENTIFIER ?? layer.EVAL_USERNAME ?? "";
 		}
 	}
-	if (legacy)
-		process.stderr.write("EVAL_USERNAME 已弃用，请迁移至 EVAL_IDENTIFIER。\n");
+	if (legacy) writeStderr("EVAL_USERNAME 已弃用，请迁移至 EVAL_IDENTIFIER。\n");
 	const config = configSchema.parse({
 		base: env.EVAL_BASE_URL,
 		identifier: env.EVAL_IDENTIFIER,

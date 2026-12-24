@@ -9,6 +9,7 @@ import {
 } from "./lib/cli";
 import { resolveRootDir } from "./lib/env";
 import { runCommand } from "./lib/exec";
+import { writeStderr, writeStdout } from "./lib/stdio";
 
 /**
  * 文档相对链接检查：扫描已跟踪的 README.md、AGENTS.md、TESTING.md 与 docs/**,
@@ -48,10 +49,10 @@ interface ParsedArgs {
 function usageError(json: boolean, message: string): never {
 	const text = `${message}\n${USAGE}`;
 	if (json) {
-		process.stderr.write(`${text}\n`);
-		process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+		writeStderr(`${text}\n`);
+		writeStdout(`${JSON.stringify({ ok: false, error: message })}\n`);
 	} else {
-		process.stderr.write(`${text}\n`);
+		writeStderr(`${text}\n`);
 	}
 	process.exit(EXIT_USAGE);
 }
@@ -210,7 +211,7 @@ async function main(): Promise<void> {
 	const reporter = createReporter({ json });
 	const parsed = parseArgs(json, args);
 	if (parsed.help) {
-		process.stdout.write(`${USAGE}\n`);
+		writeStdout(`${USAGE}\n`);
 		return;
 	}
 
@@ -277,9 +278,9 @@ void main().catch((error: unknown) => {
 	const message = error instanceof Error ? error.message : String(error);
 	const json = process.argv.includes("--json");
 	if (json) {
-		process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+		writeStdout(`${JSON.stringify({ ok: false, error: message })}\n`);
 	} else {
-		process.stderr.write(`文档链接检查失败：${message.split(/\r?\n/)[0]}\n`);
+		writeStderr(`文档链接检查失败：${message.split(/\r?\n/)[0]}\n`);
 	}
 	process.exit(1);
 });

@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { createReporter, parseJsonFlag, usageError } from "./lib/cli";
 import { resolveRootDir } from "./lib/env";
+import { writeStderr, writeStdout } from "./lib/stdio";
 
 /**
  * 议题跟踪器检查器。
@@ -430,9 +431,9 @@ const HELP_TEXT = `${USAGE}\n检查 .scratch 下规格与议题的状态、阻�
 /** 输出帮助并退出：`--json` 时 stdout 只有一行 `{ ok: true, help }`。 */
 function printHelp(json: boolean): never {
 	if (json) {
-		process.stdout.write(`${JSON.stringify({ ok: true, help: HELP_TEXT })}\n`);
+		writeStdout(`${JSON.stringify({ ok: true, help: HELP_TEXT })}\n`);
 	} else {
-		process.stdout.write(`${HELP_TEXT}\n`);
+		writeStdout(`${HELP_TEXT}\n`);
 	}
 	process.exit(0);
 }
@@ -550,9 +551,9 @@ void main().catch((error: unknown) => {
 	const message = error instanceof Error ? error.message : String(error);
 	const json = process.argv.includes("--json");
 	if (json) {
-		process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+		writeStdout(`${JSON.stringify({ ok: false, error: message })}\n`);
 	} else {
-		process.stderr.write(`工单检查执行失败：${message}\n`);
+		writeStderr(`工单检查执行失败：${message}\n`);
 	}
 	process.exit(1);
 });

@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
 	mkdirSync,
 	readdirSync,
@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+	bunExecutable,
 	cleanEnv,
 	createGitRepo,
 	parseLastJsonLine,
@@ -685,6 +686,40 @@ describe("仓库树完整性", () => {
 			).toBe(SEGMENTS.length);
 		}
 		expect(explicit, "映射表没有命中任何真实文件").toBeGreaterThan(0);
+	});
+
+	it("跟踪文件清单在慢速管道下仍输出完整单行 JSON（不因退出丢弃缓冲）", async () => {
+		const files = trackedFiles();
+		const child = spawn(bunExecutable(), [SCRIPT, "--stdin", "--json"], {
+			cwd: REPO_ROOT,
+			stdio: ["pipe", "pipe", "pipe"],
+			shell: false,
+			windowsHide: true,
+		});
+		let stdout = "";
+		let stderr = "";
+		const closed = new Promise<number | null>((resolvePromise, reject) => {
+			child.once("error", reject);
+			child.once("close", (code) => resolvePromise(code));
+		});
+		child.stderr?.setEncoding("utf8");
+		child.stderr?.on("data", (chunk: string) => {
+			stderr += chunk;
+		});
+		// 先暂停读取 stdout，模拟父进程繁忙导致管道背压；旧实现会在此丢弃未刷新缓冲。
+		child.stdout?.pause();
+		await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
+		child.stdout?.setEncoding("utf8");
+		child.stdout?.on("data", (chunk: string) => {
+			stdout += chunk;
+		});
+		child.stdout?.resume();
+		child.stdin?.end(files.join("\n"));
+		const code = await closed;
+		expect(code, stderr).toBe(0);
+		const json = parseLastJsonLine<ScopeResult>(stdout);
+		expect(json.ok).toBe(true);
+		expect(json.assignments).toHaveLength(files.length);
 	});
 
 	it("没有被跟踪的代码/配置/脚本文件被判为不需要 E2E", () => {

@@ -14,6 +14,7 @@ import {
 	type OutputMode,
 	runCommand,
 } from "./lib/exec";
+import { writeStderr, writeStdout } from "./lib/stdio";
 
 /**
  * 工作树引导：从 integration/* 基准分支创建独立工作树，复制根 .env，
@@ -248,14 +249,14 @@ async function main(): Promise<void> {
 	const parsed = parseArgs(args);
 
 	if (parsed.kind === "help") {
-		process.stdout.write(USAGE);
+		writeStdout(USAGE);
 		return;
 	}
 	if (parsed.kind === "error") {
 		reporter.fail("参数错误", parsed.message);
 		reporter.info("运行 bun run worktree:bootstrap -- --help 查看用法。");
 		if (json) {
-			process.stdout.write(
+			writeStdout(
 				`${JSON.stringify({ ok: false, phase: "usage", error: parsed.message })}\n`,
 			);
 		}
@@ -493,11 +494,11 @@ void main().catch((error: unknown) => {
 	const message = error instanceof Error ? error.message : String(error);
 	const json = process.argv.includes("--json");
 	if (json) {
-		process.stdout.write(
+		writeStdout(
 			`${JSON.stringify({ ok: false, phase: "error", error: message })}\n`,
 		);
 	} else {
-		process.stderr.write(`工作树引导执行失败：${message.split(/\r?\n/)[0]}\n`);
+		writeStderr(`工作树引导执行失败：${message.split(/\r?\n/)[0]}\n`);
 	}
 	process.exit(1);
 });

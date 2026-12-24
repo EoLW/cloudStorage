@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 
 import { bunExecutable } from "./lib/exec";
 import { resolveLogDir, resolveLogFilePath } from "./lib/logs";
+import { writeStderr, writeStdout } from "./lib/stdio";
 import { startLogCapture } from "./log-capture";
 
 /**
@@ -75,8 +76,8 @@ interface RunSummary {
 }
 
 function printHeader(logDir: string, extra?: string): void {
-	process.stdout.write(`日志目录：${logDir}\n`);
-	if (extra) process.stdout.write(`${extra}\n`);
+	writeStdout(`日志目录：${logDir}\n`);
+	if (extra) writeStdout(`${extra}\n`);
 }
 
 function printServiceLine(
@@ -84,22 +85,22 @@ function printServiceLine(
 	script: string,
 	logPath: string,
 ): void {
-	process.stdout.write(
+	writeStdout(
 		`[${spec.name}] bun run ${spec.script}（工作区 ${spec.workspace}）→ ${logPath}\n`,
 	);
-	process.stdout.write(`        实际脚本：${script}\n`);
+	writeStdout(`        实际脚本：${script}\n`);
 }
 
 async function main(): Promise<void> {
 	const args = process.argv.slice(2);
 	if (args.includes("--help") || args.includes("-h")) {
-		process.stdout.write(`${USAGE}\n`);
+		writeStdout(`${USAGE}\n`);
 		process.exit(0);
 	}
 	const dryRun = args.includes("--dry-run");
 	const unknown = args.filter((arg) => arg !== "--dry-run");
 	if (unknown.length > 0) {
-		process.stderr.write(`未知参数：${unknown.join(" ")}\n${USAGE}\n`);
+		writeStderr(`未知参数：${unknown.join(" ")}\n${USAGE}\n`);
 		process.exit(2);
 	}
 
@@ -169,15 +170,14 @@ async function main(): Promise<void> {
 			try {
 				const result = await capture.result;
 				if (!shuttingDown) {
-					const stream = result.code === 0 ? process.stdout : process.stderr;
-					stream.write(
-						`[${spec.name}] 进程退出（退出码 ${result.code ?? "未知"}），日志：${result.logPath}\n`,
-					);
+					const line = `[${spec.name}] 进程退出（退出码 ${result.code ?? "未知"}），日志：${result.logPath}\n`;
+					if (result.code === 0) writeStdout(line);
+					else writeStderr(line);
 				}
 				return { code: result.code ?? 1 };
 			} catch (error) {
 				if (!shuttingDown) {
-					process.stderr.write(
+					writeStderr(
 						`[${spec.name}] 无法启动（${(error as Error).message}），日志：${capture.logPath}\n`,
 					);
 				}
@@ -195,6 +195,6 @@ async function main(): Promise<void> {
 
 void main().catch((error: unknown) => {
 	const message = error instanceof Error ? error.message : String(error);
-	process.stderr.write(`开发启动器失败：${message}\n`);
+	writeStderr(`开发启动器失败：${message}\n`);
 	process.exit(1);
 });

@@ -1,14 +1,15 @@
 import { createReporter, EXIT_USAGE, parseJsonFlag } from "./lib/cli";
 import { resolveRootDir } from "./lib/env";
 import { type PreflightMode, preflight } from "./lib/preflight";
+import { writeStderr, writeStdout } from "./lib/stdio";
 
 const USAGE = "用法：bun scripts/preflight.ts --mode <light|heavy> [--json]";
 
 function failUsage(json: boolean, message: string): never {
 	if (json) {
-		process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+		writeStdout(`${JSON.stringify({ ok: false, error: message })}\n`);
 	} else {
-		process.stderr.write(`${message}\n${USAGE}\n`);
+		writeStderr(`${message}\n${USAGE}\n`);
 	}
 	process.exit(EXIT_USAGE);
 }
@@ -61,9 +62,9 @@ void main().catch((error: unknown) => {
 	const message = error instanceof Error ? error.message : String(error);
 	const json = process.argv.includes("--json");
 	if (json) {
-		process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+		writeStdout(`${JSON.stringify({ ok: false, error: message })}\n`);
 	} else {
-		process.stderr.write(`预检执行失败：${message.split(/\r?\n/)[0]}\n`);
+		writeStderr(`预检执行失败：${message.split(/\r?\n/)[0]}\n`);
 	}
 	process.exit(1);
 });

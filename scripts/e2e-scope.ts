@@ -9,6 +9,7 @@ import {
 } from "./lib/e2e-scope-map";
 import { resolveRootDir } from "./lib/env";
 import { runCommand } from "./lib/exec";
+import { writeStderr, writeStdout } from "./lib/stdio";
 
 /**
  * E2E 范围判定：输入变更路径，输出「必须运行哪几段 E2E」或「不需要」。
@@ -47,9 +48,9 @@ interface ParsedOptions {
 
 function usageError(json: boolean, message: string): never {
 	if (json) {
-		process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+		writeStdout(`${JSON.stringify({ ok: false, error: message })}\n`);
 	} else {
-		process.stderr.write(`${message}\n\n${USAGE}\n`);
+		writeStderr(`${message}\n\n${USAGE}\n`);
 	}
 	process.exit(EXIT_USAGE);
 }
@@ -213,11 +214,11 @@ async function main(): Promise<void> {
 	const { json, args } = parseJsonFlag(process.argv.slice(2));
 	const options = parseArgs(json, args);
 	if (options.help) {
-		process.stdout.write(`${USAGE}\n`);
+		writeStdout(`${USAGE}\n`);
 		return;
 	}
 	if (options.list) {
-		process.stdout.write(`${JSON.stringify(describeScopeMap())}\n`);
+		writeStdout(`${JSON.stringify(describeScopeMap())}\n`);
 		return;
 	}
 
@@ -232,10 +233,10 @@ async function main(): Promise<void> {
 	if (options.githubOutput) writeGithubOutput(decision);
 	const human = describeDecision(decision);
 	if (json) {
-		process.stderr.write(`${human}\n`);
-		process.stdout.write(`${JSON.stringify({ ok: true, ...decision })}\n`);
+		writeStderr(`${human}\n`);
+		writeStdout(`${JSON.stringify({ ok: true, ...decision })}\n`);
 	} else {
-		process.stdout.write(`${human}\n`);
+		writeStdout(`${human}\n`);
 	}
 }
 
@@ -247,11 +248,9 @@ void main()
 		const message = error instanceof Error ? error.message : String(error);
 		const json = process.argv.includes("--json");
 		if (json) {
-			process.stdout.write(
-				`${JSON.stringify({ ok: false, error: message })}\n`,
-			);
+			writeStdout(`${JSON.stringify({ ok: false, error: message })}\n`);
 		} else {
-			process.stderr.write(`${message}\n`);
+			writeStderr(`${message}\n`);
 		}
 		process.exit(1);
 	});

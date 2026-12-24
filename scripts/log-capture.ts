@@ -7,6 +7,12 @@ import {
 	type LogFileWriter,
 	resolveLogFilePath,
 } from "./lib/logs";
+import {
+	type StdioSink,
+	stderrSink,
+	stdoutSink,
+	writeStderr,
+} from "./lib/stdio";
 
 /**
  * 进程日志接缝：运行子命令，把 stdout/stderr 按行写成 `[name] 行` 到固定
@@ -37,9 +43,9 @@ export interface LogCaptureOptions {
 	args: readonly string[];
 	cwd?: string;
 	env?: NodeJS.ProcessEnv;
-	/** 终端输出流；默认 process.stdout / process.stderr。 */
-	stdout?: NodeJS.WritableStream;
-	stderr?: NodeJS.WritableStream;
+	/** 终端输出目标；默认阻塞写入 stdout / stderr，避免退出时丢弃缓冲。 */
+	stdout?: StdioSink;
+	stderr?: StdioSink;
 }
 
 export interface LogCaptureResult {
@@ -111,8 +117,8 @@ export function formatFailureNotice(result: {
 function startWriters(options: {
 	name: string;
 	logPath: string;
-	stdout: NodeJS.WritableStream;
-	stderr: NodeJS.WritableStream;
+	stdout: StdioSink;
+	stderr: StdioSink;
 }): { stdout: LogFileWriter; stderr: LogFileWriter } {
 	const stdout = createLogFileWriter({
 		name: options.name,
@@ -135,8 +141,8 @@ export function startLogCapture(options: LogCaptureOptions): StartedLogCapture {
 	const writers = startWriters({
 		name: options.name,
 		logPath,
-		stdout: options.stdout ?? process.stdout,
-		stderr: options.stderr ?? process.stderr,
+		stdout: options.stdout ?? stdoutSink,
+		stderr: options.stderr ?? stderrSink,
 	});
 	const startedAt = Date.now();
 	const child = spawn(options.command, options.args, {
@@ -185,7 +191,7 @@ async function main(): Promise<void> {
 		invocation = parseLogCaptureArgs(process.argv.slice(2));
 	} catch (error) {
 		if (error instanceof LogCaptureUsageError) {
-			process.stderr.write(`${error.message}\n${USAGE}\n`);
+			writeStderr(`${error.message}\n${USAGE}\n`);
 			process.exit(2);
 		}
 		throw error;
@@ -197,12 +203,12 @@ async function main(): Promise<void> {
 			env: process.env,
 		});
 		if (result.code !== 0) {
-			process.stderr.write(`${formatFailureNotice(result)}\n`);
+			writeStderr(`${formatFailureNotice(result)}\n`);
 		}
 		process.exit(result.code ?? 1);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		process.stderr.write(
+		writeStderr(
 			`[log-capture] 无法启动子进程（${invocation.command}）：${message}\n`,
 		);
 		process.exit(1);
