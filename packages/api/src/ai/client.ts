@@ -14,6 +14,8 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_RETRIES = 2;
 const BASE_RETRY_DELAY_MS = 400;
 const MAX_RETRY_DELAY_MS = 10_000;
+const EMBEDDING_DIMENSIONS_400_MESSAGE =
+	"上游向量化接口返回 HTTP 400（已附带 dimensions 参数）；若该模型不支持 dimensions，请在 AI 设置中关闭「请求体附带 dimensions 参数」后重试。";
 
 export type OpenAiCompatibleClientDeps = {
 	fetch?: FetchLike;
@@ -576,20 +578,41 @@ export function createOpenAiCompatibleClient(
 				input: request.input,
 				encoding_format: "float",
 			};
-			if (request.dimensions !== undefined && request.dimensions > 0) {
+			const sentDimensions =
+				typeof request.dimensions === "number" &&
+				Number.isFinite(request.dimensions) &&
+				request.dimensions > 0;
+			if (sentDimensions) {
 				body.dimensions = request.dimensions;
 			}
 
-			const { response, latencyMs } = await fetchWithRetry(
-				resolvedDeps,
-				url,
-				{
-					method: "POST",
-					headers: buildHeaders(request.apiKey),
-					body: JSON.stringify(body),
-				},
-				{ timeoutMs, maxRetries, signal: request.signal },
-			);
+			let fetchResult: Awaited<ReturnType<typeof fetchWithRetry>>;
+			try {
+				fetchResult = await fetchWithRetry(
+					resolvedDeps,
+					url,
+					{
+						method: "POST",
+						headers: buildHeaders(request.apiKey),
+						body: JSON.stringify(body),
+					},
+					{ timeoutMs, maxRetries, signal: request.signal },
+				);
+			} catch (error) {
+				if (
+					sentDimensions &&
+					isAiError(error) &&
+					error.code === AI_ERROR_CODES.AI_UPSTREAM_ERROR &&
+					error.statusCode === 400
+				) {
+					// 不透传上游原始响应正文与 cause，避免把长报错或潜在密钥暴露给探活/索引/问答出口
+					throw new AiError(error.code, EMBEDDING_DIMENSIONS_400_MESSAGE, {
+						statusCode: error.statusCode,
+					});
+				}
+				throw error;
+			}
+			const { response, latencyMs } = fetchResult;
 
 			let payload: {
 				model?: string;

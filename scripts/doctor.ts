@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-
+import { runAiDoctor } from "./lib/ai-doctor";
 import { createReporter, parseJsonFlag, usageError } from "./lib/cli";
 import { envValue, resolveEnv, resolveRootDir } from "./lib/env";
 import { bunExecutable, runCommand } from "./lib/exec";
@@ -262,9 +262,53 @@ export async function runDoctor(root: string): Promise<DoctorCheck[]> {
 }
 
 const USAGE = "用法：bun run doctor [--json]";
+const AI_USAGE = "用法：bun run doctor -- --ai [--json]";
 
 async function main(): Promise<void> {
 	const { json, args } = parseJsonFlag(process.argv.slice(2));
+	if (args.includes("--ai")) {
+		const remaining = args.filter((arg) => arg !== "--ai");
+		if (remaining.length > 0) {
+			usageError(json, "AI 诊断包含未知参数", AI_USAGE);
+		}
+		if (args.length > 1) {
+			usageError(json, "重复参数：--ai", AI_USAGE);
+		}
+		const reporter = createReporter({ json });
+		const root = resolveRootDir();
+		const result = await runAiDoctor(root, resolveEnv(root));
+		for (const check of result.checks) {
+			if (check.status === "ok") {
+				reporter.ok(check.label, check.detail);
+			} else if (check.status === "warn") {
+				reporter.warn(check.label, check.detail, check.fix);
+			} else {
+				reporter.fail(check.label, check.detail, check.fix);
+			}
+		}
+		if (result.indexes && result.indexes.recentFailed.length > 0) {
+			reporter.info("");
+			reporter.info("最近失败索引明细：");
+			for (const item of result.indexes.recentFailed) {
+				reporter.info(
+					`- ${item.nodeName || item.nodeId}（${item.nodeId}）${
+						item.error ? `：${item.error}` : "：无错误详情"
+					}（${item.updatedAt}）`,
+				);
+			}
+		}
+		reporter.info("");
+		reporter.info(
+			`AI 诊断结果：通过 ${result.summary.ok}/${result.summary.total} 项，警告 ${result.summary.warnings} 项，失败 ${result.summary.failed} 项`,
+		);
+		reporter.info(
+			result.ok
+				? "AI 诊断完成。"
+				: "AI 诊断存在失败项，请按修复命令处理后重试。",
+		);
+		reporter.finish({ ...result });
+		return;
+	}
 	if (args.length > 0) {
 		usageError(json, `未知参数：${args[0]}`, USAGE);
 	}
@@ -312,6 +356,18 @@ async function main(): Promise<void> {
 }
 
 void main().catch((error: unknown) => {
+	if (process.argv.slice(2).includes("--ai")) {
+		const json = process.argv.includes("--json");
+		const message = "AI 诊断执行失败，请检查本地环境与数据库配置";
+		if (json) {
+			process.stdout.write(
+				`${JSON.stringify({ ok: false, mode: "ai", error: message })}\n`,
+			);
+		} else {
+			process.stderr.write(`${message}\n`);
+		}
+		process.exit(1);
+	}
 	const message = error instanceof Error ? error.message : String(error);
 	const json = process.argv.includes("--json");
 	if (json) {

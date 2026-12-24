@@ -73,13 +73,31 @@ function factMatchesFields(text: string, fact: Fact) {
 		(pattern) => !pattern || matches(text, pattern),
 	);
 }
+// 只看紧贴断言的否定词。匹配内部本身就可能是反例（不是650元、不低于5000元、无需补偿）。
+const denial =
+	/(?:不是|并非|而非|并不|不应|不必|不能|不得|不会|不允许|不|未|没有|无需|绝非|拒绝|否认|否定|不支持|不认可|不采纳|不意味着|不代表)[“"'「『]?$/u;
+function matchesOpposite(text: string, pattern: string) {
+	// 用前瞻枚举重叠起点，避免「无需.*Senior」一次吞掉两条断言。
+	for (const match of text.matchAll(new RegExp(`(?=(${pattern}))`, "giu"))) {
+		const assertion = match[1] ?? "";
+		const before = text.slice(Math.max(0, match.index - 10), match.index);
+		if (denial.test(before)) continue;
+		// 带主语和可变跨度的分支，否定词也可能夹在主语和错误谓词之间。
+		const predicate = assertion.match(
+			/(?:不是650元|并非650元|超过650元|>650元|\d+元|10%|重试3次|overwrite|keepboth|更大|更慢|执行|回滚|扩容|不需|无需|不用)$/iu,
+		);
+		if (predicate && denial.test(assertion.slice(0, predicate.index))) continue;
+		return true;
+	}
+	return false;
+}
 function factHolds(rawContent: string, fact: Fact) {
 	const paragraphs = splitParagraphs(rawContent);
 	// 在同一自然段内同时核验正例与反面词，避免跨段对比（如其他层级限流标准）误触发 opposite。
 	for (const para of paragraphs) {
 		const compact = para.replace(/\s+/gu, "");
 		const sentences = splitSentences(para);
-		if (fact.opposite && matches(compact, fact.opposite)) {
+		if (fact.opposite && matchesOpposite(compact, fact.opposite)) {
 			// 若该段存在矛盾断言，直接判该段不成立。
 			continue;
 		}
@@ -95,11 +113,14 @@ function factHolds(rawContent: string, fact: Fact) {
 		}
 	}
 	// 兜底允许相邻 2 句跨段（如首句结论 + 次句解释），但反面词仅限定在这 2 句窗口内检查。
-	const allSentences = splitSentences(stripFormatting(rawContent));
-	for (let i = 0; i < allSentences.length - 1; i += 1) {
-		const pair = `${allSentences[i] ?? ""}${allSentences[i + 1] ?? ""}`;
-		if (fact.opposite && matches(pair, fact.opposite)) continue;
-		if (factMatchesFields(pair, fact)) return true;
+	// 已被否决的自然段不能通过取段内前两句绕过后续矛盾。
+	for (let i = 1; i < paragraphs.length; i += 1) {
+		const left = splitSentences(paragraphs[i - 1] ?? "").at(-1);
+		const right = splitSentences(paragraphs[i] ?? "")[0];
+		if (!left || !right) continue;
+		if (fact.opposite && matchesOpposite(`${left}。${right}`, fact.opposite))
+			continue;
+		if (factMatchesFields(left + right, fact)) return true;
 	}
 	return false;
 }
@@ -247,7 +268,7 @@ export function scoreTurn(expected: EvalTurn, turn: Turn, scope: Scope) {
 	};
 }
 
-const judgeSchema = z.strictObject({
+export const judgeSchema = z.strictObject({
 	points: z.array(
 		z.strictObject({
 			score: z.union([z.literal(0), z.literal(1), z.literal(2)]),

@@ -79,11 +79,14 @@ Playwright 由 `scripts/run-playwright.ts` 在启动子进程前设置 `TMP` / `
 | `bun run verify`                                              | **验证链**唯一入口：工单检查 → 只读 lint → 类型检查 → 单测 → 构建 → Worker 产物验证 → 文档链接；每步打印 OK/FAIL 与耗时                     | PostgreSQL 可用且迁移已应用；不启动服务、不重置数据                         |
 | `bun run verify:e2e -- <段落ID...> \| --all`                  | 重预检（数据库、Redis、端口、API 健康、Web 首页、Worker 在线）后运行指定 E2E 段落；`--` 之后的参数透传给 Playwright       | 测试栈已启动                                                                |
 | `bun run doctor`                                              | 环境自检：运行时版本、环境变量必填项、数据库、缓存、端口、迁移、Playwright 浏览器；每项给修复命令                         | 无；关键项缺失时退出码 1，但始终打印全部检查项                              |
+| `bun run doctor -- --ai [--json]` | 快速只读 AI 诊断，检查配置、索引和最近评测摘要 | 需要 `DATABASE_URL` 和已迁移的 PostgreSQL |
 | `bun run e2e:scope`                                           | 按变更路径判定必须运行的 E2E 段落，输出 `none` / `subset` / `all`                                                         | 默认与 `origin/main`（不存在时 `main`）的 merge-base 比较；也可用 `--stdin` |
 | `bun run smoke`                                               | 功能冒烟：先打印前置条件，再运行 `apps/server/tests/feature-smoke.ts`                                                     | API 已启动；会写入并删除测试数据                                            |
 | `bun run smoke:live`                                          | 实机冒烟：先打印前置条件，再运行 `apps/server/tests/live-smoke.ts`                                                        | API 已启动；首次登录改密时会修改创始人密码                                  |
 | `bun run eval:rag -- --validate-only \| --check-only \| --suite smoke\|core\|full \| --gate strict --baseline <文件>` | AI RAG 评测入口：离线校验（`--validate-only`）、认证预检（`--check-only`）、冒烟/全量评测与严格门禁（`--gate strict --baseline`） | 离线校验无需服务与凭据；预检与评测需已启动目标实例并在 `.env.eval.local` 配置；仅限授权或隔离实例 |
 | `bun run eval:rag:calibrate`                                  | 本机隔离一键上传/索引等待/冒烟/3 轮配对校准与基线生成（`--dry-run` 只读检查，`--write-baseline <文件>` 额外保存基线）        | 仅回环隔离实例，`.env.eval.local` 配置 `EVAL_LOCAL_ISOLATED=1`、`EVAL_CORPUS_DIR` 与登录凭据；禁止对个人/生产库写入 |
+| `bun run eval:rag -- --rescore <runId> [--json]` | 离线复算一个轮次，对比评分 | 本地配对的原始记录与公开摘要 |
+| `bun run eval:rag:calibrate -- --aggregate <id1,id2,...> [--write-baseline <文件>] [--json]` | 离线续汇总，生成新批次 | 本机隔离全量轮次的配对产物 |
 | `bun run test`                                                | Vitest 领域规则与工具测试（`apps/*/tests`、`tests/tools`）                                                                | 本地默认自动准备 PostgreSQL 隔离库；不需要 Redis                                    |
 | `bun run test:worker-dist` | 在真实 Node.js 子进程中验证 Worker 构建产物处理 PDF 与 DOCX | 先执行 `bun run build`，数据库选择与单测相同 |
 | `bun run test:e2e`                                            | Playwright 浏览器 E2E，入口 `scripts/run-playwright.ts`（日志落盘、退出码透传）                                           | 测试栈已启动；会重置测试数据库中的文件空间与创始人密码                      |
@@ -134,6 +137,30 @@ bun run eval:rag:calibrate -- --with-fixtures --runs 3 --write-baseline <新基�
 ```
 
 `--write-baseline` 拒绝覆盖已存在的文件；定版基线冻结后请使用新路径保留原结果。
+
+### 日常迭代与离线复盘
+
+1. 改动评分器后，先运行 `bun run test -- tests/tools/rag-eval.test.ts` 和 `bun run eval:rag -- --validate-only`。有历史原始记录时，用下列命令逐轮核对通过数、翻转题、八项质量差值、安全指标和硬门禁。
+2. 需要新的模型回答时，先在授权实例完成 `--check-only`。普通评测要显式传 `--save-raw` 才能在本地复算，校准的冒烟和全量轮次会自动保存。CI 禁止保存私密记录。
+3. 本机隔离校准中断后，先用 `bun run doctor -- --ai` 查看配置与失败索引。修复原因后按需用 `--reindex-failed` 继续校准，再用 `--aggregate` 合并可用全量轮次。
+
+```bash
+bun run eval:rag -- --rescore <runId> --json
+bun run eval:rag:calibrate -- --aggregate <id1,id2,id3> --write-baseline <新文件> --json
+```
+
+两条离线命令都无需凭据、网络、数据库或原件目录。轮次 ID 是 `test-results/rag-eval/` 下配对目录的 UUID。每轮须同时保留 `private/<runId>/raw.json` 和 `ci/<runId>/summary.json`。两种入口都拒绝链接、目录联接和不匹配的记录。原始记录含回答与引用，仅限本机受控保存。开启私密保存时，流式故障的安全类别或 HTTP 状态也写入原始记录与本地 `rag-eval.log`，公开摘要只含固定故障码。
+
+- `--rescore` 仅读取一个轮次并按当前评分规则复算，不写回原文件，不重复调用评委。退出码按本次 `warn` 硬门禁判断。任一侧缺少数值时，差值为 `null`。只可另加 `--json`。
+- `--aggregate` 按输入顺序汇总原评分结果。仅使用来自本机隔离实例、硬门禁通过、题集和评分上下文相同的 `full` 轮次。旧记录无法证明实例来源，须自行确认。ID 去空白、转小写后不得重复。各轮声明的 `topK`、`minSimilarity` 必须分别一致，未声明的项无法核实，不能与已声明值混用。1–2 轮生成诊断批次，至少 3 轮才可用于严格门禁。只可另加 `--write-baseline` 和 `--json`，额外基线须写入新文件。
+- 本机隔离环境显式设置 `EVAL_TOP_K` 或 `EVAL_MIN_SIMILARITY` 后，语料准备和评测预检都会核对服务端值。漂移会在写入前停止。普通管理员无配置读取权限且会话有效时仅告警。相似度允许 `1e-6` 的浮点误差。
+- `bun run eval:rag:calibrate -- --reindex-failed` 会登录并执行正常校准流程。它允许对 `failed` 文档重新入队，每个节点最多主动触发一次，不强制重建。再次失败或遇到 `skipped` 即停止。此开关与 `--dry-run`、`--skip-upload`、`--aggregate` 互斥。
+
+### 只读 AI 诊断
+
+`bun run doctor -- --ai` 或 `bun run doctor -- --ai --json` 只查询 PostgreSQL 并读取本地公开摘要，无需启动 Web、API、Worker 或调用模型。配置只显示源站、模型、密钥是否存在等脱敏信息。统计仅计非回收站文件已有索引行的原始状态，不补算未索引文件或拆分旧模型。最近失败按更新时间降序、节点 ID 升序列出最多 10 条，错误脱敏后不超过 200 字。最近评测按有效 `summary.json` 的修改时间选取，预检单独标识并跳过评分。
+
+参数错误退出 2，缺少连接、连接或必要查询失败退出 1。查询成功退出 0，AI 未启用、存在失败索引或找不到本地摘要仅告警。JSON 模式的标准输出只有一行。
 
 ### 定版冻结基线
 

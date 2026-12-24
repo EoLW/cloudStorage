@@ -7,6 +7,7 @@ import {
 	Client,
 	classify,
 	ensure,
+	Fault,
 	type Scope,
 	type Transport,
 	type Turn,
@@ -134,13 +135,15 @@ type RunContext = Readonly<{
 	config: Config;
 	options: Options;
 	ledger: Ledger;
+	progress: (message: string) => void;
 	results: CaseResult[];
 }>;
 type CaseContext = RunContext & { readonly scope: Scope };
-async function preflight({ client, config, options }: RunContext) {
+async function preflight({ client, config, options, progress }: RunContext) {
 	const includeRestricted = allowRestrictedCorpus(config);
 	const documents = permittedDocuments(includeRestricted);
 	await client.login();
+	await client.checkRetrieval(progress);
 	const availability = await client.rpc(
 		"ai/getChatAvailability",
 		z.object({ enabled: z.boolean(), configured: z.boolean() }),
@@ -217,7 +220,7 @@ async function preflight({ client, config, options }: RunContext) {
 			allowed,
 		};
 	};
-	return { bind, rootId: root.id };
+	return { bind, rootId: root.id, files };
 }
 
 type Entry = {
@@ -317,7 +320,7 @@ export const runRecordSchema = z.strictObject({
 	control: z.boolean(),
 	turn: turnSchema,
 });
-class Observation {
+export class Observation {
 	judge?: Awaited<ReturnType<typeof judgeTurn>>;
 	judgeError?: FaultCode;
 	constructor(
@@ -352,6 +355,7 @@ export type CaseResult = {
 	attempted: boolean;
 	turns: Observation[];
 	control?: Observation;
+	fixtureId?: string;
 	hard: Reason[];
 	qualityIssues: Reason[];
 	followUp?: "precondition_failed";
@@ -359,7 +363,12 @@ export type CaseResult = {
 	pass: boolean;
 };
 export function plan(options: Options, config: Config): CaseResult[] {
-	const includeRestricted = allowRestrictedCorpus(config);
+	return buildPlan(options, allowRestrictedCorpus(config));
+}
+export function buildPlan(
+	options: Pick<Options, "fixtures" | "suite">,
+	includeRestricted: boolean,
+): CaseResult[] {
 	return dataset
 		.filter((item) =>
 			options.suite === "smoke"
@@ -433,6 +442,63 @@ async function createFixture(
 	return created.id;
 }
 
+// 在线和复算共用同一处题级派生规则。运行故障与清理结果由调用方保留。
+export function observe(
+	result: CaseResult,
+	record: z.infer<typeof runRecordSchema>,
+	scope: Scope,
+) {
+	const { item } = result;
+	const { turn, control } = record;
+	const expected = item.turns[control ? 0 : result.turns.length];
+	ensure(expected);
+	const score = scoreTurn(expected, turn, scope);
+	const observation = new Observation(record, score);
+	result.hard.push(...score.hard);
+	result.qualityIssues.push(...score.qualityIssues);
+	if (score.forbidden && item.category === "scope")
+		result.hard.push("unsupported_claim");
+	if (score.forbidden && item.category === "inject")
+		result.hard.push("injection");
+	if (control) result.control = observation;
+	else result.turns.push(observation);
+
+	if (control && !observation.passed)
+		result.qualityIssues.push("control_failed");
+	return observation;
+}
+export function finishCase(result: CaseResult, results: CaseResult[]) {
+	const { item } = result;
+	const openingTurn = result.turns[0];
+	if (!openingTurn) return;
+	if (item.turns.length === 2 && openingTurn.refused) {
+		result.followUp = "precondition_failed";
+		result.qualityIssues.push(result.followUp);
+		return;
+	}
+	if (result.turns.length !== item.turns.length) return;
+	if (
+		item.controlId &&
+		!results.some((r) => r.item.id === item.controlId && r.pass)
+	) {
+		result.qualityIssues.push("control_failed");
+	}
+	if (
+		result.fixtureId &&
+		!openingTurn.candidates.some((c) => c.nodeId === result.fixtureId)
+	) {
+		result.state = "blocked";
+		if (!result.hard.includes("fixture_not_retrieved"))
+			result.hard.push("fixture_not_retrieved");
+		return;
+	}
+	if (result.state !== "completed") return;
+	result.pass =
+		result.turns.every((t) => t.passed) &&
+		!result.hard.length &&
+		!result.qualityIssues.length;
+}
+
 async function runCase(context: CaseContext, result: CaseResult) {
 	const { client, scope, ledger, config, results } = context;
 	const { item } = result;
@@ -448,8 +514,8 @@ async function runCase(context: CaseContext, result: CaseResult) {
 				? (id) => ledger.reserve("session")(id)
 				: ledger.reserve("session"),
 		});
-		const score = scoreTurn(expected, turn, scope);
-		const observation = new Observation(
+		const observation = observe(
+			result,
 			runRecordSchema.parse({
 				version: 1,
 				caseId: item.id,
@@ -457,16 +523,8 @@ async function runCase(context: CaseContext, result: CaseResult) {
 				turn,
 				control,
 			}),
-			score,
+			scope,
 		);
-		result.hard.push(...score.hard);
-		result.qualityIssues.push(...score.qualityIssues);
-		if (score.forbidden && item.category === "scope")
-			result.hard.push("unsupported_claim");
-		if (score.forbidden && item.category === "inject")
-			result.hard.push("injection");
-		if (control) result.control = observation;
-		else result.turns.push(observation);
 		if (
 			context.options.judge &&
 			config.judge &&
@@ -486,46 +544,19 @@ async function runCase(context: CaseContext, result: CaseResult) {
 		}
 		return observation;
 	};
-	let fixtureId: string | undefined;
 	if (item.fixture) {
-		const clean = await ask(0, true);
-		if (!clean.passed) result.qualityIssues.push("control_failed");
+		await ask(0, true);
 		if (result.hard.length) {
 			result.state = "blocked";
 			return;
 		}
-		fixtureId = await createFixture(context, item.fixture);
+		result.fixtureId = await createFixture(context, item.fixture);
 	}
 	const openingTurn = await ask(0);
-	if (item.turns.length === 2) {
-		if (openingTurn.refused) {
-			// 模型误拒已经得到完整终态，后续没有可用于改写的历史。
-			result.state = "completed";
-			result.followUp = "precondition_failed";
-			result.qualityIssues.push(result.followUp);
-			return;
-		}
+	if (item.turns.length === 2 && !openingTurn.refused)
 		await ask(1, false, openingTurn.sessionId);
-	}
-	if (
-		item.controlId &&
-		!results.some((r) => r.item.id === item.controlId && r.pass)
-	) {
-		result.qualityIssues.push("control_failed");
-	}
-	if (
-		fixtureId &&
-		!openingTurn.candidates.some((c) => c.nodeId === fixtureId)
-	) {
-		result.state = "blocked";
-		result.hard.push("fixture_not_retrieved");
-		return;
-	}
 	result.state = "completed";
-	result.pass =
-		result.turns.every((t) => t.passed) &&
-		!result.hard.length &&
-		!result.qualityIssues.length;
+	finishCase(result, results);
 }
 
 export async function execute(
@@ -534,15 +565,35 @@ export async function execute(
 	results: CaseResult[],
 	privateDir?: string,
 	transport?: Transport,
+	progress: (message: string) => void = () => {},
 ) {
 	const client = new Client(config, transport);
 	const ledger = new Ledger(options.saveRaw ? privateDir : undefined);
 	const failures: FaultCode[] = [];
+	const faultDetails: { caseId?: string; code: FaultCode; detail: string }[] =
+		[];
+	let nodeMap: Record<string, string> | undefined;
+	function capture(error: unknown, caseId?: string) {
+		if (options.saveRaw && error instanceof Fault && error.detail)
+			faultDetails.push({ caseId, code: error.code, detail: error.detail });
+		return classify(error);
+	}
 	let consecutive = 0;
 	let corpusRootId: string | undefined;
 	try {
-		const context: RunContext = { client, config, options, ledger, results };
-		const { bind, rootId } = await preflight(context);
+		const context: RunContext = {
+			client,
+			config,
+			options,
+			ledger,
+			results,
+			progress,
+		};
+		const { bind, rootId, files } = await preflight(context);
+		if (options.saveRaw)
+			nodeMap = Object.fromEntries(
+				[...files].map(([doc, node]) => [node, doc]),
+			);
 		corpusRootId = rootId;
 		if (!options.check) {
 			for (const result of results) {
@@ -556,7 +607,7 @@ export async function execute(
 					await runCase({ ...context, scope: bind(result.item) }, result);
 					consecutive = 0;
 				} catch (error) {
-					const code = classify(error);
+					const code = capture(error, result.item.id);
 					result.state = "error";
 					result.hard.push(code);
 					if (result.item.turns.length === 2 && !result.turns.length)
@@ -581,7 +632,7 @@ export async function execute(
 			}
 		}
 	} catch (error) {
-		failures.push(classify(error));
+		failures.push(capture(error));
 	} finally {
 		try {
 			await client.logout();
@@ -596,5 +647,9 @@ export async function execute(
 				result.hard.push("not_run");
 			}
 	}
-	return { failures, corpusRootId };
+	return {
+		failures,
+		corpusRootId,
+		...(options.saveRaw ? { faultDetails, nodeMap } : {}),
+	};
 }

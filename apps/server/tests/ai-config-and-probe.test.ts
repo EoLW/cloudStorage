@@ -326,6 +326,121 @@ describe("AI 模型客户端（原生 fetch 接缝）", () => {
 				isAiError(err) && err.code === AI_ERROR_CODES.AI_ABORTED,
 		);
 	});
+
+	it("向量化发送正 dimensions 命中 HTTP 400 时返回安全建议且不透传长错误或假密钥；未发送或非 400 保持原样", async () => {
+		const fakeCanary = "sk-fake-embed-400-canary-9876543210";
+		const longRawBody = `UPSTREAM_RAW_PREFIX ${fakeCanary} ${"x".repeat(360)} UPSTREAM_RAW_SUFFIX`;
+		const capturedBodies: Array<Record<string, unknown>> = [];
+
+		// 1. 实际发送正 dimensions + HTTP 400（长错误 + 假密钥）
+		const dim400Client = createOpenAiCompatibleClient({
+			fetch: async (_input, init) => {
+				capturedBodies.push(
+					JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+				);
+				return jsonResponse({ error: { message: longRawBody } }, 400);
+			},
+			sleep: async () => undefined,
+		});
+
+		let caught: unknown;
+		try {
+			await dim400Client.createEmbeddings({
+				baseUrl: "https://api.example.com/v1",
+				apiKey: "sk-client-test",
+				model: "BAAI/bge-m3",
+				input: "hello",
+				dimensions: 1024,
+				maxRetries: 2,
+			});
+			expect.unreachable("应当抛出 AiError");
+		} catch (error) {
+			caught = error;
+		}
+		expect(capturedBodies).toHaveLength(1);
+		expect(capturedBodies[0]?.dimensions).toBe(1024);
+		expect(isAiError(caught)).toBe(true);
+		if (isAiError(caught)) {
+			expect(caught.code).toBe(AI_ERROR_CODES.AI_UPSTREAM_ERROR);
+			expect(caught.statusCode).toBe(400);
+			expect(caught.cause).toBeUndefined();
+			expect(caught.message.length).toBeLessThanOrEqual(200);
+			expect(caught.message).toContain("HTTP 400");
+			expect(caught.message).toContain("请求体附带 dimensions 参数");
+			expect(caught.message).not.toContain(fakeCanary);
+			expect(caught.message).not.toContain("UPSTREAM_RAW_PREFIX");
+			expect(caught.message).not.toContain("UPSTREAM_RAW_SUFFIX");
+			expect(caught.message).not.toContain("sk-client-test");
+		}
+
+		// 2. 未发送有效正 dimensions（undefined / 0 / -1 / NaN / Infinity）+ HTTP 400：保持原错误语义
+		for (const dim of [
+			undefined,
+			0,
+			-1,
+			Number.NaN,
+			Number.POSITIVE_INFINITY,
+		]) {
+			const bodySeen: Array<Record<string, unknown>> = [];
+			const noDimClient = createOpenAiCompatibleClient({
+				fetch: async (_input, init) => {
+					bodySeen.push(
+						JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+					);
+					return jsonResponse(
+						{ error: { message: "bad input format without dimensions" } },
+						400,
+					);
+				},
+			});
+			await expect(
+				noDimClient.createEmbeddings({
+					baseUrl: "https://api.example.com/v1",
+					apiKey: "sk-client-test",
+					model: "BAAI/bge-m3",
+					input: "hello",
+					dimensions: dim,
+					maxRetries: 0,
+				}),
+			).rejects.toSatisfy((err: unknown) => {
+				return (
+					isAiError(err) &&
+					err.code === AI_ERROR_CODES.AI_UPSTREAM_ERROR &&
+					err.statusCode === 400 &&
+					err.message.includes("bad input format without dimensions") &&
+					!err.message.includes("请求体附带 dimensions 参数")
+				);
+			});
+			expect("dimensions" in (bodySeen[0] ?? {})).toBe(false);
+		}
+
+		// 3. 发送正 dimensions 但返回非 400（401 / 422 / 500）：不改写为关闭 dimensions 建议
+		for (const status of [401, 422, 500]) {
+			const detail = `upstream non-400 status=${status}`;
+			const non400Client = createOpenAiCompatibleClient({
+				fetch: async () => jsonResponse({ error: { message: detail } }, status),
+				sleep: async () => undefined,
+			});
+			await expect(
+				non400Client.createEmbeddings({
+					baseUrl: "https://api.example.com/v1",
+					apiKey: "sk-client-test",
+					model: "BAAI/bge-m3",
+					input: "hello",
+					dimensions: 1024,
+					maxRetries: 0,
+				}),
+			).rejects.toSatisfy((err: unknown) => {
+				return (
+					isAiError(err) &&
+					err.code === AI_ERROR_CODES.AI_UPSTREAM_ERROR &&
+					err.statusCode === status &&
+					err.message.includes(detail) &&
+					!err.message.includes("请求体附带 dimensions 参数")
+				);
+			});
+		}
+	});
 });
 
 describe("AI 全局配置、加密存储、探活与创始人权限边界（真实 PostgreSQL）", () => {
@@ -989,5 +1104,90 @@ describe("AI 全局配置、加密存储、探活与创始人权限边界（真�
 		});
 		expect(probeOverrideOn.ok).toBe(true);
 		expect(capturedBodies[1]?.dimensions).toBe(1024);
+	});
+
+	it("真实探活 handler 在向量化 HTTP 400 下按 sendDimensions 两态与非 400 返回安全提示且不透传假密钥", async () => {
+		const fakeCanary = "sk-fake-probe-400-canary-1234567890";
+		const longRawBody = `PROBE_RAW_START ${fakeCanary} ${"y".repeat(360)} PROBE_RAW_END`;
+		const capturedBodies: Array<Record<string, unknown>> = [];
+		let nextStatus = 400;
+		let nextMessage = longRawBody;
+
+		const mockFetch: FetchLike = async (_input, init) => {
+			capturedBodies.push(
+				JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+			);
+			return jsonResponse({ error: { message: nextMessage } }, nextStatus);
+		};
+
+		const founder = createRouterContext("founder", mockFetch);
+		await call(
+			aiRouter.updateConfig,
+			{
+				enabled: true,
+				chat: {
+					baseUrl: "https://api.example.com/v1",
+					apiKey: "sk-chat-probe",
+					model: "deepseek-chat",
+					timeoutMs: 30_000,
+				},
+				embedding: {
+					baseUrl: "https://api.example.com/v1",
+					apiKey: "sk-embed-probe",
+					model: "BAAI/bge-m3",
+					dimensions: 1024,
+					sendDimensions: true,
+					timeoutMs: 30_000,
+				},
+				retrieval: { topK: 8, minSimilarity: 0.25, maxFileSizeMb: 20 },
+			},
+			{ context: founder.context },
+		);
+
+		// 1. sendDimensions=true 且 HTTP 400（长错误 + 假密钥）
+		const probeOn400 = await call(
+			aiRouter.probeConnection,
+			{ target: "embedding" },
+			{ context: founder.context },
+		);
+		expect(probeOn400.ok).toBe(false);
+		expect(probeOn400.target).toBe("embedding");
+		expect(probeOn400.statusCode).toBe(400);
+		expect(probeOn400.message.length).toBeLessThanOrEqual(200);
+		expect(probeOn400.message).toContain("HTTP 400");
+		expect(probeOn400.message).toContain("请求体附带 dimensions 参数");
+		expect(probeOn400.message).not.toContain(fakeCanary);
+		expect(probeOn400.message).not.toContain("PROBE_RAW_START");
+		expect(probeOn400.message).not.toContain("PROBE_RAW_END");
+		expect(capturedBodies[0]?.dimensions).toBe(1024);
+
+		// 2. sendDimensions=false 且 HTTP 400：不附带 dimensions，也不提示关闭 dimensions
+		nextMessage = "model does not accept empty input";
+		const probeOff400 = await call(
+			aiRouter.probeConnection,
+			{ target: "embedding", override: { sendDimensions: false } },
+			{ context: founder.context },
+		);
+		expect(probeOff400.ok).toBe(false);
+		expect(probeOff400.target).toBe("embedding");
+		expect(probeOff400.statusCode).toBe(400);
+		expect(probeOff400.message).toContain("model does not accept empty input");
+		expect(probeOff400.message).not.toContain("请求体附带 dimensions 参数");
+		expect("dimensions" in (capturedBodies[1] ?? {})).toBe(false);
+
+		// 3. sendDimensions=true 且非 400（HTTP 422）：不提示关闭 dimensions
+		nextStatus = 422;
+		nextMessage = "unprocessable embedding request";
+		const probeOn422 = await call(
+			aiRouter.probeConnection,
+			{ target: "embedding", override: { sendDimensions: true } },
+			{ context: founder.context },
+		);
+		expect(probeOn422.ok).toBe(false);
+		expect(probeOn422.target).toBe("embedding");
+		expect(probeOn422.statusCode).toBe(422);
+		expect(probeOn422.message).toContain("unprocessable embedding request");
+		expect(probeOn422.message).not.toContain("请求体附带 dimensions 参数");
+		expect(capturedBodies[2]?.dimensions).toBe(1024);
 	});
 });

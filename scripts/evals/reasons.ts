@@ -16,12 +16,14 @@ const faultCodes = [
 	"idle",
 	"budget",
 	"unavailable",
+	"config_drift",
 	"corpus",
 	"index",
 	"cleanup",
 	"judge",
 	"storage",
 ] as const;
+export const faultSchema = z.enum(faultCodes);
 export type FaultCode = (typeof faultCodes)[number];
 const reasonCodes = [
 	...faultCodes,
