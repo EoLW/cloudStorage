@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { configureTestTempDir } from "../test-temp";
+import { writeStderr } from "./lib/stdio";
 import { formatFailureNotice, runWithLogCapture } from "./log-capture";
 
 /**
@@ -27,13 +28,13 @@ try {
 		env: process.env,
 	});
 	if (result.code !== 0) {
-		process.stderr.write(`${formatFailureNotice(result)}\n`);
+		writeStderr(`${formatFailureNotice(result)}\n`);
 	}
 	process.exit(result.code ?? 1);
 } catch (error) {
 	const message = error instanceof Error ? error.message : String(error);
-	console.error(
-		`[test:e2e] 无法启动 Playwright（临时目录：${tmpDir ?? "系统默认"}）：${message}`,
+	writeStderr(
+		`[test:e2e] 无法启动 Playwright（临时目录：${tmpDir ?? "系统默认"}）：${message}\n`,
 	);
 	process.exit(1);
 }

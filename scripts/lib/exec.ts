@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 
+import { writeStderr, writeStdout } from "./stdio";
+
 /**
  * 子进程执行封装：统一处理输出继承/捕获、超时与耗时统计。
  *
@@ -51,7 +53,7 @@ export function runCommand(
 	const mode = options.mode ?? "inherit";
 	const captures = mode !== "inherit";
 	const forwards = mode !== "capture";
-	const forwardTarget = mode === "tee-stderr" ? process.stderr : process.stdout;
+	const forwardToStderr = mode === "tee-stderr";
 	const captureLimit = options.captureLimit ?? DEFAULT_CAPTURE_LIMIT;
 
 	return new Promise<CommandResult>((resolvePromise, reject) => {
@@ -74,11 +76,13 @@ export function runCommand(
 		});
 		child.stdout?.on("data", (chunk: Buffer) => {
 			stdout = keepTail(stdout, chunk);
-			if (forwards) forwardTarget.write(chunk);
+			if (!forwards) return;
+			if (forwardToStderr) writeStderr(chunk);
+			else writeStdout(chunk);
 		});
 		child.stderr?.on("data", (chunk: Buffer) => {
 			stderr = keepTail(stderr, chunk);
-			if (forwards) process.stderr.write(chunk);
+			if (forwards) writeStderr(chunk);
 		});
 		const timeoutMs = options.timeoutMs ?? 0;
 		const timer =

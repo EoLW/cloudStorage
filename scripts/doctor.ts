@@ -4,6 +4,7 @@ import { createReporter, parseJsonFlag, usageError } from "./lib/cli";
 import { envValue, resolveEnv, resolveRootDir } from "./lib/env";
 import { bunExecutable, runCommand } from "./lib/exec";
 import { checkPort, inspectDatabase, inspectRedis } from "./lib/preflight";
+import { writeStderr, writeStdout } from "./lib/stdio";
 
 type DoctorStatus = "ok" | "warn" | "fail";
 
@@ -360,20 +361,20 @@ void main().catch((error: unknown) => {
 		const json = process.argv.includes("--json");
 		const message = "AI 诊断执行失败，请检查本地环境与数据库配置";
 		if (json) {
-			process.stdout.write(
+			writeStdout(
 				`${JSON.stringify({ ok: false, mode: "ai", error: message })}\n`,
 			);
 		} else {
-			process.stderr.write(`${message}\n`);
+			writeStderr(`${message}\n`);
 		}
 		process.exit(1);
 	}
 	const message = error instanceof Error ? error.message : String(error);
 	const json = process.argv.includes("--json");
 	if (json) {
-		process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+		writeStdout(`${JSON.stringify({ ok: false, error: message })}\n`);
 	} else {
-		process.stderr.write(`环境自检执行失败：${message.split(/\r?\n/)[0]}\n`);
+		writeStderr(`环境自检执行失败：${message.split(/\r?\n/)[0]}\n`);
 	}
 	process.exit(1);
 });

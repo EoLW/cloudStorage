@@ -14,6 +14,7 @@ import {
 	runCommand,
 } from "./lib/exec";
 import { preflight } from "./lib/preflight";
+import { writeStderr, writeStdout } from "./lib/stdio";
 
 interface WorkspaceFallback {
 	workspaces: readonly string[];
@@ -271,9 +272,9 @@ void main().catch((error: unknown) => {
 	const message = error instanceof Error ? error.message : String(error);
 	const json = process.argv.includes("--json");
 	if (json) {
-		process.stdout.write(`${JSON.stringify({ ok: false, error: message })}\n`);
+		writeStdout(`${JSON.stringify({ ok: false, error: message })}\n`);
 	} else {
-		process.stderr.write(`验证执行失败：${message.split(/\r?\n/)[0]}\n`);
+		writeStderr(`验证执行失败：${message.split(/\r?\n/)[0]}\n`);
 	}
 	process.exit(1);
 });
